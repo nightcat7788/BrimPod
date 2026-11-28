@@ -1,9 +1,11 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
@@ -14,9 +16,13 @@ public sealed record MacMediaSnapshot
     public bool IsPlaying { get; init; }
     public string Title { get; init; } = "";
     public string Artist { get; init; } = "";
+    public string Album { get; init; } = "";
     public string AppName { get; init; } = "";
     public double PositionSeconds { get; init; }
     public double DurationSeconds { get; init; }
+    public string LyricCurrent { get; init; } = "";
+    public string LyricTrans { get; init; } = "";
+    public string LyricNext { get; init; } = "";
     /// <summary>专辑封面原始图片字节（按曲目缓存，换曲时自动刷新）。</summary>
     public byte[]? ArtworkBytes { get; init; }
 }
@@ -35,6 +41,10 @@ public sealed class MacMediaService : IDisposable
     private string _activePlayer = "";
     private string _artworkTrackKey = "";
     private byte[]? _artworkCache;
+    private readonly LyricsClient _lyrics = new();
+    private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
+    private string _lyricTrackKey = "";
+    private CancellationTokenSource? _lyricCts;
     private Timer? _pollTimer;
     private bool _wanted;
     private bool _disposed;
@@ -83,6 +93,22 @@ public sealed class MacMediaService : IDisposable
     public void TogglePlayPause() => RunPlayerCommand("playpause");
     public void NextTrack() => RunPlayerCommand("next track");
     public void PreviousTrack() => RunPlayerCommand("previous track");
+
+    public void SeekTo(double seconds)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        double clamped = Math.Max(0, seconds);
+        string app;
+        lock (_gate) app = _activePlayer;
+        if (string.IsNullOrEmpty(app)) app = "Music";
+        _ = Task.Run(() =>
+        {
+            string secStr = clamped.ToString("F1", CultureInfo.InvariantCulture);
+            RunOsascript($"tell application \"{app}\" to set player position to {secStr}");
+            Thread.Sleep(150);
+            Poll();
+        });
+    }
 
     private void RunPlayerCommand(string verb)
     {
@@ -151,7 +177,35 @@ public sealed class MacMediaService : IDisposable
 
         lock (_gate) _activePlayer = appId;
         string title = parts[1].Trim();
-        string artist = parts[2].Trim();
+        (string artist, string album) = MediaMetadataHelper.SplitArtistAlbum(parts[2].Trim(), "");
+
+        string lyricKey = title + "|" + artist;
+        if (!string.Equals(lyricKey, _lyricTrackKey, StringComparison.Ordinal))
+        {
+            _lyricTrackKey = lyricKey;
+            _lyricDoc = new LyricDocument(Array.Empty<LyricLine>());
+            _lyricCts?.Cancel();
+            _lyricCts?.Dispose();
+            _lyricCts = null;
+            if (!string.IsNullOrEmpty(title))
+            {
+                var cts = new CancellationTokenSource();
+                _lyricCts = cts;
+                string fetchKey = lyricKey;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var doc = await _lyrics.FetchAsync(title, artist, album, dur, cts.Token).ConfigureAwait(false);
+                        if (doc is not null && !cts.IsCancellationRequested && _lyricTrackKey == fetchKey)
+                            _lyricDoc = doc;
+                    }
+                    catch { }
+                });
+            }
+        }
+        var activeLyric = _lyricDoc.ActiveAt(Math.Max(0, pos));
+
         byte[]? art = FetchArtworkCached(appId, title, artist);
         return new MacMediaSnapshot
         {
@@ -159,9 +213,13 @@ public sealed class MacMediaService : IDisposable
             IsPlaying = playing,
             Title = title,
             Artist = artist,
+            Album = album,
             AppName = displayName,
             PositionSeconds = Math.Max(0, pos),
             DurationSeconds = Math.Max(0, dur),
+            LyricCurrent = activeLyric.Current,
+            LyricTrans = activeLyric.Translation,
+            LyricNext = activeLyric.Next,
             ArtworkBytes = art,
         };
     }
@@ -260,5 +318,7 @@ public sealed class MacMediaService : IDisposable
             _pollTimer?.Dispose();
             _pollTimer = null;
         }
+        try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
+        try { _lyrics.Dispose(); } catch { }
     }
 }

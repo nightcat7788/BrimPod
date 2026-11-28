@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 
@@ -116,6 +117,7 @@ func modifiers(from s: String) -> UInt32 {
     return m
 }
 
+NSApplication.shared.setActivationPolicy(.prohibited)
 installHandler()
 print("READY")
 fflush(stdout)
@@ -192,8 +194,16 @@ DispatchQueue.global(qos: .userInitiated).async {
     DispatchQueue.main.async {
         for (_, ref) in hotKeys { UnregisterEventHotKey(ref) }
         hotKeys.removeAll()
-        QuitApplicationEventLoop()
+        if NSApplication.shared.isRunning {
+            NSApplication.shared.stop(nil)
+            if let evt = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                            timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+                NSApplication.shared.postEvent(evt, atStart: true)
+            }
+        } else {
+            exit(0)
+        }
     }
 }
 
-RunApplicationEventLoop()
+NSApplication.shared.run()

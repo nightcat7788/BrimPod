@@ -93,5 +93,51 @@ internal static class HidPeripheralProtocolTests
             new byte[] { 0x21, 0xBB, 0x0C, 0x00 },
             new byte[] { 0x21, 0xBB, 0x0B, 67 });
         check("HyperX Cloud Alpha Wireless 67%", rAlpha.IsValid && rAlpha.Percent == 67 && rAlpha.Status == HidBatteryStatus.Available);
+
+        // 7. v1.2 扩展外设（Razer / Rapoo / ATK / WOBKEY / MCHOSE / PlayStation）
+        check("HID 路径快速预筛命中 v1.2 新增厂商 VID",
+            HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_1532&pid_00c0")
+            && HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_24ae&pid_1231")
+            && HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_373b&pid_1148")
+            && HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_36b0&pid_3071")
+            && HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_41e4&pid_1204")
+            && HidPeripheralProtocol.IsSupportedVendorInPath(@"\\?\hid#vid_054c&pid_0ce6"));
+
+        var razerMouse = HidPeripheralProtocol.FindRazerModel(0x1532, 0x00C0);
+        byte[] rzReq = HidPeripheralProtocol.BuildRazerFeatureRequest(0x1F, 0x07, 0x80);
+        byte[] rzReply = new byte[90];
+        rzReply[0] = 0x02; rzReply[6] = 0x07; rzReply[7] = 0x80; rzReply[9] = 204;
+        rzReply[88] = HidPeripheralProtocol.RazerChecksum(rzReply);
+        var rzParsed = HidPeripheralProtocol.ParseRazerReply(rzReply, 0x07, 0x80);
+        var rzBat = HidPeripheralProtocol.ParseRazerMouseBattery(rzParsed!.Value.Value, charging: false);
+        check("Razer Viper V3 Pro 目录与 90 字节校验和/电量解析 (204/255 = 80%)",
+            razerMouse is not null && rzReq[88] == HidPeripheralProtocol.RazerChecksum(rzReq) && rzBat.Percent == 80);
+
+        byte[] paBat = new byte[64];
+        paBat[0] = 0x02; paBat[2] = 0x50; paBat[3] = 0x49; paBat[12] = 0x21; paBat[13] = 0x01; paBat[14] = 0x01; paBat[15] = 79;
+        var rPa = HidPeripheralProtocol.ParseRazerPaBattery(paBat);
+        check("Razer BlackShark V2 Pro 2023 PA 协议解析 79%", rPa.IsValid && rPa.Percent == 79);
+
+        var rapoo = HidPeripheralProtocol.ParseRapooGen1Battery(new byte[] { 0xBA, 0x01, 0x02, 44 });
+        check("Rapoo 0xBA 解析 44% 充电中", rapoo.IsValid && rapoo.Percent == 44 && rapoo.Status == HidBatteryStatus.Charging);
+
+        var atkHechi = HidPeripheralProtocol.ParseAtkHechiBattery(new byte[]
+        {
+            0x0B, 0x13, 0x05, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 66, 0, 0x01
+        }, isReceiver: true);
+        check("ATK A9 PRO MAX HECHI 解析 66% 充电中", atkHechi.IsValid && atkHechi.Percent == 66 && atkHechi.Status == HidBatteryStatus.Charging);
+
+        byte[] wobBe = new byte[257];
+        wobBe[0] = 0x00; wobBe[1] = 0xBE; wobBe[2] = 0xBB; wobBe[3] = 0x06; wobBe[4] = 88; wobBe[5] = 0x02; wobBe[6] = 0xED;
+        var rWob = HidPeripheralProtocol.ParseWobBeBattery(wobBe);
+        check("WOBKEY Rainy75 V2 BE 协议解析 88% 充电中", rWob.IsValid && rWob.Percent == 88 && rWob.Status == HidBatteryStatus.Charging);
+
+        var beiyin = HidPeripheralProtocol.ParseBeiyinBattery(new byte[] { 0x03, 0x50, 0x00, 0x0B, 0x02, 0x01, 0x80 | 72 });
+        check("MCHOSE G7 Max / Beiyin 解析 72% 充电中", beiyin.IsValid && beiyin.Percent == 72 && beiyin.Status == HidBatteryStatus.Charging);
+
+        byte[] dsUsb = new byte[64];
+        dsUsb[0] = 0x01; dsUsb[53] = 0x17; // state=1 (charging), level=7 => 75%
+        var rDs = HidPeripheralProtocol.ParsePlayStationBattery(0x0CE6, dsUsb, bluetooth: false);
+        check("PlayStation DualSense USB 报告解析 75% 充电中", rDs.IsValid && rDs.Percent == 75 && rDs.Status == HidBatteryStatus.Charging);
     }
 }

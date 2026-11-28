@@ -93,6 +93,7 @@ public sealed class IslandCanvas : FrameworkElement
     public (string Proc, string Title)? ActiveWindow { get; set; }
     public bool MicActive { get; set; }
     public ActivityView? Activity { get; set; }
+    public IReadOnlyList<ResolvedPluginCard>? PluginCards { get; set; }
 
     public HashSet<string>? DashItems { get; set; }
     private bool Want(string key) => DashItems is null || DashItems.Contains(key);
@@ -917,6 +918,7 @@ public sealed class IslandCanvas : FrameworkElement
         public readonly List<Color> WirelessRings = new();
         public readonly List<double> WirelessShares = new();
         public FormattedText? NetDown, NetUp;
+        public FormattedText? PluginText;
 
         public const double SpectrumW = 46;
         public const double SpectrumH = 20;
@@ -931,6 +933,7 @@ public sealed class IslandCanvas : FrameworkElement
         public double DevW => WirelessShares.Count == 0 ? 0 : WirelessShares.Count * (14 + 6) - 6;
         public double NetW => (NetDown is not null && NetUp is not null)
             ? NetDown.WidthIncludingTrailingWhitespace + NetGap + NetUp.WidthIncludingTrailingWhitespace : 0;
+        public double PluginW => PluginText is null ? 0 : Math.Min(120, PluginText.WidthIncludingTrailingWhitespace);
 
         public double ContentW
         {
@@ -945,6 +948,7 @@ public sealed class IslandCanvas : FrameworkElement
                 if (Battery is not null) { w += BattW; groups++; }
                 if (WirelessShares.Count > 0) { w += DevW; groups++; }
                 if (NetDown is not null && NetUp is not null) { w += NetW; groups++; }
+                if (PluginText is not null) { w += PluginW; groups++; }
                 if (groups == 0) return 84;
                 return w + (groups - 1) * CompactGroupGap * 2;
             }
@@ -1035,7 +1039,36 @@ public sealed class IslandCanvas : FrameworkElement
             l.NetUp = Text("↑" + MonitorSnapshot.FormatSpeedFixed(snap?.UploadSpeed ?? 0), FontValue, pal.Up, false, ppd);
         }
 
+        // ⑤ JSON 只读插件积木（仅当存在合法插件卡片时显示，无插件零开销）
+        if (PluginCards is { Count: > 0 })
+        {
+            string? pluginLabel = FormatFirstPluginSummary(PluginCards);
+            if (!string.IsNullOrEmpty(pluginLabel))
+                l.PluginText = Trimmed(pluginLabel, FontBody, pal.Accent, 120, true, ppd);
+        }
+
         return l;
+    }
+
+    private static string? FormatFirstPluginSummary(IReadOnlyList<ResolvedPluginCard> cards)
+    {
+        foreach (var c in cards)
+        {
+            if (!string.IsNullOrEmpty(c.Error)) continue;
+            foreach (var b in c.IslandBlocks)
+            {
+                switch (b.Kind)
+                {
+                    case PluginBlockKind.Metric when !string.IsNullOrWhiteSpace(b.Label):
+                        return $"{b.Label} {b.Text}";
+                    case PluginBlockKind.Text when !string.IsNullOrWhiteSpace(b.Text):
+                        return b.Text;
+                    case PluginBlockKind.Progress when !string.IsNullOrWhiteSpace(b.Label):
+                        return $"{b.Label} {Math.Clamp((int)Math.Round(b.Value * 100), 0, 100)}%";
+                }
+            }
+        }
+        return null;
     }
 
     private double DrawDash(DrawingContext dc, Palette pal, Rect r, double cy)
@@ -1131,6 +1164,14 @@ public sealed class IslandCanvas : FrameworkElement
             Baseline(dc, L.NetDown, x, Math.Round(cy + FontValue * 0.36));
             x += L.NetDown.WidthIncludingTrailingWhitespace + DashLayout.NetGap;
             Baseline(dc, L.NetUp, x, Math.Round(cy + FontValue * 0.36));
+            x += L.NetUp.WidthIncludingTrailingWhitespace;
+            hasLeft = true;
+        }
+
+        if (L.PluginText is not null)
+        {
+            if (hasLeft) Gap();
+            Baseline(dc, L.PluginText, x, Math.Round(cy + FontBody * 0.36));
         }
 
         return L.CapsuleW;
@@ -1143,9 +1184,11 @@ public sealed class IslandCanvas : FrameworkElement
         var m = Media;
         if (m is null || !m.HasMedia)
             return Text("暂无正在播放的媒体", FontBody, pal.TextDim, false, ppd).WidthIncludingTrailingWhitespace + 68;
-        string label = string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}";
+        string label = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent)
+            ? $"♪ {m.LyricCurrent}"
+            : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
         var full = Text(label, FontBody, pal.Text, true, ppd);
-        double textW = Math.Min(210, full.WidthIncludingTrailingWhitespace);
+        double textW = Math.Min(230, full.WidthIncludingTrailingWhitespace);
         // 左封面 28 + 间距 10 + 文本 + 间距 12 + 5 根律动柱(24) + 左右内边距 28
         return 14 + 28 + 10 + textW + 12 + 24 + 14;
     }
@@ -1201,12 +1244,16 @@ public sealed class IslandCanvas : FrameworkElement
                 RenderKit.SafeRect(bx, cy - bh / 2, barW, bh), barW / 2, barW / 2);
         }
 
-        // 中：歌曲标题 · 歌手
+        // 中：实时歌词（优先）或 歌曲标题 · 歌手
         double availTextW = Math.Max(40, waveX - 12 - x);
-        string label = string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}";
-        var txt = Text(label, FontBody, pal.Text, true, ppd);
+        bool showLyric = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent);
+        string label = showLyric
+            ? $"♪ {m.LyricCurrent}"
+            : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
+        var fg = showLyric ? accent : pal.Text;
+        var txt = Text(label, FontBody, fg, true, ppd);
         if (txt.WidthIncludingTrailingWhitespace > availTextW)
-            txt = Trimmed(label, FontBody, pal.Text, availTextW, true, ppd);
+            txt = Trimmed(label, FontBody, fg, availTextW, true, ppd);
         dc.DrawText(txt, new Point(x, cy - txt.Height / 2));
 
         return MeasureMediaWidth(pal, ppd);

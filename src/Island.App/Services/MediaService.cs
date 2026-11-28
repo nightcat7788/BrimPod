@@ -5,12 +5,13 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Island.App.Controls;
+using Island.Core.Monitoring;
 using NAudio.Wave;
 using Windows.Media.Control;
 
 namespace Island.App.Services;
 
-/// <summary>系统当前媒体会话快照（SMTC + 封面主色）。</summary>
+/// <summary>系统当前媒体会话快照（SMTC + 封面主色 + 同步歌词）。</summary>
 public sealed record MediaSnapshot
 {
     public string Title { get; init; } = "";
@@ -22,6 +23,9 @@ public sealed record MediaSnapshot
     public double DurationSec { get; init; }
     public BitmapSource? Cover { get; init; }
     public Color? AccentColor { get; init; }
+    public string LyricCurrent { get; init; } = "";
+    public string LyricTrans { get; init; } = "";
+    public string LyricNext { get; init; } = "";
     public bool HasMedia => !string.IsNullOrWhiteSpace(Title);
 }
 
@@ -42,6 +46,11 @@ public sealed class MediaService : IDisposable
     private string _cachedCoverKey = "";
     private BitmapSource? _cachedCover;
     private Color? _cachedAccent;
+    private readonly LyricsClient _lyrics = new();
+    private readonly TrackDebounce _debounce = new();
+    private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
+    private string _lyricTrackKey = "";
+    private CancellationTokenSource? _lyricCts;
 
     private MediaSnapshot _current = new();
     public MediaSnapshot Current { get { lock (_gate) return _current; } }
@@ -110,6 +119,7 @@ public sealed class MediaService : IDisposable
             string title = props?.Title?.Trim() ?? "";
             string artist = props?.Artist?.Trim() ?? "";
             string album = props?.AlbumTitle?.Trim() ?? "";
+            (artist, album) = MediaMetadataHelper.SplitArtistAlbum(artist, album);
             string app = CleanAppName(session.SourceAppUserModelId);
 
             double pos = 0, dur = 0;
@@ -129,6 +139,37 @@ public sealed class MediaService : IDisposable
                 }
             }
             catch { }
+
+            if (!_debounce.ShouldAccept(title, artist, playing, pos, DateTimeOffset.UtcNow))
+                return;
+
+            string lyricKey = title + "|" + artist;
+            if (!string.Equals(lyricKey, _lyricTrackKey, StringComparison.Ordinal))
+            {
+                _lyricTrackKey = lyricKey;
+                _lyricDoc = new LyricDocument(Array.Empty<LyricLine>());
+                _lyricCts?.Cancel();
+                _lyricCts?.Dispose();
+                _lyricCts = null;
+                if (!string.IsNullOrEmpty(title))
+                {
+                    var cts = new CancellationTokenSource();
+                    _lyricCts = cts;
+                    string fetchKey = lyricKey;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var doc = await _lyrics.FetchAsync(title, artist, album, dur, cts.Token).ConfigureAwait(false);
+                            if (doc is not null && !cts.IsCancellationRequested && _lyricTrackKey == fetchKey)
+                                _lyricDoc = doc;
+                        }
+                        catch { }
+                    });
+                }
+            }
+
+            var activeLyric = string.IsNullOrEmpty(title) ? ActiveLyric.Empty : _lyricDoc.ActiveAt(pos);
 
             BitmapSource? cover = null;
             Color? accent = null;
@@ -177,6 +218,9 @@ public sealed class MediaService : IDisposable
                 DurationSec = dur,
                 Cover = cover,
                 AccentColor = accent,
+                LyricCurrent = activeLyric.Current,
+                LyricTrans = activeLyric.Translation,
+                LyricNext = activeLyric.Next,
             });
         }
         catch
@@ -198,6 +242,7 @@ public sealed class MediaService : IDisposable
             changed = _current.Title != next.Title
                    || _current.Artist != next.Artist
                    || _current.IsPlaying != next.IsPlaying
+                   || _current.LyricCurrent != next.LyricCurrent
                    || Math.Abs(_current.PositionSec - next.PositionSec) >= 0.8
                    || !ReferenceEquals(_current.Cover, next.Cover);
             _current = next;
@@ -233,6 +278,22 @@ public sealed class MediaService : IDisposable
     public void TogglePlayPause() => RunSessionAction(static s => s.TryTogglePlayPauseAsync().AsTask());
     public void NextTrack() => RunSessionAction(static s => s.TrySkipNextAsync().AsTask());
     public void PreviousTrack() => RunSessionAction(static s => s.TrySkipPreviousAsync().AsTask());
+
+    public void SeekTo(double seconds)
+    {
+        double clamped = Math.Max(0, seconds);
+        RunSessionAction(s =>
+        {
+            long baseTicks = 0;
+            try
+            {
+                var tl = s.GetTimelineProperties();
+                if (tl is not null) baseTicks = tl.StartTime.Ticks;
+            }
+            catch { }
+            return s.TryChangePlaybackPositionAsync(baseTicks + TimeSpan.FromSeconds(clamped).Ticks).AsTask();
+        });
+    }
 
     private void RunSessionAction(Func<GlobalSystemMediaTransportControlsSession, Task> act)
     {
@@ -351,6 +412,8 @@ public sealed class MediaService : IDisposable
             _pollTimer = null;
             StopLoopbackLocked();
         }
+        try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
+        try { _lyrics.Dispose(); } catch { }
         t?.Dispose();
     }
 }

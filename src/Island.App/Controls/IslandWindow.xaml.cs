@@ -59,6 +59,10 @@ public partial class IslandWindow : Window
     private bool _expanded;
     private bool _dragging;
     private bool _hoverGrow;
+    private bool _renderingHooked;
+    private long _lastPluginPollMs;
+    private readonly ScaleTransform _panelScale = new(1, 1);
+    private readonly TranslateTransform _panelOffset = new(0, 0);
     private int _frameTick;
     private int _lastSecond = -1;
     private const double HoverGrowW = 12, HoverGrowH = 3, SpringHoverRatio = 0.68;
@@ -111,6 +115,13 @@ public partial class IslandWindow : Window
         expandedPanel.MediaView.OnPrev = () => _media.PreviousTrack();
         expandedPanel.MediaView.OnPlayPause = () => _media.TogglePlayPause();
         expandedPanel.MediaView.OnNext = () => _media.NextTrack();
+        expandedPanel.MediaView.OnSeek = sec => _media.SeekTo(sec);
+
+        expandedPanel.RenderTransformOrigin = new Point(0.5, 0.0);
+        var panelTx = new TransformGroup();
+        panelTx.Children.Add(_panelScale);
+        panelTx.Children.Add(_panelOffset);
+        expandedPanel.RenderTransform = panelTx;
 
         // 果冻物理：悬停微拉伸，按压缩扁回弹（仅收起态；展开面板不动）
         MouseEnter += (_, _) => { if (!_expanded) _squash.To(1.07, 240, 0.55); };
@@ -352,6 +363,11 @@ public partial class IslandWindow : Window
         _thermal.Updated -= OnThermalUpdated;
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }   // 解绑温度回调（服务长驻，不解绑会一直持有已关闭的窗口）
         LostMouseCapture -= OnLostMouseCapture;
+        if (_renderingHooked)
+        {
+            CompositionTarget.Rendering -= OnCompositionRendering;
+            _renderingHooked = false;
+        }
         Services.ClipboardService.Detach();   // 摘掉剪贴板监听（窗口关了就不该再记录）
         Services.DeviceService.Stop();        // 停掉设备电量轮询（不随窗口常驻）
         StopMonitor();
@@ -387,16 +403,25 @@ public partial class IslandWindow : Window
     private int _histIdx;
     private double _netMax = 1; // 网速自归一化的滑动峰值
 
-    private void Frame_Tick(object? sender, EventArgs e)
+    private void OnCompositionRendering(object? sender, EventArgs e) => FrameStep();
+
+    private void Frame_Tick(object? sender, EventArgs e) => FrameStep();
+
+    private void FrameStep()
     {
-        // 真实帧间隔：原来固定 1/60，而空闲档的 tick 是 100ms → 弹簧每拍只推进 1/6 秒，
-        // 动画尾段看起来"顿一下再跳到终点"。改用真实 dt 并钳到 50ms
-        //（Spring 内部按 1/240 子步积分，大 dt 也不会发散）。
+        // 真实帧间隔：动画活跃时挂接 CompositionTarget.Rendering 实现 120Hz/144Hz+ 高刷平滑渲染，
+        // 静止后自动解绑以保持极低待机功耗。
         double now = _frameClock.Elapsed.TotalSeconds;
         double dt = Math.Clamp(now - _lastFrameSeconds, 0.0, 0.05);
         _lastFrameSeconds = now;
         _bodyW.Step(dt); _bodyH.Step(dt); _open.Step(dt);
         _neckStrength.Step(dt); _neckStretch.Step(dt); _drip.Step(dt); _squash.Step(dt);
+
+        FrameStepBody(dt);
+    }
+
+    private void FrameStepBody(double dt)
+    {
 
         // 动态帧率（参考 BrimDeck/wisland 的省电做法），三档：
         //   弹簧在动 / 有临时活动 → 60fps
@@ -420,7 +445,17 @@ public partial class IslandWindow : Window
             if (_expanded) expandedPanel.MediaView.InvalidateVisual();
         }
         bool busy = moving || activity;
-        _frame.Interval = busy ? TimeSpan.FromMilliseconds(16)
+        if (busy && !_renderingHooked)
+        {
+            _renderingHooked = true;
+            CompositionTarget.Rendering += OnCompositionRendering;
+        }
+        else if (!busy && _renderingHooked)
+        {
+            _renderingHooked = false;
+            CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+        _frame.Interval = busy ? TimeSpan.FromMilliseconds(250)
                          : (petFrames || mediaFrames) ? TimeSpan.FromMilliseconds(33)
                          : TimeSpan.FromMilliseconds(100);
 
@@ -447,6 +482,17 @@ public partial class IslandWindow : Window
         // 小形象情境（拓麻歌子式：温度/磁盘状态直接读现有快照，零新增采集）
         islandCanvas.Pet.CpuTemp = _thermal.Current?.CpuTemp;
         islandCanvas.Pet.DiskActive = _snapshot?.DiskUsagePercent ?? 0;
+        // JSON 只读积木插件轮询（每 2.5s 检查一次 plugins 目录，零目录时零开销）
+        long tickMs = Environment.TickCount64;
+        if (tickMs - _lastPluginPollMs >= 2500)
+        {
+            _lastPluginPollMs = tickMs;
+            string pDir = JsonPluginEngine.DefaultPluginsDirectory();
+            if (Directory.Exists(pDir))
+                islandCanvas.PluginCards = JsonPluginEngine.LoadAll(pDir);
+            else if (islandCanvas.PluginCards is { Count: > 0 })
+                islandCanvas.PluginCards = Array.Empty<ResolvedPluginCard>();
+        }
         // 天气：每当 WeatherService 产出新实例（首次异步定位拉取 / 换城市 / 30 分钟刷新）时同步给画布并重测宽度
         var latestWeather = _weather.Current;
         if (!ReferenceEquals(islandCanvas.Weather, latestWeather))
@@ -473,7 +519,13 @@ public partial class IslandWindow : Window
             || _frameTick % 30 == 0)
             islandCanvas.InvalidateVisual();
 
-        expandedPanel.Opacity = Easing.Clamp(_open.Value, 0, 1);
+        // 「容器先于内容」动效耦合：面板主体先行张开，内容随后淡入归位
+        double openP = Math.Clamp(_open.Value, 0.0, 1.0);
+        expandedPanel.Opacity = MotionCoupling.ContentOpacity(openP);
+        double panelScale = MotionCoupling.ContentScale(openP);
+        _panelScale.ScaleX = panelScale;
+        _panelScale.ScaleY = panelScale;
+        _panelOffset.Y = MotionCoupling.ContentOffsetY(openP);
         expandedPanel.IsHitTestVisible = _open.Value > 0.9;
         if (_open.Value > 0.05 && expandedPanel.DataContext is null)
             RequestPanelData();
@@ -682,6 +734,20 @@ public partial class IslandWindow : Window
         double hotX = Math.Max(24, (CurrentCollapsedSize().Width - _bodyRect.Width) / 2 + 24);
         bool over = System.Windows.Rect.Inflate(_bodyRect, hotX, 18).Contains(cursor);
 
+        // 指针距岛体距离自适应降频（离开顶边 120px 外时从 30ms 降至 150ms，减少后台唤醒）
+        double verticalDist = Math.Abs(cursor.Y - (_bodyRect.Top + _bodyRect.Height * 0.5));
+        _pointerTrack.Interval = (over || verticalDist <= 120)
+            ? TimeSpan.FromMilliseconds(30)
+            : TimeSpan.FromMilliseconds(150);
+
+        // 外部拖窗口经过屏顶防误触：左键按下拖动外部窗口时禁止悬停自动展开
+        bool externalDrag = !_expanded && !_dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (over && externalDrag)
+        {
+            _pointerEnterSince = DateTime.MinValue;
+            return;
+        }
+
         if (over)
         {
             _pointerLeftSince = DateTime.MinValue;
@@ -691,7 +757,16 @@ public partial class IslandWindow : Window
                 if (_pointerEnterSince == DateTime.MinValue)
                     _pointerEnterSince = DateTime.Now;   // 先记录进入时刻，下一轮再比较（修复永不触发 bug）
                 else if ((DateTime.Now - _pointerEnterSince).TotalMilliseconds >= HoverOpenMs)
+                {
+                    var pageId = MotionCoupling.PickExpandedPage(
+                        islandCanvas.CompactView, cursor.X - _bodyRect.X, _bodyRect.Width);
+                    if (islandCanvas.CompactView is "media" or "devices" or "clipboard"
+                        || (islandCanvas.CompactView == "combo" && pageId == "devices"))
+                    {
+                        expandedPanel.SelectPage(PageIndexFromName(pageId));
+                    }
                     SetExpanded(true);
+                }
             }
         }
         else

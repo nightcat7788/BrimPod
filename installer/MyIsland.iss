@@ -12,7 +12,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "MyIsland"
-#define MyAppVersion "1.1.9"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "MyIsland"
 #define MyAppExeName "Island.App.exe"
 

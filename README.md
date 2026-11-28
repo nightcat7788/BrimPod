@@ -2,36 +2,32 @@
 
 MyIsland 是一款 Windows 与 macOS 双端轻量级灵动岛系统监控与效率工具，以悬浮圆角胶囊实时展示硬件指标、媒体播放与时间，并支持悬停展开面板、多主题切换与灵动小形象互动。
 
-**当前版本：1.1.9** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
+**当前版本：1.2.0** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
 
-Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏（`ThermalSensorGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）与设置配置，两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
+Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
 ## 下载
 
-**最新版本 Windows v1.1.9**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.1.9>
+**最新版本 Windows v1.2.0**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.2.0>
 
 | 产物 | 说明 |
 |---|---|
-| `MyIsland-Setup-1.1.9.exe` | Windows 免管理员安装包（Inno Setup） |
-| `MyIsland-1.1.9-portable.zip` | Windows 便携版，解压即用 |
+| `MyIsland-Setup-1.2.0.exe` | Windows 免管理员安装包（Inno Setup） |
+| `MyIsland-1.2.0-portable.zip` | Windows 便携版，解压即用 |
 | `SHA256SUMS.txt` | 校验清单，下载后可核对 SHA256 |
 
-## 核心特性（v1.1.9）
+## 核心特性（v1.2.0）
 
 - **双端统一悬浮胶囊**：
   - `combo` 复合胶囊与 Mac 视觉 1:1 对齐：`时间 | (C)CPU% (M)MEM% (G)GPU% (D)DISK% | (C)CPU° (G)GPU° (D)SSD° (B)BATT%⚡ | ↓ ↑`
   - 统一三档温度配色：`≤60°C` 绿色（`#2FD06B`）、`60°C–90°C` 黄色（`#F5C242`）、`≥90°C` 红色（`#FF453A`）
   - 支持 5 套收起态视图（复合 / 系统 / 温控 / 媒体 / 时钟）滚轮切换与自动轮播
-- **工业级硬件监控与稳定性（参考 LiteMonitor 实践加固）**：
-  - `ThermalSensorGuard`：异常值过滤、`Distance to TjMax` 自动排除、多核/单核优先级仲裁、历史回退保护与系统休眠唤醒（`PowerModes.Resume`）自动恢复
-  - **温度采集链路**：基于微软签名的 **PawnIO** 驱动 + LibreHardwareMonitor（已彻底移除未签名 `inpoutx64` / SMN 直读路径），内置 `PawnIoDetector` 检测状态卡，并提供用户态 NVMe `IOCTL_STORAGE_QUERY_PROPERTY` 温度兜底与 WMI 热区回退
-  - **处理器与显卡**：支持真实 LHM CPU 频率/电压采集 + 原生 `powrprof` (`CallNtPowerInformation`) 频率兜底；多 GPU 优先策略（独显优先于虚拟/核显）
-  - **展开监控面板**：实时资源负载与温度、磁盘读写与占用、今日/会话双行累计流量、已开机时长、Top 进程榜、一键跳转任务管理器
+- **工业级硬件监控与稳定性（参考 LiteMonitor / BrimDeck 实践加固）**：
+  - `ThermalSensorGuard` + `HardwareProbeGuard`：异常值过滤、`Distance to TjMax` 自动排除、多核/单核优先级仲裁、历史回退保护、`WriteThrough` 崩溃探测自动拉黑恢复，以及系统休眠唤醒（`PowerModes.Resume`）自动恢复
+  - **高刷动效与智能防误触**：`AnalyticSpring` 解析阻尼弹簧与「容器先于内容」`MotionCoupling` 耦合曲线；Windows 活跃态动态挂接 `CompositionTarget.Rendering` 高刷帧循环与左键外部拖拽抑制；macOS 120Hz ProMotion 帧节奏与横向橡皮筋切换；支持按悬停位置直达对应展开页
 - **双端完整效率组件**：
-  - **媒体控制**：系统媒体会话播放控制与专辑封面显示（Windows SMTC / macOS 原生媒体服务）
-  - **剪贴板历史**：文本与图片记录、快速预览弹窗、一键粘回
-  - **文件中转站**：拖放暂存、快捷打开与复制
-  - **设备与快捷控制**：内置电池 + Win10/11 原生蓝牙/BLE GATT + **2.4GHz USB HID 无线外设电量引擎**（参考 `Sapd/HeadsetControl`，支持 Logitech G / Lightspeed / Unifying / Bolt、Corsair Void/HS、SteelSeries Arctis/Nova、HyperX Cloud 等）+ XInput 手柄；内置零 PDH 开销内存清理与后台自动工作集瘦身；macOS 集成 Lunar DDC 外接显示器控制与内建屏守护
+  - **媒体控制与在线同步歌词**：系统媒体会话播放控制与专辑封面显示（Windows SMTC / macOS Apple Music & Spotify），集成 LRCLIB 在线时间戳歌词同步、1.5s 切歌防抖与可点击/拖动进度条 Seek
+  - **2.4GHz HID 无线外设与只读 JSON 插件**：内置电池 + 原生蓝牙/BLE GATT + `HidPeripheralProtocol` 2.4G/USB 外设电量引擎（支持 Logitech G / Lightspeed / Unifying / Bolt、Razer 无线键鼠与耳机、Rapoo、ATK/VGN、WOBKEY Rainy75/98、MCHOSE G7 Max、Corsair Void/HS、SteelSeries Arctis/Nova、HyperX Cloud、PlayStation DualSense/DualShock 4 等）；内置零脚本/零 DLL 的 `JsonPluginEngine`（`apiVersion: 1`）只读积木卡片扩展
   - **个性化与热键**：多套暗色科技预设主题、小形象互动、全屏避让/鼠标穿透、全局快捷键速查与自定义设置窗口
 
 ## 目录结构

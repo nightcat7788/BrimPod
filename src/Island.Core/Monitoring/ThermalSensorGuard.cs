@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 
 namespace Island.Core.Monitoring;
 
@@ -71,3 +73,149 @@ public static class ThermalSensorGuard
         return best;
     }
 }
+
+/// <summary>
+/// 硬件探测崩溃防护器（借鉴 BrimDeck）：在打开高风险硬件通道/磁盘句柄前写盘记录（WriteThrough），
+/// 探测完成后清除；若上次进程在该句柄上崩溃/断电，下次启动自动将对应目标加入会话级黑名单。
+/// </summary>
+public sealed class HardwareProbeGuard
+{
+    private readonly string _stateDir;
+    private readonly string _pendingFile;
+    private readonly string _blocklistFile;
+    private readonly object _sync = new();
+    private readonly HashSet<string> _blocked = new(StringComparer.OrdinalIgnoreCase);
+
+    public HardwareProbeGuard(string? stateDir = null)
+    {
+        _stateDir = string.IsNullOrWhiteSpace(stateDir) ? DefaultStateDirectory() : stateDir;
+        _pendingFile = Path.Combine(_stateDir, "pending_probe.txt");
+        _blocklistFile = Path.Combine(_stateDir, "blocked_probes.txt");
+        RecoverFromPreviousRun();
+    }
+
+    public static string DefaultStateDirectory()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(local))
+            local = Path.GetTempPath();
+        return Path.Combine(local, "MyIsland", "probe-guard");
+    }
+
+    /// <summary>检查当前目标是否已被拉黑。</summary>
+    public bool IsBlocked(string targetId)
+    {
+        if (string.IsNullOrWhiteSpace(targetId)) return true;
+        lock (_sync)
+            return _blocked.Contains(targetId.Trim());
+    }
+
+    /// <summary>获取当前所有已拉黑目标的只读快照。</summary>
+    public IReadOnlyCollection<string> BlockedTargets
+    {
+        get
+        {
+            lock (_sync)
+                return new List<string>(_blocked);
+        }
+    }
+
+    /// <summary>
+    /// 进入探测前登记（WriteThrough 直写磁盘，防止内核崩溃来不及刷盘）。
+    /// 返回 false 表示目标在黑名单内，调用方应跳过探测。
+    /// </summary>
+    public bool BeginProbe(string targetId)
+    {
+        if (string.IsNullOrWhiteSpace(targetId)) return false;
+        string normalized = targetId.Trim();
+        lock (_sync)
+        {
+            if (_blocked.Contains(normalized))
+                return false;
+            try
+            {
+                Directory.CreateDirectory(_stateDir);
+                using var fs = new FileStream(_pendingFile, FileMode.Create, FileAccess.Write, FileShare.Read, 512, FileOptions.WriteThrough);
+                using var sw = new StreamWriter(fs);
+                sw.WriteLine(normalized);
+                sw.Flush();
+                fs.Flush(flushToDisk: true);
+            }
+            catch
+            {
+                // 磁盘只读/权限不足时不阻塞常规采样
+            }
+            return true;
+        }
+    }
+
+    /// <summary>探测安全返回后清除 pending 标记。</summary>
+    public void EndProbe(string targetId)
+    {
+        lock (_sync)
+        {
+            try
+            {
+                if (File.Exists(_pendingFile))
+                    File.Delete(_pendingFile);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>显式将异常目标加入永久黑名单。</summary>
+    public void BlockTarget(string targetId)
+    {
+        if (string.IsNullOrWhiteSpace(targetId)) return;
+        string normalized = targetId.Trim();
+        lock (_sync)
+        {
+            if (!_blocked.Add(normalized)) return;
+            PersistBlocklist();
+        }
+    }
+
+    private void RecoverFromPreviousRun()
+    {
+        lock (_sync)
+        {
+            try
+            {
+                if (File.Exists(_blocklistFile))
+                {
+                    foreach (var line in File.ReadAllLines(_blocklistFile))
+                    {
+                        var trimmed = line.Trim();
+                        if (!string.IsNullOrEmpty(trimmed))
+                            _blocked.Add(trimmed);
+                    }
+                }
+
+                if (File.Exists(_pendingFile))
+                {
+                    var crashed = File.ReadAllText(_pendingFile).Trim();
+                    if (!string.IsNullOrEmpty(crashed) && _blocked.Add(crashed))
+                        PersistBlocklist();
+                    try { File.Delete(_pendingFile); } catch { }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void PersistBlocklist()
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            using var fs = new FileStream(_blocklistFile, FileMode.Create, FileAccess.Write, FileShare.Read, 1024, FileOptions.WriteThrough);
+            using var sw = new StreamWriter(fs);
+            foreach (var item in _blocked)
+                sw.WriteLine(item);
+            sw.Flush();
+            fs.Flush(flushToDisk: true);
+        }
+        catch { }
+    }
+}
+

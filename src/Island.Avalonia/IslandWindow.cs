@@ -201,7 +201,13 @@ public sealed class IslandWindow : Window
         {
             var pos = e.GetPosition(_canvas);
             bool over = _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
-            ArmHover(over);
+            ArmHover(over, pos);
+            if (_capsuleDragging && !_expanded && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
+            {
+                double dx = pos.X - _capsuleDragStart.X;
+                _canvas.DragOffsetX = MotionCoupling.RubberBand(dx, 26, 0.55);
+                _canvas.MarkDirty();
+            }
             if (_canvas.DraggingVcp != 0 && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
                 _canvas.HandleScreenDrag(pos);
             // pet 视线/互动
@@ -213,12 +219,35 @@ public sealed class IslandWindow : Window
             ApplyHoverGrow(near);
         };
         // 松开/移出不需要强制 flush：实时写入是"合并最新目标 + 写完自动续排"，最后一次一定会落地
-        _canvas.PointerReleased += (_, _) => _canvas.EndScreenDrag();
+        _canvas.PointerReleased += (_, e) =>
+        {
+            _canvas.EndScreenDrag();
+            if (_capsuleDragging)
+            {
+                _capsuleDragging = false;
+                double dx = e.GetPosition(_canvas).X - _capsuleDragStart.X;
+                _canvas.DragOffsetX = 0;
+                _canvas.MarkDirty();
+                if (!_expanded && Math.Abs(dx) >= 44)
+                {
+                    int i = Array.IndexOf(Views, _canvas.View);
+                    i = (i + (dx < 0 ? 1 : -1) + Views.Length) % Views.Length;
+                    UserPickedView(Views[i]);
+                    e.Handled = true;
+                }
+            }
+        };
         _canvas.PointerExited += (_, _) =>
         {
             ArmHover(open: false); _canvas.PointerNear = false;
             ApplyHoverGrow(false);
             _canvas.EndScreenDrag();
+            if (_capsuleDragging)
+            {
+                _capsuleDragging = false;
+                _canvas.DragOffsetX = 0;
+                _canvas.MarkDirty();
+            }
         };
         _canvas.PointerPressed += (_, e) =>
         {
@@ -250,11 +279,14 @@ public sealed class IslandWindow : Window
             if (_canvas.HandleScreenPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleClipPress(pos0)) { e.Handled = true; return; }
 
-            // 点击胶囊本体 = 展开；never 模式下点击展开态空白头栏也可收起
+            // 点击胶囊本体：支持横向橡皮筋拖拽切视图或直接按指针段直达对应页展开
             if (_canvas.BodyRect.Contains(pos0))
             {
                 if (!_expanded)
                 {
+                    _capsuleDragging = true;
+                    _capsuleDragStart = pos0;
+                    ApplyPartUnderPointer(pos0);
                     SetExpanded(true);
                     _hoverTimer.Stop();
                     e.Handled = true;
@@ -514,6 +546,7 @@ public sealed class IslandWindow : Window
         _canvas.MediaPrevClicked += () => _media.PreviousTrack();
         _canvas.MediaPlayPauseClicked += () => _media.TogglePlayPause();
         _canvas.MediaNextClicked += () => _media.NextTrack();
+        _canvas.MediaSeekRequested += sec => _media.SeekTo(sec);
         _canvas.SettingsRequested += OpenSettingsWindow;
         _canvas.FileRevealRequested += MacFileTray.Reveal;
         _canvas.FileRemoveRequested += path => _fileTray.Remove(path);
@@ -771,9 +804,23 @@ public sealed class IslandWindow : Window
         Position = pos;
     }
 
-    // ---------- 悬停展开（开 150ms / 关 350ms 防抖） ----------
-    private void ArmHover(bool open)
+    private bool _capsuleDragging;
+    private Point _capsuleDragStart;
+    private Point _lastHoverPos;
+    private long _lastPluginPollMs;
+
+    private void ApplyPartUnderPointer(Point pos)
     {
+        var pageId = Island.Core.Monitoring.MotionCoupling.PickExpandedPage(
+            _canvas.View, pos.X - _canvas.BodyRect.X, _canvas.BodyRect.Width);
+        if (_canvas.View is "media" || (_canvas.View == "combo" && pageId == "devices"))
+            _canvas.Page = pageId!;
+    }
+
+    // ---------- 悬停展开（开 150ms / 关 350ms 防抖） ----------
+    private void ArmHover(bool open, Point? pos = null)
+    {
+        if (pos is { } pt) _lastHoverPos = pt;
         // 展开方式分流（设置 › 行为 › 展开方式）：
         //   hover  = 悬停展开（默认）
         //   always = 常驻展开，悬停不参与
@@ -792,6 +839,8 @@ public sealed class IslandWindow : Window
     private void OnHoverTick(object? sender, EventArgs e)
     {
         _hoverTimer.Stop();
+        if (_hoverOpen && !_expanded)
+            ApplyPartUnderPointer(_lastHoverPos);
         SetExpanded(_hoverOpen);
     }
 
@@ -854,6 +903,8 @@ public sealed class IslandWindow : Window
         catch (Exception ex) { Console.Error.WriteLine($"[demand] set failed: {ex.GetType().Name}: {ex.Message}"); }
         // 收起面板：取消待写目标（对齐参考版 cancelLiveBrightness；已发出的那一次写入可能完成）
         if (!expanded) CancelLiveWrites();
+        // 穿透仅对收起态生效：热键展开面板期间必须可交互（对齐 Windows 版 ClickThroughRule）
+        ApplyClickThrough();
     }
 
     /// <summary>切页后展开高度要跟着变（不同页内容高度不同）。</summary>
@@ -1097,6 +1148,20 @@ public sealed class IslandWindow : Window
             }
         }
 
+        long tickMs = Environment.TickCount64;
+        if (tickMs - _lastPluginPollMs >= 2500)
+        {
+            _lastPluginPollMs = tickMs;
+            string pDir = Island.Core.Monitoring.JsonPluginEngine.DefaultPluginsDirectory();
+            if (Directory.Exists(pDir))
+            {
+                _canvas.PluginCards = Island.Core.Monitoring.JsonPluginEngine.LoadAll(pDir);
+            }
+            else if (_canvas.PluginCards is { Count: > 0 })
+            {
+                _canvas.PluginCards = Array.Empty<Island.Core.Monitoring.ResolvedPluginCard>();
+            }
+        }
         bool springMoving = !_bodyW.AtRest || !_bodyH.AtRest;
         bool pet = _canvas.View == "pet";
         bool mediaLive = ((_expanded && _canvas.Page == "media") || (!_expanded && _canvas.View == "media"))
@@ -1108,13 +1173,12 @@ public sealed class IslandWindow : Window
             _canvas.MarkDirty();
         }
         // 忙 = 弹簧运动中 / pet 视图 / 媒体律动播放中 / 有脏内容待画
+        // Active 时升级到 8ms（120Hz ProMotion）对齐苹果高刷屏体验；静止时回退 250ms 省电
         bool busy = springMoving || pet || mediaLive || _canvas.Dirty;
-        // 展开态本身不是重绘理由：读数 1 秒才变一次，文本/滑块变化时 OnSnapshot/事件会标脏
-        // 只在 busy 翻转时改 Interval：DispatcherTimer.Interval setter 每次都会 RescheduleTimers
         if (busy != _busyLast)
         {
             _busyLast = busy;
-            _frame.Interval = busy ? TimeSpan.FromMilliseconds(16) : TimeSpan.FromMilliseconds(250);
+            _frame.Interval = busy ? TimeSpan.FromMilliseconds(8) : TimeSpan.FromMilliseconds(250);
         }
         _canvas.BodyRect = IslandCanvas.SafeRect((WinW - _bodyW.Value) / 2, 0, _bodyW.Value, _bodyH.Value);
         if (busy) { _canvas.Dirty = false; _canvas.InvalidateVisual(); }
@@ -1433,7 +1497,7 @@ public sealed class IslandWindow : Window
         try
         {
             if (TryGetNativeWindowHandle(this, out var h))
-                MacInterop.SetIgnoresMouseEvents(h, _clickThrough);
+                MacInterop.SetIgnoresMouseEvents(h, _clickThrough && !_expanded);
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] click-through: {ex.GetType().Name}: {ex.Message}"); }
     }

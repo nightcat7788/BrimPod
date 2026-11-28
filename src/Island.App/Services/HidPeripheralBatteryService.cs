@@ -48,21 +48,54 @@ internal static class HidPeripheralBatteryService
                     continue;
 
                 if (!TryReadMetadata(path, out ushort vid, out ushort pid, out ushort usagePage, out ushort usage,
-                        out int inputLen, out int outputLen, out string? productName))
+                        out int inputLen, out int outputLen, out int featureLen, out string? productName))
                 {
                     continue;
                 }
 
-                // 1) 优先匹配精确的 HeadsetControl 无线耳机协议档案
-                var profile = HidPeripheralProtocol.FindProfile(vid, pid, usagePage, usage);
-                if (profile is not null)
+                // 0) Razer 无线键鼠（90 字节 Feature Report 协议）
+                var razerModel = HidPeripheralProtocol.FindRazerModel(vid, pid);
+                if (razerModel is not null && featureLen >= 90 && MatchesRazerInterface(path, razerModel.InterfaceIndex))
                 {
-                    string key = $"HID:{vid:X4}:{pid:X4}";
+                    string key = $"RAZER:{vid:X4}:{pid:X4}";
                     if (!seen.Add(key)) continue;
 
                     try
                     {
-                        var reading = QueryProfile(path, profile, inputLen, outputLen);
+                        var reading = QueryRazerMouse(path, razerModel, featureLen);
+                        if (reading is { IsValid: true })
+                        {
+                            ClearBackoff(path);
+                            string name = !string.IsNullOrWhiteSpace(productName) ? productName! : razerModel.DisplayName;
+                            results.Add(new DeviceInfo(
+                                name, razerModel.DeviceKind, reading.Percent,
+                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading)));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        RecordFailure(path);
+                        log?.Invoke($"Razer HID 查询异常 ({razerModel.DisplayName}): {ex.GetType().Name}: {ex.Message}");
+                    }
+                    continue;
+                }
+
+                // 1) 精确匹配协议档案（HeadsetControl / Razer Headset / ATK / WOBKEY / MCHOSE / PlayStation 等）
+                var profile = HidPeripheralProtocol.FindProfile(vid, pid, usagePage, usage);
+                if (profile is null && HidPeripheralProtocol.IsWobRdrReceiver(vid, pid, usagePage, usage, inputLen, outputLen, productName))
+                {
+                    string wobName = !string.IsNullOrWhiteSpace(productName) ? productName! : "WOBKEY / PMO Wireless";
+                    profile = new HidDeviceProfile(vid, pid, wobName, "keyboard", HidProtocolKind.WobRainyRdr, usagePage, usage, Array.Empty<byte>(), outputLen, inputLen, 1);
+                }
+
+                if (profile is not null)
+                {
+                    string key = $"HID:{vid:X4}:{pid:X4}:{profile.Protocol}";
+                    if (!seen.Add(key)) continue;
+
+                    try
+                    {
+                        var reading = QueryProfile(path, profile, inputLen, outputLen, featureLen);
                         if (reading is { IsValid: true })
                         {
                             ClearBackoff(path);
@@ -77,6 +110,32 @@ internal static class HidPeripheralBatteryService
                     {
                         RecordFailure(path);
                         log?.Invoke($"HID 外设查询异常 ({profile.DisplayName}): {ex.GetType().Name}: {ex.Message}");
+                    }
+                    continue;
+                }
+
+                // 1b) Rapoo 0xBA 接收器/无线键鼠查询接口
+                if (HidPeripheralProtocol.IsRapooQueryInterface(vid, pid, usagePage, usage, outputLen))
+                {
+                    string key = $"RAPOO:{vid:X4}:{pid:X4}";
+                    if (!seen.Add(key)) continue;
+
+                    try
+                    {
+                        var reading = QueryRapoo(path, pid, inputLen, outputLen);
+                        if (reading is { IsValid: true })
+                        {
+                            ClearBackoff(path);
+                            string name = !string.IsNullOrWhiteSpace(productName) ? productName! : "Rapoo Wireless";
+                            results.Add(new DeviceInfo(
+                                name, InferRapooKind(name), reading.Percent,
+                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading)));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        RecordFailure(path);
+                        log?.Invoke($"Rapoo HID 查询异常 ({vid:X4}:{pid:X4}): {ex.GetType().Name}: {ex.Message}");
                     }
                     continue;
                 }
@@ -133,46 +192,274 @@ internal static class HidPeripheralBatteryService
         _backoff[path] = (fails, until);
     }
 
-    private static HidBatteryReading? QueryProfile(string path, HidDeviceProfile profile, int inputLen, int outputLen)
+    private static HidBatteryReading? QueryProfile(string path, HidDeviceProfile profile, int inputLen, int outputLen, int featureLen)
     {
         using var handle = OpenIoHandle(path);
         if (handle is null || handle.IsInvalid) return null;
 
         int readSize = Math.Max(inputLen, profile.ResponseLength);
 
-        if (profile.Protocol == HidProtocolKind.HyperXCloud2Wireless)
+        switch (profile.Protocol)
         {
-            var reqLvl = BuildPadded(new byte[] { 0x06, 0xFF, 0xBB, 0x02 }, Math.Max(52, outputLen));
-            var respLvl = Transceive(handle, reqLvl, readSize, ReadTimeoutMs);
-            if (respLvl is null) return null;
+            case HidProtocolKind.HyperXCloud2Wireless:
+            {
+                var reqLvl = BuildPadded(new byte[] { 0x06, 0xFF, 0xBB, 0x02 }, Math.Max(52, outputLen));
+                var respLvl = Transceive(handle, reqLvl, readSize, ReadTimeoutMs);
+                if (respLvl is null) return null;
 
-            var reqChg = BuildPadded(new byte[] { 0x06, 0xFF, 0xBB, 0x03 }, Math.Max(52, outputLen));
-            var respChg = Transceive(handle, reqChg, readSize, ReadTimeoutMs);
-            if (respChg is null) return null;
+                var reqChg = BuildPadded(new byte[] { 0x06, 0xFF, 0xBB, 0x03 }, Math.Max(52, outputLen));
+                var respChg = Transceive(handle, reqChg, readSize, ReadTimeoutMs);
+                if (respChg is null) return null;
 
-            return HidPeripheralProtocol.ParseHyperXCloud2Wireless(respLvl, respChg);
+                return HidPeripheralProtocol.ParseHyperXCloud2Wireless(respLvl, respChg);
+            }
+
+            case HidProtocolKind.HyperXCloudAlphaWireless:
+            {
+                int reqLen = Math.Max(31, outputLen);
+                var connResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x03 }, reqLen), readSize, ReadTimeoutMs);
+                if (connResp is null || connResp.Length < 4 || connResp[3] == 0x01)
+                    return new HidBatteryReading(-1, HidBatteryStatus.Unavailable);
+
+                var chargeResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x0C }, reqLen), readSize, ReadTimeoutMs);
+                if (chargeResp is { Length: >= 4 } && chargeResp[3] == 0x01)
+                    return new HidBatteryReading(-1, HidBatteryStatus.Charging);
+
+                var batResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x0B }, reqLen), readSize, ReadTimeoutMs);
+                if (batResp is null) return null;
+                return HidPeripheralProtocol.ParseHyperXCloudAlpha(connResp, chargeResp ?? Array.Empty<byte>(), batResp);
+            }
+
+            case HidProtocolKind.RazerHeadsetStatus2020:
+            {
+                int fLen = Math.Max(64, featureLen);
+                var req = BuildPadded(profile.CommandBytes, fLen);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (!SetFeatureOverlapped(handle, req, 400)) return null;
+                    Thread.Sleep(150);
+                    var rep = GetFeatureOverlapped(handle, 0xFF, fLen, 450);
+                    if (rep is null) continue;
+                    var r = HidPeripheralProtocol.ParseRazerStatus2020(rep, out bool stale);
+                    if (r.IsValid || r.Status == HidBatteryStatus.Charging) return r;
+                    if (!stale) return null;
+                }
+                return null;
+            }
+
+            case HidProtocolKind.RazerHeadsetV3x:
+            {
+                int fLen = Math.Max(64, featureLen);
+                var req = BuildPadded(profile.CommandBytes, fLen);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (!SetFeatureOverlapped(handle, req, 400)) return null;
+                    Thread.Sleep(50);
+                    var rep = GetFeatureOverlapped(handle, 0x07, fLen, 450);
+                    if (rep is null) continue;
+                    var r = HidPeripheralProtocol.ParseRazerV3xBattery(rep);
+                    if (r.IsValid) return r;
+                }
+                return null;
+            }
+
+            case HidProtocolKind.RazerHeadsetPa:
+            {
+                int wLen = Math.Max(64, outputLen);
+                WriteOverlapped(handle, BuildPadded(HidPeripheralProtocol.BuildRazerPaRemote(true), wLen), 250);
+                Thread.Sleep(35);
+                WriteOverlapped(handle, BuildPadded(HidPeripheralProtocol.BuildRazerPaRemote(true), wLen), 250);
+                try
+                {
+                    var resp = TransceiveFiltered(handle, BuildPadded(HidPeripheralProtocol.BuildRazerPaQuery(0x21), wLen),
+                        Math.Max(64, inputLen), 650, bytes => HidPeripheralProtocol.ParseRazerPaBattery(bytes));
+                    if (resp is not { IsValid: true }) return null;
+
+                    var chgResp = Transceive(handle, BuildPadded(HidPeripheralProtocol.BuildRazerPaQuery(0x2A), wLen), Math.Max(64, inputLen), 300);
+                    if (chgResp is not null && HidPeripheralProtocol.ParseRazerPaCharging(chgResp) == true)
+                        return new HidBatteryReading(resp.Percent, HidBatteryStatus.Charging);
+                    return resp;
+                }
+                finally
+                {
+                    WriteOverlapped(handle, BuildPadded(HidPeripheralProtocol.BuildRazerPaRemote(false), wLen), 200);
+                }
+            }
+
+            case HidProtocolKind.RazerHeadsetBarracuda:
+            {
+                int wLen = Math.Max(64, outputLen);
+                WriteOverlapped(handle, BuildPadded(HidPeripheralProtocol.BuildRazerBarracudaRemote(true), wLen), 250);
+                Thread.Sleep(50);
+                try
+                {
+                    var resp = TransceiveFiltered(handle, BuildPadded(HidPeripheralProtocol.BuildRazerBarracudaQuery(0x21), wLen),
+                        Math.Max(64, inputLen), 750, bytes => HidPeripheralProtocol.ParseRazerBarracudaBattery(bytes));
+                    if (resp is not { IsValid: true }) return null;
+
+                    var chgResp = Transceive(handle, BuildPadded(HidPeripheralProtocol.BuildRazerBarracudaQuery(0x2A), wLen), Math.Max(64, inputLen), 350);
+                    if (chgResp is not null && HidPeripheralProtocol.ParseRazerBarracudaCharging(chgResp) == true)
+                        return new HidBatteryReading(resp.Percent, HidBatteryStatus.Charging);
+                    return resp;
+                }
+                finally
+                {
+                    WriteOverlapped(handle, BuildPadded(HidPeripheralProtocol.BuildRazerBarracudaRemote(false), wLen), 200);
+                }
+            }
+
+            case HidProtocolKind.RazerHeadsetMtk:
+            {
+                byte domain = (byte)(profile.CalibrationIndex & 0x80);
+                bool askCharging = (profile.CalibrationIndex & 0x01) != 0;
+                int wLen = Math.Max(64, outputLen);
+                var resp = TransceiveFiltered(handle, BuildPadded(HidPeripheralProtocol.BuildRazerMtkQuery(0x21, domain), wLen),
+                    Math.Max(64, inputLen), 700, bytes => HidPeripheralProtocol.ParseRazerMtkBattery(bytes, domain));
+                if (resp is not { IsValid: true }) return null;
+
+                if (askCharging)
+                {
+                    var chg = Transceive(handle, BuildPadded(HidPeripheralProtocol.BuildRazerMtkQuery(0x2A, domain), wLen), Math.Max(64, inputLen), 350);
+                    if (chg is not null && HidPeripheralProtocol.ParseRazerMtkCharging(chg, domain) == true)
+                        return new HidBatteryReading(resp.Percent, HidBatteryStatus.Charging);
+                }
+                return resp;
+            }
+
+            case HidProtocolKind.BeiyinMouseFeature:
+            {
+                int fLen = Math.Max(64, featureLen);
+                var req = HidPeripheralProtocol.BuildBeiyinRequest(fLen);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    if (!SetFeatureOverlapped(handle, req, 400)) return null;
+                    Thread.Sleep(attempt == 0 ? 30 : 60);
+                    var rep = GetFeatureOverlapped(handle, 0x03, fLen, 450);
+                    if (rep is null) continue;
+                    var parsed = HidPeripheralProtocol.ParseBeiyinBattery(rep);
+                    if (parsed.IsValid) return parsed;
+                }
+                return null;
+            }
+
+            case HidProtocolKind.AtkHfdKeyboard:
+            {
+                if (outputLen < 6) return null;
+                var req = HidPeripheralProtocol.BuildAtkHfdRequest(outputLen);
+                var resp = Transceive(handle, req, Math.Max(inputLen, 33), 500);
+                return resp is null ? null : HidPeripheralProtocol.ParseAtkHfdBattery(resp);
+            }
+
+            case HidProtocolKind.AtkBytechKeyboard:
+            {
+                if (outputLen < 64) return null;
+                var req = HidPeripheralProtocol.BuildAtkBytechRequest(0x00, outputLen);
+                var resp = Transceive(handle, req, Math.Max(inputLen, 64), 500);
+                return resp is null ? null : HidPeripheralProtocol.ParseAtkBytechBattery(resp);
+            }
+
+            case HidProtocolKind.AtkNearlinkMouse:
+            {
+                if (outputLen < 10) return null;
+                byte reportId = (byte)(profile.ProductId is 0x108B or 0x1156 or 0x11B5 ? 0x04 : 0x05);
+                var resp = Transceive(handle, HidPeripheralProtocol.BuildAtkNearlinkRequest(reportId, outputLen), Math.Max(inputLen, 64), 500);
+                if (resp is not null)
+                {
+                    var r = HidPeripheralProtocol.ParseAtkNearlinkBattery(resp);
+                    if (r.IsValid) return r;
+                }
+                if (reportId == 0x04)
+                {
+                    var resp5 = Transceive(handle, HidPeripheralProtocol.BuildAtkNearlinkRequest(0x05, outputLen), Math.Max(inputLen, 64), 450);
+                    return resp5 is null ? null : HidPeripheralProtocol.ParseAtkNearlinkBattery(resp5);
+                }
+                return null;
+            }
+
+            case HidProtocolKind.AtkYogoKeyboard:
+            {
+                if (outputLen is not (33 or 65) || inputLen < 11) return null;
+                WriteOverlapped(handle, HidPeripheralProtocol.BuildAtkYogoFrame(0x10, 0x01, outputLen), 250);
+                Thread.Sleep(50);
+                var req = HidPeripheralProtocol.BuildAtkYogoFrame(0x30, 0x02, outputLen);
+                return TransceiveFiltered(handle, req, inputLen, 800, bytes => HidPeripheralProtocol.ParseAtkYogoBattery(bytes));
+            }
+
+            case HidProtocolKind.AtkHechiMouse:
+            {
+                if (outputLen < 21) return null;
+                bool isReceiver = profile.CalibrationIndex != 0;
+                var resp = Transceive(handle, HidPeripheralProtocol.BuildAtkHechiRequest(outputLen), Math.Max(inputLen, 64), 600);
+                return resp is null ? null : HidPeripheralProtocol.ParseAtkHechiBattery(resp, isReceiver);
+            }
+
+            case HidProtocolKind.WobRainyBe:
+            {
+                if (inputLen < 257 || outputLen < 257) return null;
+                bool isReceiver = profile.CalibrationIndex != 0;
+                if (isReceiver)
+                {
+                    var onlineResp = Transceive(handle, HidPeripheralProtocol.BuildWobBeOnlineRequest(), 257, 450);
+                    if (onlineResp is not null && HidPeripheralProtocol.ParseWobBeOnline(onlineResp) == false)
+                        return null;
+                    WriteOverlapped(handle, HidPeripheralProtocol.BuildWobBeBeginWireless(), 250);
+                    Thread.Sleep(80);
+                }
+                try
+                {
+                    var resp = TransceiveFiltered(handle, HidPeripheralProtocol.BuildWobBeRequest(), 257, 800,
+                        bytes => HidPeripheralProtocol.ParseWobBeBattery(bytes));
+                    return resp;
+                }
+                finally
+                {
+                    if (isReceiver)
+                        WriteOverlapped(handle, HidPeripheralProtocol.BuildWobBeEndWireless(), 200);
+                }
+            }
+
+            case HidProtocolKind.WobRainyRdr:
+            {
+                if (outputLen < 33 || inputLen < 33) return null;
+                bool isReceiver = profile.CalibrationIndex != 0;
+                byte chunk = outputLen >= 65 ? (byte)0x38 : (byte)0x18;
+                if (isReceiver)
+                {
+                    var gateResp = Transceive(handle, HidPeripheralProtocol.BuildWobRdrFrame(outputLen, 0xD0, 0x18), inputLen, 450);
+                    if (gateResp is not null && HidPeripheralProtocol.ParseWobRdrOnline(gateResp) == false)
+                        return null;
+                }
+                WriteOverlapped(handle, HidPeripheralProtocol.BuildWobRdrFrame(outputLen, 0x10, chunk), 250);
+                Thread.Sleep(30);
+                try
+                {
+                    return TransceiveFiltered(handle, HidPeripheralProtocol.BuildWobRdrFrame(outputLen, 0x30, 0x18),
+                        inputLen, 700, bytes => HidPeripheralProtocol.ParseWobRdrBattery(bytes));
+                }
+                finally
+                {
+                    WriteOverlapped(handle, HidPeripheralProtocol.BuildWobRdrFrame(outputLen, 0x11, chunk), 200);
+                }
+            }
+
+            case HidProtocolKind.PlayStationDualSense:
+            case HidProtocolKind.PlayStationDualShock4:
+            {
+                bool isBluetooth = inputLen >= 78 || path.Contains("bth", StringComparison.OrdinalIgnoreCase);
+                var rep = ReadOverlapped(handle, Math.Max(inputLen, 78), 200);
+                if (rep is null) return null;
+                var parsed = HidPeripheralProtocol.ParsePlayStationBattery(profile.ProductId, rep, isBluetooth);
+                return parsed.IsValid ? parsed : null;
+            }
+
+            default:
+            {
+                var req = HidPeripheralProtocol.BuildRequest(profile, outputLen);
+                var resp = Transceive(handle, req, readSize, ReadTimeoutMs);
+                if (resp is null) return null;
+                return HidPeripheralProtocol.ParseSingleResponse(profile, resp);
+            }
         }
-
-        if (profile.Protocol == HidProtocolKind.HyperXCloudAlphaWireless)
-        {
-            int reqLen = Math.Max(31, outputLen);
-            var connResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x03 }, reqLen), readSize, ReadTimeoutMs);
-            if (connResp is null || connResp.Length < 4 || connResp[3] == 0x01)
-                return new HidBatteryReading(-1, HidBatteryStatus.Unavailable);
-
-            var chargeResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x0C }, reqLen), readSize, ReadTimeoutMs);
-            if (chargeResp is { Length: >= 4 } && chargeResp[3] == 0x01)
-                return new HidBatteryReading(-1, HidBatteryStatus.Charging);
-
-            var batResp = Transceive(handle, BuildPadded(new byte[] { 0x21, 0xBB, 0x0B }, reqLen), readSize, ReadTimeoutMs);
-            if (batResp is null) return null;
-            return HidPeripheralProtocol.ParseHyperXCloudAlpha(connResp, chargeResp ?? Array.Empty<byte>(), batResp);
-        }
-
-        var req = HidPeripheralProtocol.BuildRequest(profile, outputLen);
-        var resp = Transceive(handle, req, readSize, ReadTimeoutMs);
-        if (resp is null) return null;
-        return HidPeripheralProtocol.ParseSingleResponse(profile, resp);
     }
 
     private static List<DeviceInfo> QueryLogitechHidpp20(string path, string? productName, int inputLen, int outputLen)
@@ -276,6 +563,102 @@ internal static class HidPeripheralBatteryService
         return ReadOverlapped(handle, readSize, timeoutMs);
     }
 
+    private static HidBatteryReading? TransceiveFiltered(
+        SafeFileHandle handle, byte[] request, int readSize, int timeoutMs, Func<byte[], HidBatteryReading> parser)
+    {
+        if (!WriteOverlapped(handle, request, 250)) return null;
+        var deadline = Environment.TickCount64 + timeoutMs;
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            int rem = (int)(deadline - Environment.TickCount64);
+            if (rem <= 0) break;
+            var resp = ReadOverlapped(handle, readSize, rem);
+            if (resp is null) break;
+            var r = parser(resp);
+            if (r.IsValid) return r;
+        }
+        return null;
+    }
+
+    private static bool MatchesRazerInterface(string path, int expectedInterface)
+    {
+        if (expectedInterface < 0) return true;
+        string mi = $"&mi_{expectedInterface:x2}";
+        return !path.Contains("&mi_", StringComparison.OrdinalIgnoreCase)
+            || path.Contains(mi, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static HidBatteryReading? QueryRazerMouse(string path, HidPeripheralProtocol.RazerModelProfile model, int featureLen)
+    {
+        using var handle = OpenIoHandle(path);
+        if (handle is null || handle.IsInvalid) return null;
+
+        byte? batRaw = QueryRazerCommand(handle, model, featureLen, 0x07, 0x80);
+        if (batRaw is null) return null;
+
+        bool charging = false;
+        if (model.SupportsCharging)
+        {
+            byte? chgRaw = QueryRazerCommand(handle, model, featureLen, 0x07, 0x84);
+            charging = chgRaw is not null && chgRaw.Value != 0;
+        }
+        return HidPeripheralProtocol.ParseRazerMouseBattery(batRaw.Value, charging);
+    }
+
+    private static byte? QueryRazerCommand(
+        SafeFileHandle handle, HidPeripheralProtocol.RazerModelProfile model, int featureLen, byte cmdClass, byte cmdId)
+    {
+        int totalLen = Math.Max(featureLen, 91);
+        var req = new byte[totalLen];
+        HidPeripheralProtocol.BuildRazerFeatureRequest(model.TransactionId, cmdClass, cmdId).CopyTo(req, 1);
+
+        int waitMs = Math.Clamp(model.WaitMicroseconds / 1000, 2, 120);
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(15);
+            if (!SetFeatureOverlapped(handle, req, 400)) return null;
+            Thread.Sleep(waitMs);
+            var rep = GetFeatureOverlapped(handle, 0x00, totalLen, 450);
+            if (rep is null || rep.Length < 91) return null;
+            var parsed = HidPeripheralProtocol.ParseRazerReply(rep.AsSpan(1, 90), cmdClass, cmdId);
+            if (parsed is null) continue;
+            if (parsed.Value.Status == 0x02) return parsed.Value.Value;
+            if (parsed.Value.Status is not (0x01 or 0x04)) return null;
+        }
+        return null;
+    }
+
+    private static HidBatteryReading? QueryRapoo(string path, ushort pid, int inputLen, int outputLen)
+    {
+        using var handle = OpenIoHandle(path);
+        if (handle is null || handle.IsInvalid) return null;
+
+        bool isCable = pid == 0x4431;
+        var req = HidPeripheralProtocol.BuildRapooGen1Request(isCable, Math.Max(32, outputLen));
+        if (!WriteOverlapped(handle, req, 250)) return null;
+        Thread.Sleep(65);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var rep = GetInputReportOverlapped(handle, 0xBA, Math.Max(32, inputLen), 450);
+            if (rep is null) break;
+            var st = HidPeripheralProtocol.ParseRapooGen1Status(rep);
+            if (st == true)
+            {
+                var r = HidPeripheralProtocol.ParseRapooGen1Battery(rep);
+                if (r.IsValid) return r;
+            }
+            if (st == false) Thread.Sleep(45);
+        }
+        return null;
+    }
+
+    private static string InferRapooKind(string name)
+    {
+        string low = name.ToLowerInvariant();
+        if (low.Contains("keyboard") || low.Contains("ralemo") || low.Contains("v700")) return "keyboard";
+        return "mouse";
+    }
+
     // ==================== Win32 Overlapped HID I/O ====================
 
     private static SafeFileHandle? OpenIoHandle(string path)
@@ -337,10 +720,10 @@ internal static class HidPeripheralBatteryService
 
     private static bool TryReadMetadata(
         string path, out ushort vid, out ushort pid, out ushort usagePage, out ushort usage,
-        out int inputLen, out int outputLen, out string? productName)
+        out int inputLen, out int outputLen, out int featureLen, out string? productName)
     {
         vid = pid = usagePage = usage = 0;
-        inputLen = outputLen = 0;
+        inputLen = outputLen = featureLen = 0;
         productName = null;
 
         using var h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
@@ -361,6 +744,7 @@ internal static class HidPeripheralBatteryService
                     usage = caps.Usage;
                     inputLen = caps.InputReportByteLength;
                     outputLen = caps.OutputReportByteLength;
+                    featureLen = caps.FeatureReportByteLength;
                 }
             }
             finally
@@ -379,7 +763,7 @@ internal static class HidPeripheralBatteryService
             if (s.Length > 0) productName = s;
         }
 
-        return usagePage != 0 || inputLen > 0;
+        return usagePage != 0 || inputLen > 0 || featureLen > 0;
     }
 
     private static string? GetDevicePath(IntPtr devInfoSet, ref SP_DEVICE_INTERFACE_DATA ifaceData)
@@ -509,6 +893,68 @@ internal static class HidPeripheralBatteryService
     private static extern bool GetOverlappedResult(
         SafeFileHandle hFile, ref NativeOverlapped lpOverlapped,
         out uint lpNumberOfBytesTransferred, bool bWait);
+
+    private const uint IOCTL_HID_SET_FEATURE = 0xB0191;
+    private const uint IOCTL_HID_GET_FEATURE = 0xB0192;
+    private const uint IOCTL_HID_GET_INPUT_REPORT = 0xB01A2;
+
+    private static bool SetFeatureOverlapped(SafeFileHandle handle, byte[] data, int timeoutMs)
+    {
+        var copy = new byte[data.Length];
+        Array.Copy(data, copy, data.Length);
+        return HidControlIoctl(handle, IOCTL_HID_SET_FEATURE, copy, isOutput: false, timeoutMs);
+    }
+
+    private static byte[]? GetFeatureOverlapped(SafeFileHandle handle, byte reportId, int length, int timeoutMs)
+    {
+        var buf = new byte[Math.Max(2, length)];
+        buf[0] = reportId;
+        return HidControlIoctl(handle, IOCTL_HID_GET_FEATURE, buf, isOutput: true, timeoutMs) ? buf : null;
+    }
+
+    private static byte[]? GetInputReportOverlapped(SafeFileHandle handle, byte reportId, int length, int timeoutMs)
+    {
+        var buf = new byte[Math.Max(2, length)];
+        buf[0] = reportId;
+        return HidControlIoctl(handle, IOCTL_HID_GET_INPUT_REPORT, buf, isOutput: true, timeoutMs) ? buf : null;
+    }
+
+    private static bool HidControlIoctl(SafeFileHandle handle, uint ioctl, byte[] buffer, bool isOutput, int timeoutMs)
+    {
+        IntPtr mem = Marshal.AllocHGlobal(buffer.Length);
+        using var ev = new ManualResetEvent(false);
+        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+        try
+        {
+            Marshal.Copy(buffer, 0, mem, buffer.Length);
+            bool ok = DeviceIoControl(handle, ioctl, mem, (uint)buffer.Length, mem, (uint)buffer.Length, out _, ref ov);
+            if (!ok)
+            {
+                if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) return false;
+                if (!ev.WaitOne(timeoutMs))
+                {
+                    CancelIoEx(handle, IntPtr.Zero);
+                    ev.WaitOne(200);
+                    return false;
+                }
+                if (!GetOverlappedResult(handle, ref ov, out _, false))
+                    return false;
+            }
+            if (isOutput) Marshal.Copy(mem, buffer, 0, buffer.Length);
+            return true;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mem);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice, uint dwIoControlCode,
+        IntPtr lpInBuffer, uint nInBufferSize,
+        IntPtr lpOutBuffer, uint nOutBufferSize,
+        out uint lpBytesReturned, ref NativeOverlapped lpOverlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);

@@ -2,6 +2,8 @@
 # bin/ obj/ 在任何层级下都不入库（Island.sln 下有 4 个工程 + 测试工程）
 [Bb]in/
 [Oo]bj/
+*.avalonia-build-tasks/
+.avalonia-build-tasks/
 # 发布与打包输出（体积大且可由源码重建；publish/ 单独 200MB）
 [Pp]ublish/
 [Dd]ist/

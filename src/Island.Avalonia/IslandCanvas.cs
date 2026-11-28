@@ -174,12 +174,15 @@ public sealed class IslandCanvas : Control
     private MacMediaSnapshot _media = new();
     public MacMediaSnapshot Media { get => _media; set { if (_media != value) Dirty = true; _media = value; } }
     public double[]? AudioBars { get; set; }
+    public double DragOffsetX { get; set; }
+    public IReadOnlyList<Island.Core.Monitoring.ResolvedPluginCard>? PluginCards { get; set; }
     private IReadOnlyList<StagedFile> _stagedFiles = Array.Empty<StagedFile>();
     public IReadOnlyList<StagedFile> StagedFiles { get => _stagedFiles; set { Dirty = true; _stagedFiles = value; } }
 
     public event Action? MediaPrevClicked;
     public event Action? MediaPlayPauseClicked;
     public event Action? MediaNextClicked;
+    public event Action<double>? MediaSeekRequested;
     public event Action? SettingsRequested;
     public event Action<string>? FileRevealRequested;
     public event Action<string>? FileRemoveRequested;
@@ -187,7 +190,7 @@ public sealed class IslandCanvas : Control
 
     // 页签热区与媒体/设置按钮热区（绘制时记录，宿主点击命中用）
     private Rect _tabMonitor, _tabMedia, _tabClips, _tabScreens, _tabDevices;
-    private Rect _settingsBtn, _mediaPrevBtn, _mediaPlayBtn, _mediaNextBtn;
+    private Rect _settingsBtn, _mediaPrevBtn, _mediaPlayBtn, _mediaNextBtn, _mediaSeekRect;
     private readonly List<(string Path, Rect Row, Rect Del)> _fileRows = new();
     private Rect _filesClearBtn;
 
@@ -212,10 +215,20 @@ public sealed class IslandCanvas : Control
         return true;
     }
 
-    /// <summary>媒体页按钮点击命中（上一曲 / 播放暂停 / 下一曲）。</summary>
+    /// <summary>媒体页按钮及进度条点击命中（上一曲 / 播放暂停 / 下一曲 / Seek 跳转）。</summary>
     public bool HandleMediaPress(Point pos)
     {
         if (!IsExpanded || Page != "media") return false;
+        if (Media.DurationSeconds > 1 && _mediaSeekRect.Width > 10)
+        {
+            var seekHit = new Rect(_mediaSeekRect.X - 4, _mediaSeekRect.Y - 7, _mediaSeekRect.Width + 8, _mediaSeekRect.Height + 14);
+            if (seekHit.Contains(pos))
+            {
+                double frac = Math.Clamp((pos.X - _mediaSeekRect.X) / _mediaSeekRect.Width, 0, 1);
+                MediaSeekRequested?.Invoke(frac * Media.DurationSeconds);
+                return true;
+            }
+        }
         if (_mediaPrevBtn.Contains(pos)) { MediaPrevClicked?.Invoke(); return true; }
         if (_mediaPlayBtn.Contains(pos)) { MediaPlayPauseClicked?.Invoke(); return true; }
         if (_mediaNextBtn.Contains(pos)) { MediaNextClicked?.Invoke(); return true; }
@@ -476,6 +489,10 @@ public sealed class IslandCanvas : Control
             DrawExpanded(dc, pal, r);
             return;
         }
+
+        using var dragTx = Math.Abs(DragOffsetX) > 0.2
+            ? dc.PushTransform(Matrix.CreateTranslation(DragOffsetX, 0))
+            : default(DrawingContext.PushedState?);
 
         double cy = r.Y + r.Height / 2;
         // 刘海融合造型：两端上扬、顶部中间凹口露出后方刘海（默认开，可在托盘关闭回到纯圆角）
@@ -813,9 +830,15 @@ public sealed class IslandCanvas : Control
     // ==================== 展开态：页签 + 监控页 / 剪贴板页 ====================
     private void DrawExpanded(DrawingContext dc, Palette pal, Rect r)
     {
+        // 「容器先于内容」平滑耦合：底面按 CardOpacity 先行成型，内部文字与页签随后淡入
+        double openP = Math.Clamp((r.Width - 220.0) / 340.0, 0.0, 1.0);
+        double cardAlpha = openP >= 0.99 ? 1.0 : Island.Core.Monitoring.MotionCoupling.CardOpacity(openP);
+        double contentAlpha = openP >= 0.99 ? 1.0 : Island.Core.Monitoring.MotionCoupling.ContentOpacity(openP);
         // 与收起态一致用完全不透明背景：0.96 会让后方窗口文字透过面板形成重影
-        dc.DrawRectangle(RenderKit.Faint(pal.Surface, 1.0), RenderKit.PenOf(pal.Rim, 1, 0.45),
+        dc.DrawRectangle(RenderKit.Faint(pal.Surface, cardAlpha), RenderKit.PenOf(pal.Rim, 1, 0.45 * cardAlpha),
             new RoundedRect(r, 20));
+        if (contentAlpha < 0.03) return;
+        using var contentOpacity = contentAlpha < 0.99 ? dc.PushOpacity(contentAlpha) : default(DrawingContext.PushedState?);
 
         // ---- 顶部工具栏：图标 + 文字页签（参考图顶栏）+ 右侧时间 ----
         double tabX = r.X + 20, tabY = r.Y + 14;
@@ -847,6 +870,9 @@ public sealed class IslandCanvas : Control
         var clockText = RenderKit.Text(DateTime.Now.ToString("HH:mm"), 12, pal.TextDim);
         dc.DrawText(clockText, new Point(gearX - 12 - clockText.WidthIncludingTrailingWhitespace, tabY));
 
+        if (PluginCards is { Count: > 0 })
+            DrawPluginBadge(dc, pal, r, clockText, gearX - 18 - clockText.WidthIncludingTrailingWhitespace, tabY);
+
         double contentY = tabY + 24 + 16;
         if (Page == "media") { DrawMediaPage(dc, pal, r, contentY); return; }
         if (Page == "clips")
@@ -858,6 +884,36 @@ public sealed class IslandCanvas : Control
         if (Page == "screens") { DrawScreensPage(dc, pal, r, contentY); return; }
         if (Page == "devices") { DrawDevicesPage(dc, pal, r, contentY); return; }
         DrawMonitorPage(dc, pal, r, contentY);
+    }
+
+    private void DrawPluginBadge(DrawingContext dc, Palette pal, Rect r, FormattedText _, double rightEdgeX, double tabY)
+    {
+        if (PluginCards is null) return;
+        string? summary = null;
+        foreach (var c in PluginCards)
+        {
+            if (!string.IsNullOrEmpty(c.Error)) continue;
+            foreach (var b in c.ExpandedBlocks.Count > 0 ? c.ExpandedBlocks : c.IslandBlocks)
+            {
+                summary = b.Kind switch
+                {
+                    Island.Core.Monitoring.PluginBlockKind.Metric when !string.IsNullOrWhiteSpace(b.Label) => $"{b.Label} {b.Text}",
+                    Island.Core.Monitoring.PluginBlockKind.Text when !string.IsNullOrWhiteSpace(b.Text) => b.Text,
+                    Island.Core.Monitoring.PluginBlockKind.Progress when !string.IsNullOrWhiteSpace(b.Label) => $"{b.Label} {Math.Clamp((int)Math.Round(b.Value * 100), 0, 100)}%",
+                    _ => summary,
+                };
+                if (!string.IsNullOrEmpty(summary)) break;
+            }
+            if (!string.IsNullOrEmpty(summary)) break;
+        }
+        if (string.IsNullOrEmpty(summary)) return;
+
+        double maxW = Math.Max(40, rightEdgeX - (_tabDevices.Right > 0 ? _tabDevices.Right : _tabClips.Right) - 12);
+        if (maxW < 50) return;
+        var pt = RenderKit.Trimmed(summary, 10.5, pal.Accent, maxW - 12, true);
+        var box = SafeRect(rightEdgeX - pt.WidthIncludingTrailingWhitespace - 12, tabY - 2, pt.WidthIncludingTrailingWhitespace + 12, 19);
+        dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.16), null, new RoundedRect(box, 9));
+        dc.DrawText(pt, new Point(box.X + 6, tabY + 1));
     }
 
     private byte[]? _mediaArtBytes;
@@ -881,10 +937,10 @@ public sealed class IslandCanvas : Control
         return _mediaArtBmp;
     }
 
-    /// <summary>展开态媒体播放页（对齐 Windows 版 MediaPage：真实专辑封面 + 曲目信息 + 16 段频谱 + 上下曲/播放控制）。</summary>
+    /// <summary>展开态媒体播放页（对齐 Windows 版 MediaPage：真实专辑封面 + 曲目信息 + 同步歌词 + 16 段频谱 + 可交互进度条 + 上下曲/播放控制）。</summary>
     private void DrawMediaPage(DrawingContext dc, Palette pal, Rect r, double y0)
     {
-        _mediaPrevBtn = _mediaPlayBtn = _mediaNextBtn = default;
+        _mediaPrevBtn = _mediaPlayBtn = _mediaNextBtn = _mediaSeekRect = default;
         var m = Media;
         double pad = 20;
         double coverSize = 132;
@@ -922,17 +978,41 @@ public sealed class IslandCanvas : Control
         ty += 28;
 
         string title = m.HasMedia && !string.IsNullOrEmpty(m.Title) ? m.Title : "暂无正在播放的媒体";
-        string artist = m.HasMedia && !string.IsNullOrEmpty(m.Artist) ? m.Artist : "打开 Apple Music 或 Spotify 即可联动控制";
+        string artist = m.HasMedia && !string.IsNullOrEmpty(m.Artist)
+            ? (string.IsNullOrEmpty(m.Album) ? m.Artist : $"{m.Artist} · {m.Album}")
+            : "打开 Apple Music 或 Spotify 即可联动控制";
         dc.DrawText(RenderKit.Trimmed(title, 16, pal.Text, tw, true), new Point(tx, ty));
-        ty += 24;
+        ty += 22;
         dc.DrawText(RenderKit.Trimmed(artist, 11.5, pal.TextDim, tw, false), new Point(tx, ty));
-        ty += 26;
+        ty += 18;
+
+        // 同步歌词行（当前句 + 下一句）
+        bool hasLyric = m.HasMedia && !string.IsNullOrWhiteSpace(m.LyricCurrent);
+        if (hasLyric)
+        {
+            dc.DrawText(RenderKit.Trimmed(m.LyricCurrent, 11.5, pal.Accent, tw, true), new Point(tx, ty));
+            ty += 16;
+            string second = !string.IsNullOrWhiteSpace(m.LyricTrans) ? m.LyricTrans : m.LyricNext;
+            if (!string.IsNullOrWhiteSpace(second))
+            {
+                dc.DrawText(RenderKit.Trimmed(second, 10, pal.TextTertiary, tw, false), new Point(tx, ty));
+                ty += 15;
+            }
+            else
+            {
+                ty += 4;
+            }
+        }
+        else
+        {
+            ty += 8;
+        }
 
         // 16 段实时音频律动频谱条
         const int barCount = 16;
         double barGap = 4;
         double barW = Math.Max(3, (Math.Min(tw, 240) - barGap * (barCount - 1)) / barCount);
-        double specH = 26;
+        double specH = hasLyric ? 20 : 26;
         var bars = AudioBars;
         for (int i = 0; i < barCount; i++)
         {
@@ -941,14 +1021,15 @@ public sealed class IslandCanvas : Control
             dc.DrawRectangle(RenderKit.Faint(pal.Accent, m.IsPlaying ? 0.88 : 0.35), null,
                 new RoundedRect(SafeRect(tx + i * (barW + barGap), ty + specH - bh, barW, bh), barW / 2));
         }
-        ty += specH + 14;
+        ty += specH + 12;
 
-        // 播放进度条
+        // 可点击拖动播放进度条
         double frac = m.DurationSeconds > 1 ? Math.Clamp(m.PositionSeconds / m.DurationSeconds, 0, 1) : 0;
-        dc.DrawRectangle(RenderKit.BrushOf(pal.Track), null, new RoundedRect(SafeRect(tx, ty, tw, 4), 2));
+        _mediaSeekRect = SafeRect(tx, ty, tw, 4.5);
+        dc.DrawRectangle(RenderKit.BrushOf(pal.Track), null, new RoundedRect(_mediaSeekRect, 2.2));
         if (frac > 0.005)
-            dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(SafeRect(tx, ty, Math.Max(4, tw * frac), 4), 2));
-        ty += 16;
+            dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(SafeRect(tx, ty, Math.Max(4, tw * frac), 4.5), 2.2));
+        ty += 15;
 
         // 播放控制按钮：上一曲 / 播放暂停 / 下一曲
         Rect MediaBtn(double bx, double by, double bw, double bh, string glyph, bool primary)
@@ -2796,14 +2877,16 @@ public sealed class IslandCanvas : Control
         }
     }
 
-    /// <summary>媒体律动收起胶囊（对齐 Windows 版 DrawMedia：圆角唱片 + 歌名歌手 + 5 根律动柱）。</summary>
+    /// <summary>媒体律动收起胶囊（对齐 Windows 版 DrawMedia：圆角唱片 + 实时歌词/歌名 + 5 根律动柱）。</summary>
     public double MeasureMediaWidth()
     {
         var m = Media;
         if (!m.HasMedia)
             return RenderKit.Text("暂无正在播放的媒体", FontBody, Palette.TextDim).WidthIncludingTrailingWhitespace + 68;
-        string label = string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}";
-        double textW = Math.Min(210, RenderKit.Text(label, FontBody, Palette.Text, true).WidthIncludingTrailingWhitespace);
+        string label = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent)
+            ? $"♪ {m.LyricCurrent}"
+            : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
+        double textW = Math.Min(230, RenderKit.Text(label, FontBody, Palette.Text, true).WidthIncludingTrailingWhitespace);
         return 14 + 28 + 10 + textW + 12 + 24 + 14;
     }
 
@@ -2851,8 +2934,11 @@ public sealed class IslandCanvas : Control
         }
 
         double availW = Math.Max(40, waveX - 12 - x);
-        string label = string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}";
-        var txt = RenderKit.Trimmed(label, FontBody, pal.Text, availW, true);
+        bool showLyric = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent);
+        string label = showLyric
+            ? $"♪ {m.LyricCurrent}"
+            : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
+        var txt = RenderKit.Trimmed(label, FontBody, showLyric ? pal.Accent : pal.Text, availW, true);
         dc.DrawText(txt, new Point(x, cy - txt.Height / 2));
     }
 

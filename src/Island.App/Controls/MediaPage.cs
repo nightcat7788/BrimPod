@@ -20,6 +20,7 @@ public sealed class MediaPage : FrameworkElement
     public Action? OnPrev;
     public Action? OnPlayPause;
     public Action? OnNext;
+    public Action<double>? OnSeek;
 
     private readonly double[] _bars = new double[16];
     public void SetAudioBars(ReadOnlySpan<double> src)
@@ -28,8 +29,10 @@ public sealed class MediaPage : FrameworkElement
         for (int i = 0; i < n; i++) _bars[i] = src[i];
     }
 
-    private Rect _prevRect, _playRect, _nextRect;
+    private Rect _prevRect, _playRect, _nextRect, _seekRect;
     private int _hoverBtn = -1; // 0=prev, 1=play, 2=next
+    private bool _hoverSeek;
+    private bool _draggingSeek;
 
     private double Ppd
     {
@@ -49,15 +52,28 @@ public sealed class MediaPage : FrameworkElement
         Cursor = Cursors.Arrow;
     }
 
+    private Rect SeekHitBox() => _seekRect.Width > 10
+        ? new Rect(_seekRect.X - 4, _seekRect.Y - 7, _seekRect.Width + 8, _seekRect.Height + 14)
+        : default;
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         var p = e.GetPosition(this);
+        if (_draggingSeek && Media is { DurationSec: > 0.5 } ms && _seekRect.Width > 10)
+        {
+            double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
+            OnSeek?.Invoke(frac * ms.DurationSec);
+            e.Handled = true;
+            return;
+        }
         int hit = _prevRect.Contains(p) ? 0 : _playRect.Contains(p) ? 1 : _nextRect.Contains(p) ? 2 : -1;
-        if (hit != _hoverBtn)
+        bool onSeek = SeekHitBox().Contains(p);
+        if (hit != _hoverBtn || onSeek != _hoverSeek)
         {
             _hoverBtn = hit;
-            Cursor = hit >= 0 ? Cursors.Hand : Cursors.Arrow;
+            _hoverSeek = onSeek;
+            Cursor = (hit >= 0 || onSeek) ? Cursors.Hand : Cursors.Arrow;
             InvalidateVisual();
         }
     }
@@ -65,11 +81,27 @@ public sealed class MediaPage : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverBtn != -1)
+        _draggingSeek = false;
+        if (_hoverBtn != -1 || _hoverSeek)
         {
             _hoverBtn = -1;
+            _hoverSeek = false;
             Cursor = Cursors.Arrow;
             InvalidateVisual();
+        }
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        var p = e.GetPosition(this);
+        if (Media is { DurationSec: > 0.5 } ms && SeekHitBox().Contains(p))
+        {
+            _draggingSeek = true;
+            CaptureMouse();
+            double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
+            OnSeek?.Invoke(frac * ms.DurationSec);
+            e.Handled = true;
         }
     }
 
@@ -77,6 +109,18 @@ public sealed class MediaPage : FrameworkElement
     {
         base.OnMouseLeftButtonUp(e);
         var p = e.GetPosition(this);
+        if (_draggingSeek)
+        {
+            _draggingSeek = false;
+            ReleaseMouseCapture();
+            if (Media is { DurationSec: > 0.5 } ms && _seekRect.Width > 10)
+            {
+                double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
+                OnSeek?.Invoke(frac * ms.DurationSec);
+            }
+            e.Handled = true;
+            return;
+        }
         if (_prevRect.Contains(p)) { OnPrev?.Invoke(); e.Handled = true; }
         else if (_playRect.Contains(p)) { OnPlayPause?.Invoke(); e.Handled = true; }
         else if (_nextRect.Contains(p)) { OnNext?.Invoke(); e.Handled = true; }
@@ -157,10 +201,33 @@ public sealed class MediaPage : FrameworkElement
             : (string.IsNullOrEmpty(m.Album) ? m.Artist : $"{m.Artist} · {m.Album}");
         var subTxt = RenderKit.Trimmed(sub, 12, pal.TextDim, rw, false, ppd);
         dc.DrawText(subTxt, new Point(rx, y));
-        y += subTxt.Height + 14;
+        y += subTxt.Height + 8;
+
+        // 同步歌词行（当前句 + 翻译/下一句）
+        if (!string.IsNullOrWhiteSpace(m.LyricCurrent))
+        {
+            var lyricTxt = RenderKit.Trimmed(m.LyricCurrent, 11.5, accent, rw, true, ppd);
+            dc.DrawText(lyricTxt, new Point(rx, y));
+            y += lyricTxt.Height + 2;
+            string second = !string.IsNullOrWhiteSpace(m.LyricTrans) ? m.LyricTrans : m.LyricNext;
+            if (!string.IsNullOrWhiteSpace(second))
+            {
+                var nextTxt = RenderKit.Trimmed(second, 10, pal.TextTertiary, rw, false, ppd);
+                dc.DrawText(nextTxt, new Point(rx, y));
+                y += nextTxt.Height + 6;
+            }
+            else
+            {
+                y += 4;
+            }
+        }
+        else
+        {
+            y += 6;
+        }
 
         // 实时音频律动频谱柱（16 根，封面主色）
-        double specH = 26;
+        double specH = !string.IsNullOrWhiteSpace(m.LyricCurrent) ? 20 : 26;
         int nBars = _bars.Length;
         double gap = 4;
         double bw = Math.Clamp((rw - gap * (nBars - 1)) / nBars, 3, 10);
@@ -174,21 +241,27 @@ public sealed class MediaPage : FrameworkElement
             dc.DrawRoundedRectangle(RenderKit.BrushOf(accent), null,
                 RenderKit.SafeRect(bx, y + specH - bh, bw, bh), bw / 2, bw / 2);
         }
-        y += specH + 14;
+        y += specH + 12;
 
-        // 时间轴进度条
+        // 可点击拖动的时间轴进度条
         double frac = m.DurationSec > 0.5 ? Math.Clamp(m.PositionSec / m.DurationSec, 0, 1) : 0;
-        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, RenderKit.SafeRect(rx, y, rw, 4.5), 2.2, 2.2);
+        double barH = _hoverSeek || _draggingSeek ? 6.0 : 4.5;
+        _seekRect = RenderKit.SafeRect(rx, y, rw, barH);
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, _seekRect, barH / 2, barH / 2);
         if (frac > 0.005)
         {
             dc.DrawRoundedRectangle(RenderKit.BrushOf(accent), null,
-                RenderKit.SafeRect(rx, y, Math.Max(5, rw * frac), 4.5), 2.2, 2.2);
+                RenderKit.SafeRect(rx, y, Math.Max(5, rw * frac), barH), barH / 2, barH / 2);
+        }
+        if ((_hoverSeek || _draggingSeek) && m.DurationSec > 0.5)
+        {
+            dc.DrawEllipse(RenderKit.BrushOf(pal.Text), null, new Point(rx + rw * frac, y + barH / 2), 4.5, 4.5);
         }
         var posT = RenderKit.Text(FormatTime(m.PositionSec), 10, pal.TextTertiary, false, ppd);
         var durT = RenderKit.Text(m.DurationSec > 0.5 ? FormatTime(m.DurationSec) : "--:--", 10, pal.TextTertiary, false, ppd);
         dc.DrawText(posT, new Point(rx, y + 7));
         dc.DrawText(durT, new Point(rx + rw - durT.WidthIncludingTrailingWhitespace, y + 7));
-        y += 26;
+        y += 24;
 
         // 播放控制圆钮（居中排布：上一曲 / 播放暂停 / 下一曲）
         double btnCy = Math.Min(H - 24, y + 16);

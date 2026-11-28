@@ -157,7 +157,11 @@ public static class NativeMethods
     [DllImport("kernel32.dll")]
     public static extern long GetTickCount64();
 
-    // ---------- 键盘媒体键 ----------
+    // ---------- 键盘媒体键与按键状态 ----------
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+    public const int VK_LBUTTON = 0x01;
 }

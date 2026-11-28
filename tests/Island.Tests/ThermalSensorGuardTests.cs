@@ -1,3 +1,4 @@
+using System.IO;
 using Island.Core.Monitoring;
 
 namespace Island.Tests;
@@ -58,5 +59,28 @@ internal static class ThermalSensorGuardTests
             ThermalSensorGuard.ParseStorageTemperatureDescriptor(ReadOnlySpan<byte>.Empty) == null
             && ThermalSensorGuard.ParseStorageTemperatureDescriptor(desc.AsSpan(0, 20)) == null
             && ThermalSensorGuard.ParseStorageTemperatureDescriptor(badDesc) == null);
+
+        // HardwareProbeGuard 崩溃自愈黑名单验证
+        string guardDir = Path.Combine(Path.GetTempPath(), "MyIslandProbeGuardTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var g1 = new HardwareProbeGuard(guardDir);
+            bool okBegin = g1.BeginProbe(@"storage:\\.\PhysicalDrive9");
+            // 模拟探测期间进程崩溃（未调用 EndProbe），直接创建新实例恢复
+            var g2 = new HardwareProbeGuard(guardDir);
+            check("HardwareProbeGuard 崩溃未 EndProbe 时下次启动自动拉黑目标",
+                okBegin && g2.IsBlocked(@"storage:\\.\PhysicalDrive9") && !g2.BeginProbe(@"storage:\\.\PhysicalDrive9"));
+
+            // 正常 EndProbe 不加入黑名单
+            bool okClean = g2.BeginProbe(@"storage:\\.\PhysicalDrive0");
+            g2.EndProbe(@"storage:\\.\PhysicalDrive0");
+            var g3 = new HardwareProbeGuard(guardDir);
+            check("HardwareProbeGuard 正常 EndProbe 后允许再次探测",
+                okClean && !g3.IsBlocked(@"storage:\\.\PhysicalDrive0"));
+        }
+        finally
+        {
+            try { if (Directory.Exists(guardDir)) Directory.Delete(guardDir, recursive: true); } catch { }
+        }
     }
 }

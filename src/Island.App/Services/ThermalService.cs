@@ -46,6 +46,7 @@ public sealed class ThermalService : IDisposable
     private readonly object _gate = new();
     private readonly object _stateGate = new();
     private static readonly object DiagLogGate = new();
+    private static readonly HardwareProbeGuard ProbeGuard = new();
     private ThermalSnapshot _last = new();
     private System.Threading.Timer? _timer;
     private bool _wanted;
@@ -520,6 +521,9 @@ public sealed class ThermalService : IDisposable
 
         foreach (string path in targets)
         {
+            string probeId = $"storage:{path}";
+            if (!ProbeGuard.BeginProbe(probeId))
+                continue;
             IntPtr h = IntPtr.Zero;
             try
             {
@@ -540,6 +544,7 @@ public sealed class ThermalService : IDisposable
             finally
             {
                 if (h != IntPtr.Zero && h != new IntPtr(-1)) CloseHandle(h);
+                ProbeGuard.EndProbe(probeId);
             }
         }
         return null;

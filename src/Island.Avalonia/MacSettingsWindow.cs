@@ -172,7 +172,7 @@ public sealed class MacSettingsWindow : Window
 
         var hotkeys = new TextBlock
         {
-            Text = "⌘ + ⌥ + I：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏",
+            Text = "⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏",
             FontSize = 11.5,
             Foreground = new SolidColorBrush(pal.TextDim),
             TextWrapping = TextWrapping.Wrap,

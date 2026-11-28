@@ -15,11 +15,11 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.1.9 —— 2.4G HID 无线外设电量引擎（参考 HeadsetControl）+ 内存清理/硬件信息与低功耗 CPU/RAM 优化 -->
-    <Version>1.1.9</Version>
-    <!-- 程序集版本：只取主次版本（1.1.0.0），补丁号变更时不破坏强命名/绑定引用 -->
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.9.0</FileVersion>
-    <InformationalVersion>1.1.9</InformationalVersion>
+    <!-- 语义化版本：1.2.0 —— 容器先于内容解析弹簧/高刷渲染 + 在线同步歌词与交互进度条 + 扩展 2.4G HID 外设与崩溃防护 + JSON 只读积木插件 -->
+    <Version>1.2.0</Version>
+    <!-- 程序集版本：只取主次版本（1.2.0.0），补丁号变更时不破坏强命名/绑定引用 -->
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <FileVersion>1.2.0.0</FileVersion>
+    <InformationalVersion>1.2.0</InformationalVersion>
   </PropertyGroup>
 </Project>
