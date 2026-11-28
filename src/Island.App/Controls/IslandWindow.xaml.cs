@@ -61,6 +61,7 @@ public partial class IslandWindow : Window
     private bool _hoverGrow;
     private bool _renderingHooked;
     private long _lastPluginPollMs;
+    private int _pluginPolling;
     private readonly ScaleTransform _panelScale = new(1, 1);
     private readonly TranslateTransform _panelOffset = new(0, 0);
     private int _frameTick;
@@ -455,9 +456,11 @@ public partial class IslandWindow : Window
             _renderingHooked = false;
             CompositionTarget.Rendering -= OnCompositionRendering;
         }
-        _frame.Interval = busy ? TimeSpan.FromMilliseconds(250)
-                         : (petFrames || mediaFrames) ? TimeSpan.FromMilliseconds(33)
-                         : TimeSpan.FromMilliseconds(100);
+        var nextFrameInterval = busy ? TimeSpan.FromMilliseconds(250)
+                              : (petFrames || mediaFrames) ? TimeSpan.FromMilliseconds(33)
+                              : TimeSpan.FromMilliseconds(100);
+        if (_frame.Interval != nextFrameInterval)
+            _frame.Interval = nextFrameInterval;
 
         _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
 
@@ -482,16 +485,34 @@ public partial class IslandWindow : Window
         // 小形象情境（拓麻歌子式：温度/磁盘状态直接读现有快照，零新增采集）
         islandCanvas.Pet.CpuTemp = _thermal.Current?.CpuTemp;
         islandCanvas.Pet.DiskActive = _snapshot?.DiskUsagePercent ?? 0;
-        // JSON 只读积木插件轮询（每 2.5s 检查一次 plugins 目录，零目录时零开销）
+        // JSON 只读积木插件后台轮询（每 2.5s 异步检查，不阻塞高刷 UI 线程）
         long tickMs = Environment.TickCount64;
-        if (tickMs - _lastPluginPollMs >= 2500)
+        if (tickMs - _lastPluginPollMs >= 2500 && System.Threading.Interlocked.CompareExchange(ref _pluginPolling, 1, 0) == 0)
         {
             _lastPluginPollMs = tickMs;
-            string pDir = JsonPluginEngine.DefaultPluginsDirectory();
-            if (Directory.Exists(pDir))
-                islandCanvas.PluginCards = JsonPluginEngine.LoadAll(pDir);
-            else if (islandCanvas.PluginCards is { Count: > 0 })
-                islandCanvas.PluginCards = Array.Empty<ResolvedPluginCard>();
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    string pDir = JsonPluginEngine.DefaultPluginsDirectory();
+                    var cards = Directory.Exists(pDir)
+                        ? JsonPluginEngine.LoadAll(pDir)
+                        : Array.Empty<ResolvedPluginCard>();
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        bool had = islandCanvas.PluginCards is { Count: > 0 };
+                        bool has = cards.Count > 0;
+                        islandCanvas.PluginCards = cards;
+                        if (had || has)
+                        {
+                            ApplyAutoCollapsedWidth();
+                            islandCanvas.InvalidateVisual();
+                        }
+                    });
+                }
+                catch { }
+                finally { System.Threading.Volatile.Write(ref _pluginPolling, 0); }
+            });
         }
         // 天气：每当 WeatherService 产出新实例（首次异步定位拉取 / 换城市 / 30 分钟刷新）时同步给画布并重测宽度
         var latestWeather = _weather.Current;
@@ -734,11 +755,13 @@ public partial class IslandWindow : Window
         double hotX = Math.Max(24, (CurrentCollapsedSize().Width - _bodyRect.Width) / 2 + 24);
         bool over = System.Windows.Rect.Inflate(_bodyRect, hotX, 18).Contains(cursor);
 
-        // 指针距岛体距离自适应降频（离开顶边 120px 外时从 30ms 降至 150ms，减少后台唤醒）
+        // 指针距岛体距离自适应降频（离开顶边 120px 外时从 30ms 降至 150ms，仅在档位变化时重设）
         double verticalDist = Math.Abs(cursor.Y - (_bodyRect.Top + _bodyRect.Height * 0.5));
-        _pointerTrack.Interval = (over || verticalDist <= 120)
+        var nextPtrInterval = (over || verticalDist <= 120)
             ? TimeSpan.FromMilliseconds(30)
             : TimeSpan.FromMilliseconds(150);
+        if (_pointerTrack.Interval != nextPtrInterval)
+            _pointerTrack.Interval = nextPtrInterval;
 
         // 外部拖窗口经过屏顶防误触：左键按下拖动外部窗口时禁止悬停自动展开
         bool externalDrag = !_expanded && !_dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;

@@ -205,8 +205,12 @@ public sealed class IslandWindow : Window
             if (_capsuleDragging && !_expanded && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             {
                 double dx = pos.X - _capsuleDragStart.X;
-                _canvas.DragOffsetX = MotionCoupling.RubberBand(dx, 26, 0.55);
-                _canvas.MarkDirty();
+                if (Math.Abs(dx) >= 6) _capsuleDragged = true;
+                if (_capsuleDragged)
+                {
+                    _canvas.DragOffsetX = MotionCoupling.RubberBand(dx, 26, 0.55);
+                    _canvas.MarkDirty();
+                }
             }
             if (_canvas.DraggingVcp != 0 && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
                 _canvas.HandleScreenDrag(pos);
@@ -224,16 +228,29 @@ public sealed class IslandWindow : Window
             _canvas.EndScreenDrag();
             if (_capsuleDragging)
             {
+                var relPos = e.GetPosition(_canvas);
+                bool dragged = _capsuleDragged;
+                double dx = relPos.X - _capsuleDragStart.X;
                 _capsuleDragging = false;
-                double dx = e.GetPosition(_canvas).X - _capsuleDragStart.X;
+                _capsuleDragged = false;
                 _canvas.DragOffsetX = 0;
                 _canvas.MarkDirty();
-                if (!_expanded && Math.Abs(dx) >= 44)
+                if (!_expanded)
                 {
-                    int i = Array.IndexOf(Views, _canvas.View);
-                    i = (i + (dx < 0 ? 1 : -1) + Views.Length) % Views.Length;
-                    UserPickedView(Views[i]);
-                    e.Handled = true;
+                    if (Math.Abs(dx) >= 44)
+                    {
+                        int i = Array.IndexOf(Views, _canvas.View);
+                        i = (i + (dx < 0 ? 1 : -1) + Views.Length) % Views.Length;
+                        UserPickedView(Views[i]);
+                        e.Handled = true;
+                    }
+                    else if (!dragged && _canvas.BodyRect.Contains(relPos))
+                    {
+                        ApplyPartUnderPointer(relPos);
+                        SetExpanded(true);
+                        _hoverTimer.Stop();
+                        e.Handled = true;
+                    }
                 }
             }
         };
@@ -245,6 +262,7 @@ public sealed class IslandWindow : Window
             if (_capsuleDragging)
             {
                 _capsuleDragging = false;
+                _capsuleDragged = false;
                 _canvas.DragOffsetX = 0;
                 _canvas.MarkDirty();
             }
@@ -279,15 +297,14 @@ public sealed class IslandWindow : Window
             if (_canvas.HandleScreenPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleClipPress(pos0)) { e.Handled = true; return; }
 
-            // 点击胶囊本体：支持横向橡皮筋拖拽切视图或直接按指针段直达对应页展开
+            // 点击胶囊本体：记录起点；若横向拖动 ≥ 44px 则橡皮筋切视图，若原地轻点则松手按指向展开
             if (_canvas.BodyRect.Contains(pos0))
             {
                 if (!_expanded)
                 {
                     _capsuleDragging = true;
+                    _capsuleDragged = false;
                     _capsuleDragStart = pos0;
-                    ApplyPartUnderPointer(pos0);
-                    SetExpanded(true);
                     _hoverTimer.Stop();
                     e.Handled = true;
                     return;
@@ -805,9 +822,12 @@ public sealed class IslandWindow : Window
     }
 
     private bool _capsuleDragging;
+    private bool _capsuleDragged;
     private Point _capsuleDragStart;
     private Point _lastHoverPos;
     private long _lastPluginPollMs;
+    private int _pluginPolling;
+    private int _frameTier = -1;
 
     private void ApplyPartUnderPointer(Point pos)
     {
@@ -1084,7 +1104,6 @@ public sealed class IslandWindow : Window
         });
 
     private DateTime _lastFrame = DateTime.UtcNow;
-    private bool _busyLast = true;
 
     /// <summary>
     /// 帧循环：脏标记驱动。只有弹簧在动、面板展开着且有内容变化、或有人显式标脏时才重绘。
@@ -1149,18 +1168,27 @@ public sealed class IslandWindow : Window
         }
 
         long tickMs = Environment.TickCount64;
-        if (tickMs - _lastPluginPollMs >= 2500)
+        if (tickMs - _lastPluginPollMs >= 2500 && System.Threading.Interlocked.CompareExchange(ref _pluginPolling, 1, 0) == 0)
         {
             _lastPluginPollMs = tickMs;
-            string pDir = Island.Core.Monitoring.JsonPluginEngine.DefaultPluginsDirectory();
-            if (Directory.Exists(pDir))
+            RunBg(() =>
             {
-                _canvas.PluginCards = Island.Core.Monitoring.JsonPluginEngine.LoadAll(pDir);
-            }
-            else if (_canvas.PluginCards is { Count: > 0 })
-            {
-                _canvas.PluginCards = Array.Empty<Island.Core.Monitoring.ResolvedPluginCard>();
-            }
+                try
+                {
+                    string pDir = Island.Core.Monitoring.JsonPluginEngine.DefaultPluginsDirectory();
+                    var cards = Directory.Exists(pDir)
+                        ? Island.Core.Monitoring.JsonPluginEngine.LoadAll(pDir)
+                        : Array.Empty<Island.Core.Monitoring.ResolvedPluginCard>();
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        bool had = _canvas.PluginCards is { Count: > 0 };
+                        bool has = cards.Count > 0;
+                        _canvas.PluginCards = cards;
+                        if (had || has) _canvas.MarkDirty();
+                    });
+                }
+                finally { System.Threading.Volatile.Write(ref _pluginPolling, 0); }
+            });
         }
         bool springMoving = !_bodyW.AtRest || !_bodyH.AtRest;
         bool pet = _canvas.View == "pet";
@@ -1172,13 +1200,15 @@ public sealed class IslandWindow : Window
             _canvas.AudioBars = _audioBars;
             _canvas.MarkDirty();
         }
-        // 忙 = 弹簧运动中 / pet 视图 / 媒体律动播放中 / 有脏内容待画
-        // Active 时升级到 8ms（120Hz ProMotion）对齐苹果高刷屏体验；静止时回退 250ms 省电
+        // 三档帧节奏：弹簧运动 8ms (120Hz ProMotion) / 宠物与律动 33ms (30fps 省电) / 静止 250ms
         bool busy = springMoving || pet || mediaLive || _canvas.Dirty;
-        if (busy != _busyLast)
+        int tier = springMoving ? 2 : (pet || mediaLive) ? 1 : 0;
+        if (tier != _frameTier)
         {
-            _busyLast = busy;
-            _frame.Interval = busy ? TimeSpan.FromMilliseconds(8) : TimeSpan.FromMilliseconds(250);
+            _frameTier = tier;
+            _frame.Interval = tier == 2 ? TimeSpan.FromMilliseconds(8)
+                            : tier == 1 ? TimeSpan.FromMilliseconds(33)
+                            : TimeSpan.FromMilliseconds(250);
         }
         _canvas.BodyRect = IslandCanvas.SafeRect((WinW - _bodyW.Value) / 2, 0, _bodyW.Value, _bodyH.Value);
         if (busy) { _canvas.Dirty = false; _canvas.InvalidateVisual(); }

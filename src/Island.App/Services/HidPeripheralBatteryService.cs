@@ -353,9 +353,16 @@ internal static class HidPeripheralBatteryService
             case HidProtocolKind.AtkBytechKeyboard:
             {
                 if (outputLen < 64) return null;
-                var req = HidPeripheralProtocol.BuildAtkBytechRequest(0x00, outputLen);
-                var resp = Transceive(handle, req, Math.Max(inputLen, 64), 500);
-                return resp is null ? null : HidPeripheralProtocol.ParseAtkBytechBattery(resp);
+                // Bytech 键盘要求使用非零 Output Report ID（Windows HID 驱动会立刻拒绝未声明的 Report ID）
+                foreach (byte rid in new byte[] { 0x04, 0x06, 0x08 })
+                {
+                    var req = HidPeripheralProtocol.BuildAtkBytechRequest(rid, outputLen);
+                    var resp = Transceive(handle, req, Math.Max(inputLen, 64), 450);
+                    if (resp is null) continue;
+                    var parsed = HidPeripheralProtocol.ParseAtkBytechBattery(resp);
+                    if (parsed.IsValid) return parsed;
+                }
+                return null;
             }
 
             case HidProtocolKind.AtkNearlinkMouse:
@@ -674,48 +681,79 @@ internal static class HidPeripheralBatteryService
         return h.IsInvalid ? null : h;
     }
 
+    private static IntPtr AllocOverlapped(ManualResetEvent ev)
+    {
+        IntPtr ovPtr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
+        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+        Marshal.StructureToPtr(ov, ovPtr, fDeleteOld: false);
+        return ovPtr;
+    }
+
     private static bool WriteOverlapped(SafeFileHandle handle, byte[] data, int timeoutMs)
     {
+        if (data.Length == 0) return false;
+        IntPtr mem = Marshal.AllocHGlobal(data.Length);
         using var ev = new ManualResetEvent(false);
-        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
-        bool ok = WriteFile(handle, data, (uint)data.Length, out _, ref ov);
-        if (!ok)
+        IntPtr ovPtr = AllocOverlapped(ev);
+        try
         {
-            int err = Marshal.GetLastWin32Error();
-            if (err != ERROR_IO_PENDING) return false;
-            if (!ev.WaitOne(timeoutMs))
+            Marshal.Copy(data, 0, mem, data.Length);
+            bool ok = WriteFile(handle, mem, (uint)data.Length, out _, ovPtr);
+            if (!ok)
             {
-                CancelIoEx(handle, IntPtr.Zero);
-                return false;
+                int err = Marshal.GetLastWin32Error();
+                if (err != ERROR_IO_PENDING) return false;
+                if (!ev.WaitOne(timeoutMs))
+                {
+                    CancelIoEx(handle, ovPtr);
+                    if (!ev.WaitOne(1000)) { mem = IntPtr.Zero; ovPtr = IntPtr.Zero; }
+                    return false;
+                }
+                if (!GetOverlappedResult(handle, ovPtr, out _, false))
+                    return false;
             }
-            if (!GetOverlappedResult(handle, ref ov, out _, false))
-                return false;
+            return true;
         }
-        return true;
+        finally
+        {
+            if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
+            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+        }
     }
 
     private static byte[]? ReadOverlapped(SafeFileHandle handle, int length, int timeoutMs)
     {
         if (length <= 0) return null;
-        var buf = new byte[length];
+        IntPtr mem = Marshal.AllocHGlobal(length);
         using var ev = new ManualResetEvent(false);
-        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
-        bool ok = ReadFile(handle, buf, (uint)buf.Length, out uint bytesRead, ref ov);
-        if (!ok)
+        IntPtr ovPtr = AllocOverlapped(ev);
+        try
         {
-            int err = Marshal.GetLastWin32Error();
-            if (err != ERROR_IO_PENDING) return null;
-            if (!ev.WaitOne(timeoutMs))
+            bool ok = ReadFile(handle, mem, (uint)length, out uint bytesRead, ovPtr);
+            if (!ok)
             {
-                CancelIoEx(handle, IntPtr.Zero);
-                return null;
+                int err = Marshal.GetLastWin32Error();
+                if (err != ERROR_IO_PENDING) return null;
+                if (!ev.WaitOne(timeoutMs))
+                {
+                    CancelIoEx(handle, ovPtr);
+                    if (!ev.WaitOne(1000)) { mem = IntPtr.Zero; ovPtr = IntPtr.Zero; }
+                    return null;
+                }
+                if (!GetOverlappedResult(handle, ovPtr, out bytesRead, false))
+                    return null;
             }
-            if (!GetOverlappedResult(handle, ref ov, out bytesRead, false))
-                return null;
+            if (bytesRead == 0) return null;
+            int n = (int)Math.Min(bytesRead, (uint)length);
+            var buf = new byte[n];
+            Marshal.Copy(mem, buf, 0, n);
+            return buf;
         }
-        if (bytesRead == 0) return null;
-        if (bytesRead < buf.Length) Array.Resize(ref buf, (int)bytesRead);
-        return buf;
+        finally
+        {
+            if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
+            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+        }
     }
 
     private static bool TryReadMetadata(
@@ -881,17 +919,17 @@ internal static class HidPeripheralBatteryService
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool WriteFile(
-        SafeFileHandle hFile, byte[] lpBuffer, uint nNumberOfBytesToWrite,
-        out uint lpNumberOfBytesWritten, ref NativeOverlapped lpOverlapped);
+        SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToWrite,
+        out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool ReadFile(
-        SafeFileHandle hFile, byte[] lpBuffer, uint nNumberOfBytesToRead,
-        out uint lpNumberOfBytesRead, ref NativeOverlapped lpOverlapped);
+        SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead,
+        out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetOverlappedResult(
-        SafeFileHandle hFile, ref NativeOverlapped lpOverlapped,
+        SafeFileHandle hFile, IntPtr lpOverlapped,
         out uint lpNumberOfBytesTransferred, bool bWait);
 
     private const uint IOCTL_HID_SET_FEATURE = 0xB0191;
@@ -923,21 +961,21 @@ internal static class HidPeripheralBatteryService
     {
         IntPtr mem = Marshal.AllocHGlobal(buffer.Length);
         using var ev = new ManualResetEvent(false);
-        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+        IntPtr ovPtr = AllocOverlapped(ev);
         try
         {
             Marshal.Copy(buffer, 0, mem, buffer.Length);
-            bool ok = DeviceIoControl(handle, ioctl, mem, (uint)buffer.Length, mem, (uint)buffer.Length, out _, ref ov);
+            bool ok = DeviceIoControl(handle, ioctl, mem, (uint)buffer.Length, mem, (uint)buffer.Length, out _, ovPtr);
             if (!ok)
             {
                 if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) return false;
                 if (!ev.WaitOne(timeoutMs))
                 {
-                    CancelIoEx(handle, IntPtr.Zero);
-                    ev.WaitOne(200);
+                    CancelIoEx(handle, ovPtr);
+                    if (!ev.WaitOne(1000)) { mem = IntPtr.Zero; ovPtr = IntPtr.Zero; }
                     return false;
                 }
-                if (!GetOverlappedResult(handle, ref ov, out _, false))
+                if (!GetOverlappedResult(handle, ovPtr, out _, false))
                     return false;
             }
             if (isOutput) Marshal.Copy(mem, buffer, 0, buffer.Length);
@@ -945,7 +983,8 @@ internal static class HidPeripheralBatteryService
         }
         finally
         {
-            Marshal.FreeHGlobal(mem);
+            if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
+            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
         }
     }
 
@@ -954,7 +993,7 @@ internal static class HidPeripheralBatteryService
         SafeFileHandle hDevice, uint dwIoControlCode,
         IntPtr lpInBuffer, uint nInBufferSize,
         IntPtr lpOutBuffer, uint nOutBufferSize,
-        out uint lpBytesReturned, ref NativeOverlapped lpOverlapped);
+        out uint lpBytesReturned, IntPtr lpOverlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);

@@ -179,9 +179,7 @@ public static class JsonPluginEngine
 
             if (kind == PluginBlockKind.Progress)
             {
-                double val = bound is { } b && TryAsDouble(b, out double bd) ? bd
-                    : item.TryGetProperty("value", out var vEl) && TryAsDouble(vEl, out double vd) ? vd : 0.0;
-                val = double.IsFinite(val) ? Math.Clamp(val, 0.0, 1.0) : 0.0;
+                double val = ResolveNumericValue(item, bound, state);
                 list.Add(new ResolvedPluginBlock(PluginBlockKind.Progress, "", label, val));
                 continue;
             }
@@ -190,12 +188,70 @@ public static class JsonPluginEngine
             if (bound is { } bt)
                 text = FormatBoundValue(bt);
             else
-                text = ClampText(item.TryGetProperty("text", out var tEl) ? tEl.GetString() : "—", 160);
+            {
+                string rawText = item.TryGetProperty("text", out var tEl) ? (tEl.GetString() ?? "") : "—";
+                text = ClampText(InterpolateTemplate(rawText, state), 160);
+            }
 
             if (string.IsNullOrEmpty(text)) text = "—";
-            list.Add(new ResolvedPluginBlock(kind.Value, text, label, 0));
+            double metricVal = kind == PluginBlockKind.Metric ? ResolveNumericValue(item, null, state) : 0;
+            list.Add(new ResolvedPluginBlock(kind.Value, text, label, metricVal));
         }
         return list;
+    }
+
+    private static double ResolveNumericValue(JsonElement item, JsonElement? bound, JsonElement? state)
+    {
+        if (bound is { } b && TryAsDouble(b, out double bd))
+            return double.IsFinite(bd) ? Math.Clamp(bd, 0.0, 1.0) : 0.0;
+        if (item.TryGetProperty("value", out var vEl))
+        {
+            if (TryAsDouble(vEl, out double vd))
+                return double.IsFinite(vd) ? Math.Clamp(vd, 0.0, 1.0) : 0.0;
+            if (vEl.ValueKind == JsonValueKind.String && state is { } st)
+            {
+                string s = (vEl.GetString() ?? "").Trim();
+                if (s.Length >= 3 && s[0] == '{' && s[^1] == '}')
+                {
+                    var resolved = ResolvePath(st, s[1..^1].Trim());
+                    if (resolved is { } rv && TryAsDouble(rv, out double rvd))
+                        return double.IsFinite(rvd) ? Math.Clamp(rvd, 0.0, 1.0) : 0.0;
+                }
+            }
+        }
+        return 0.0;
+    }
+
+    private static string InterpolateTemplate(string template, JsonElement? state)
+    {
+        if (string.IsNullOrEmpty(template) || state is not { } st || !template.Contains('{'))
+            return template;
+        var sb = new StringBuilder(template.Length);
+        int i = 0;
+        while (i < template.Length)
+        {
+            int open = template.IndexOf('{', i);
+            if (open < 0)
+            {
+                sb.Append(template, i, template.Length - i);
+                break;
+            }
+            sb.Append(template, i, open - i);
+            int close = template.IndexOf('}', open + 1);
+            if (close < 0)
+            {
+                sb.Append(template, open, template.Length - open);
+                break;
+            }
+            string path = template.Substring(open + 1, close - open - 1).Trim();
+            var resolved = ResolvePath(st, path);
+            if (resolved is { } el)
+                sb.Append(FormatBoundValue(el));
+            else
+                sb.Append(template, open, close - open + 1);
+            i = close + 1;
+        }
+        return sb.ToString();
     }
 
     public static bool IsValidPluginId(string id)

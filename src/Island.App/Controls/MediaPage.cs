@@ -33,6 +33,7 @@ public sealed class MediaPage : FrameworkElement
     private int _hoverBtn = -1; // 0=prev, 1=play, 2=next
     private bool _hoverSeek;
     private bool _draggingSeek;
+    private double _dragSeekSec;
 
     private double Ppd
     {
@@ -63,7 +64,8 @@ public sealed class MediaPage : FrameworkElement
         if (_draggingSeek && Media is { DurationSec: > 0.5 } ms && _seekRect.Width > 10)
         {
             double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
-            OnSeek?.Invoke(frac * ms.DurationSec);
+            _dragSeekSec = frac * ms.DurationSec;
+            InvalidateVisual();
             e.Handled = true;
             return;
         }
@@ -81,8 +83,7 @@ public sealed class MediaPage : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        _draggingSeek = false;
-        if (_hoverBtn != -1 || _hoverSeek)
+        if (!_draggingSeek && (_hoverBtn != -1 || _hoverSeek))
         {
             _hoverBtn = -1;
             _hoverSeek = false;
@@ -100,7 +101,8 @@ public sealed class MediaPage : FrameworkElement
             _draggingSeek = true;
             CaptureMouse();
             double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
-            OnSeek?.Invoke(frac * ms.DurationSec);
+            _dragSeekSec = frac * ms.DurationSec;
+            InvalidateVisual();
             e.Handled = true;
         }
     }
@@ -243,8 +245,9 @@ public sealed class MediaPage : FrameworkElement
         }
         y += specH + 12;
 
-        // 可点击拖动的时间轴进度条
-        double frac = m.DurationSec > 0.5 ? Math.Clamp(m.PositionSec / m.DurationSec, 0, 1) : 0;
+        // 可点击拖动的时间轴进度条（拖动期间本地预览，松手提交 Seek，避免高频刷爆 SMTC）
+        double displayPos = _draggingSeek ? _dragSeekSec : m.PositionSec;
+        double frac = m.DurationSec > 0.5 ? Math.Clamp(displayPos / m.DurationSec, 0, 1) : 0;
         double barH = _hoverSeek || _draggingSeek ? 6.0 : 4.5;
         _seekRect = RenderKit.SafeRect(rx, y, rw, barH);
         dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, _seekRect, barH / 2, barH / 2);
@@ -257,7 +260,7 @@ public sealed class MediaPage : FrameworkElement
         {
             dc.DrawEllipse(RenderKit.BrushOf(pal.Text), null, new Point(rx + rw * frac, y + barH / 2), 4.5, 4.5);
         }
-        var posT = RenderKit.Text(FormatTime(m.PositionSec), 10, pal.TextTertiary, false, ppd);
+        var posT = RenderKit.Text(FormatTime(displayPos), 10, pal.TextTertiary, false, ppd);
         var durT = RenderKit.Text(m.DurationSec > 0.5 ? FormatTime(m.DurationSec) : "--:--", 10, pal.TextTertiary, false, ppd);
         dc.DrawText(posT, new Point(rx, y + 7));
         dc.DrawText(durT, new Point(rx + rw - durT.WidthIncludingTrailingWhitespace, y + 7));

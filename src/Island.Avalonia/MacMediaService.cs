@@ -180,31 +180,53 @@ public sealed class MacMediaService : IDisposable
         (string artist, string album) = MediaMetadataHelper.SplitArtistAlbum(parts[2].Trim(), "");
 
         string lyricKey = title + "|" + artist;
-        if (!string.Equals(lyricKey, _lyricTrackKey, StringComparison.Ordinal))
+        CancellationTokenSource? oldCts = null;
+        CancellationTokenSource? newCts = null;
+        LyricDocument lyricDocSnapshot;
+        lock (_gate)
         {
-            _lyricTrackKey = lyricKey;
-            _lyricDoc = new LyricDocument(Array.Empty<LyricLine>());
-            _lyricCts?.Cancel();
-            _lyricCts?.Dispose();
-            _lyricCts = null;
-            if (!string.IsNullOrEmpty(title))
+            if (!string.Equals(lyricKey, _lyricTrackKey, StringComparison.Ordinal))
             {
-                var cts = new CancellationTokenSource();
-                _lyricCts = cts;
-                string fetchKey = lyricKey;
-                _ = Task.Run(async () =>
+                _lyricTrackKey = lyricKey;
+                _lyricDoc = new LyricDocument(Array.Empty<LyricLine>());
+                oldCts = _lyricCts;
+                _lyricCts = null;
+                if (!string.IsNullOrEmpty(title) && !_disposed)
                 {
-                    try
-                    {
-                        var doc = await _lyrics.FetchAsync(title, artist, album, dur, cts.Token).ConfigureAwait(false);
-                        if (doc is not null && !cts.IsCancellationRequested && _lyricTrackKey == fetchKey)
-                            _lyricDoc = doc;
-                    }
-                    catch { }
-                });
+                    newCts = new CancellationTokenSource();
+                    _lyricCts = newCts;
+                }
             }
+            lyricDocSnapshot = _lyricDoc;
         }
-        var activeLyric = _lyricDoc.ActiveAt(Math.Max(0, pos));
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            try { oldCts.Dispose(); } catch { }
+        }
+        if (newCts is not null)
+        {
+            var cts = newCts;
+            var token = cts.Token;
+            string fetchKey = lyricKey;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var doc = await _lyrics.FetchAsync(title, artist, album, dur, token).ConfigureAwait(false);
+                    if (doc is not null && !token.IsCancellationRequested)
+                    {
+                        lock (_gate)
+                        {
+                            if (!_disposed && _lyricTrackKey == fetchKey)
+                                _lyricDoc = doc;
+                        }
+                    }
+                }
+                catch { }
+            });
+        }
+        var activeLyric = lyricDocSnapshot.ActiveAt(Math.Max(0, pos));
 
         byte[]? art = FetchArtworkCached(appId, title, artist);
         return new MacMediaSnapshot
@@ -311,14 +333,17 @@ public sealed class MacMediaService : IDisposable
 
     public void Dispose()
     {
+        CancellationTokenSource? cts;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             _pollTimer?.Dispose();
             _pollTimer = null;
+            cts = _lyricCts;
+            _lyricCts = null;
         }
-        try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
+        try { cts?.Cancel(); cts?.Dispose(); } catch { }
         try { _lyrics.Dispose(); } catch { }
     }
 }
