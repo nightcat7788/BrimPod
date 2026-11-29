@@ -218,6 +218,16 @@ internal static class SettingsTests
             new Settings().PetStyle == "classic");
         check("自动循环默认值：开",
             new Settings().AutoCycleViews);
+        check("小形象与信息胶囊展示时长及长期小形象模式默认值",
+            new Settings().PetPhaseSeconds == 10
+            && new Settings().InfoPhaseSeconds == 30
+            && new Settings().PetHoverOnly == false);
+        File.WriteAllText(Settings.FilePath, "{ \"PetPhaseSeconds\": 1, \"InfoPhaseSeconds\": 999, \"PetHoverOnly\": true }");
+        var petCfg = Settings.Load();
+        petCfg.Save();
+        var petRound = Settings.Load();
+        check("小形象/信息展示时长越界夹紧且 PetHoverOnly 往返持久化",
+            petRound.PetPhaseSeconds == 3 && petRound.InfoPhaseSeconds == 300 && petRound.PetHoverOnly);
         // 非白名单的款式 → 退回 classic（不能让未知 id 画不出东西）
         File.WriteAllText(Settings.FilePath, "{ \"PetStyle\": \"not-a-pet\" }");
         var badPet = Settings.Load();

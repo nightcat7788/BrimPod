@@ -323,7 +323,7 @@ public partial class IslandWindow : Window
         expandedPanel.SelectPage(PageIndexFromName(_settings.LastPage));
         ApplyItemFilters();                          // dash/combo/监控页 显示项注入
         _userCompactView = _settings.CompactView;
-        islandCanvas.CompactView = _userCompactView;
+        islandCanvas.CompactView = _settings.PetHoverOnly ? "pet" : _userCompactView;
         if (_settings.MigratedOnLoad)
             _settings.RequestSave();
         StartPetCycle();   // 必须在恢复视图之后：仅 pet/combo 视图才会启动轮换
@@ -743,12 +743,12 @@ public partial class IslandWindow : Window
     private void PointerTrack_Tick(object? sender, EventArgs e)
     {
         if (_settings.ClickThrough) return;   // 穿透模式：悬停不展开（BrimDeck 兼容模式）
-        if (_settings.ExpandMode == "always")
+        if (_settings.ExpandMode == "always" && !_settings.PetHoverOnly)
         {
             if (!_expanded) SetExpanded(true);
             return; // 常驻展开：不跟踪悬停
         }
-        if (_settings.ExpandMode == "never") return; // 长关：不自动展开
+        if (_settings.ExpandMode == "never" && !_settings.PetHoverOnly) return; // 长关：不自动展开（长期小形象模式除外）
 
         var cursor = CursorDip();
         // 热区随视图宽度自适应（宽视图不要求鼠标精确怼到中心；指示条模式下用指示条尺寸）
@@ -839,6 +839,11 @@ public partial class IslandWindow : Window
         }
         else
         {
+            if (_settings.PetHoverOnly && islandCanvas.CompactView != "pet")
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = "pet";
+            }
             var s = CurrentCollapsedSize();
             _lastAutoW = s.Width;
             _bodyW.To(s.Width); _bodyH.To(s.Height); _open.To(0);
@@ -1279,16 +1284,19 @@ public partial class IslandWindow : Window
     private void StartPetCycle()
     {
         _cycleTimer.Stop();
-        if (!_settings.PetAutoCycle) return;
+        if (_settings.PetHoverOnly || !_settings.PetAutoCycle) return;
         if (islandCanvas.CompactView is not ("pet" or "combo")) return;
-        _cycleTimer.Interval = TimeSpan.FromSeconds(
-            islandCanvas.CompactView == "pet" ? PetPhaseSec : ComboPhaseSec);
+        int sec = islandCanvas.CompactView == "pet"
+            ? Math.Clamp(_settings.PetPhaseSeconds, 3, 300)
+            : Math.Clamp(_settings.InfoPhaseSeconds, 3, 300);
+        _cycleTimer.Interval = TimeSpan.FromSeconds(sec);
         _cycleTimer.Start();
     }
 
     private void CycleCompact()
     {
         if (_expanded) { StartPetCycle(); return; }   // 展开中不切，收起后重新计时
+        if (_settings.PetHoverOnly || !_settings.PetAutoCycle) { _cycleTimer.Stop(); return; }
         if (islandCanvas.CompactView is not ("pet" or "combo")) { _cycleTimer.Stop(); return; }
         islandCanvas.CompactView = islandCanvas.CompactView == "pet" ? "combo" : "pet";
         var s = CurrentCollapsedSize();
@@ -1650,7 +1658,7 @@ public partial class IslandWindow : Window
     public void SetPetAutoCycle(bool on)
     {
         _settings.PetAutoCycle = on;
-        if (!on && islandCanvas.CompactView != _userCompactView)
+        if (!on && !_settings.PetHoverOnly && islandCanvas.CompactView != _userCompactView)
         {
             islandCanvas.ResetCompactMeasure();
             islandCanvas.CompactView = _userCompactView;
@@ -1660,6 +1668,59 @@ public partial class IslandWindow : Window
                 _bodyW.To(s.Width); _bodyH.To(s.Height);
             }
         }
+        StartPetCycle();
+    }
+
+    public void SetPetHoverOnly(bool on)
+    {
+        _settings.PetHoverOnly = on;
+        if (on)
+        {
+            _cycleTimer.Stop();
+            _lockedClosed = false;
+            if (_expanded && _settings.ExpandMode == "always")
+            {
+                _settings.ExpandMode = "hover";
+                SetExpanded(false);
+            }
+            if (islandCanvas.CompactView != "pet")
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = "pet";
+                if (!_expanded)
+                {
+                    var s = CurrentCollapsedSize();
+                    _lastAutoW = s.Width;
+                    _bodyW.To(s.Width); _bodyH.To(s.Height);
+                }
+            }
+        }
+        else
+        {
+            if (islandCanvas.CompactView != _userCompactView)
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = _userCompactView;
+                if (!_expanded)
+                {
+                    var s = CurrentCollapsedSize();
+                    _lastAutoW = s.Width;
+                    _bodyW.To(s.Width); _bodyH.To(s.Height);
+                }
+            }
+            StartPetCycle();
+        }
+    }
+
+    public void SetPetPhaseSeconds(int seconds)
+    {
+        _settings.PetPhaseSeconds = Math.Clamp(seconds, 3, 300);
+        StartPetCycle();
+    }
+
+    public void SetInfoPhaseSeconds(int seconds)
+    {
+        _settings.InfoPhaseSeconds = Math.Clamp(seconds, 3, 300);
         StartPetCycle();
     }
 

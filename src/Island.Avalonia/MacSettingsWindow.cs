@@ -23,6 +23,9 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetPetStyle = _ => { };
         public Action<bool> SetAutoCycle = _ => { };
+        public Action<bool> SetPetHoverOnly = _ => { };
+        public Action<int> SetPetPhaseSeconds = _ => { };
+        public Action<int> SetInfoPhaseSeconds = _ => { };
         public Action<bool> SetDecorNotch = _ => { };
         public Action<bool> SetDecorLetters = _ => { };
         public Action<bool> SetComboNumericHero = _ => { };
@@ -54,6 +57,16 @@ public sealed class MacSettingsWindow : Window
     private static readonly (string Id, string Label)[] Retentions =
     {
         ("session", "退出时清除（纯内存）"), ("1d", "保留 1 天"), ("7d", "保留 7 天"), ("30d", "保留 30 天"),
+    };
+
+    private static readonly (int Sec, string Label)[] PetDurationPresets =
+    {
+        (5, "5 秒"), (10, "10 秒（默认）"), (15, "15 秒"), (20, "20 秒"), (30, "30 秒"), (60, "60 秒"), (120, "120 秒"),
+    };
+
+    private static readonly (int Sec, string Label)[] InfoDurationPresets =
+    {
+        (10, "10 秒"), (15, "15 秒"), (20, "20 秒"), (30, "30 秒（默认）"), (45, "45 秒"), (60, "60 秒"), (120, "120 秒"),
     };
 
     public MacSettingsWindow(Settings settings, Palette pal, Host host)
@@ -148,7 +161,50 @@ public sealed class MacSettingsWindow : Window
         // 2. 行为与交互
         var behavior = new StackPanel { Spacing = 10 };
         behavior.Children.Add(Row("展开方式", Combo(ExpandModes, settings.ExpandMode, host.SetExpandMode)));
-        behavior.Children.Add(Row("自动轮换（小形象 ⇄ 信息胶囊）", Switch(settings.AutoCycleViews, host.SetAutoCycle)));
+
+        ComboBox DurationCombo((int Sec, string Label)[] presets, int currentSec, Action<int> onPick)
+        {
+            var opts = new List<(string Id, string Label)>(presets.Length + 1);
+            bool found = false;
+            foreach (var p in presets)
+            {
+                opts.Add((p.Sec.ToString(), p.Label));
+                if (p.Sec == currentSec) found = true;
+            }
+            if (!found) opts.Add((currentSec.ToString(), $"{currentSec} 秒"));
+            return Combo(opts.ToArray(), currentSec.ToString(), s => { if (int.TryParse(s, out int sec)) onPick(sec); });
+        }
+
+        var petDurCombo = DurationCombo(PetDurationPresets, settings.PetPhaseSeconds, host.SetPetPhaseSeconds);
+        var infoDurCombo = DurationCombo(InfoDurationPresets, settings.InfoPhaseSeconds, host.SetInfoPhaseSeconds);
+        CheckBox? autoCycleChk = null;
+        CheckBox? petHoverOnlyChk = null;
+
+        void SyncPetControls()
+        {
+            bool hoverOnly = petHoverOnlyChk?.IsChecked == true;
+            bool cycleOn = autoCycleChk?.IsChecked == true;
+            if (autoCycleChk is not null) autoCycleChk.IsEnabled = !hoverOnly;
+            petDurCombo.IsEnabled = !hoverOnly && cycleOn;
+            infoDurCombo.IsEnabled = !hoverOnly && cycleOn;
+        }
+
+        petHoverOnlyChk = Switch(settings.PetHoverOnly, on =>
+        {
+            host.SetPetHoverOnly(on);
+            SyncPetControls();
+        });
+        autoCycleChk = Switch(settings.AutoCycleViews, on =>
+        {
+            host.SetAutoCycle(on);
+            SyncPetControls();
+        });
+        SyncPetControls();
+
+        behavior.Children.Add(Row("长期小形象（鼠标悬停展开信息）", petHoverOnlyChk));
+        behavior.Children.Add(Row("自动轮换（小形象 ⇄ 信息胶囊）", autoCycleChk));
+        behavior.Children.Add(Row("小形象展示时长", petDurCombo));
+        behavior.Children.Add(Row("信息胶囊展示时长", infoDurCombo));
         behavior.Children.Add(Row("常驻置顶", Switch(settings.AlwaysOnTop, host.SetAlwaysOnTop)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
         if (OperatingSystem.IsMacOS())

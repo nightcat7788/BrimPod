@@ -31,6 +31,9 @@ public sealed class SettingsWindow : Window
         public Action<string> SetCompactView = _ => { };
         public Action<string> SetPetStyle = _ => { };
         public Action<bool> SetPetAutoCycle = _ => { };
+        public Action<bool> SetPetHoverOnly = _ => { };
+        public Action<int> SetPetPhaseSeconds = _ => { };
+        public Action<int> SetInfoPhaseSeconds = _ => { };
         public Action<bool> SetDecorNotch = _ => { };
         public Action<bool> SetDecorLetters = _ => { };
         public Action<bool> SetComboNumericHero = _ => { };
@@ -449,6 +452,9 @@ public sealed class SettingsWindow : Window
         _settings.IndicatorOnMaximize = true;
         _settings.HideFullscreen = true;
         _settings.PetAutoCycle = true;
+        _settings.PetHoverOnly = false;
+        _settings.PetPhaseSeconds = 10;
+        _settings.InfoPhaseSeconds = 30;
         _settings.DecorNotch = false;
         _settings.DecorLetters = true;
         _settings.ComboNumericHero = true;
@@ -472,6 +478,9 @@ public sealed class SettingsWindow : Window
         _host.SetCompactView("clock");
         _host.SetPetStyle("classic");
         _host.SetPetAutoCycle(true);
+        _host.SetPetHoverOnly(false);
+        _host.SetPetPhaseSeconds(10);
+        _host.SetInfoPhaseSeconds(30);
         _host.SetDecorNotch(false);
         _host.SetDecorLetters(true);
         _host.SetComboNumericHero(true);
@@ -558,8 +567,18 @@ public sealed class SettingsWindow : Window
             v => { _settings.IndicatorOnMaximize = v; _settings.RequestSave(); }));
         behavior.Add(ToggleRow("全屏游戏/视频时自动隐藏", _settings.HideFullscreen,
             v => { _settings.HideFullscreen = v; _settings.RequestSave(); }));
+        behavior.Add(ToggleRow("长期小形象（鼠标悬停展开信息）", _settings.PetHoverOnly,
+            v => { _settings.PetHoverOnly = v; _settings.RequestSave(); _host.SetPetHoverOnly(v); }));
         behavior.Add(ToggleRow("小形象 ⇄ 信息胶囊 自动轮换", _settings.PetAutoCycle,
             v => { _settings.PetAutoCycle = v; _settings.RequestSave(); _host.SetPetAutoCycle(v); }));
+        behavior.Add(Row("小形象展示时长", Combo(
+            new[] { ("5", "5 秒"), ("10", "10 秒（默认）"), ("15", "15 秒"), ("20", "20 秒"), ("30", "30 秒"), ("60", "60 秒"), ("120", "120 秒") },
+            _settings.PetPhaseSeconds.ToString(),
+            v => { int sec = int.Parse(v); _settings.PetPhaseSeconds = sec; _settings.RequestSave(); _host.SetPetPhaseSeconds(sec); })));
+        behavior.Add(Row("信息胶囊展示时长", Combo(
+            new[] { ("10", "10 秒"), ("15", "15 秒"), ("20", "20 秒"), ("30", "30 秒（默认）"), ("45", "45 秒"), ("60", "60 秒"), ("120", "120 秒") },
+            _settings.InfoPhaseSeconds.ToString(),
+            v => { int sec = int.Parse(v); _settings.InfoPhaseSeconds = sec; _settings.RequestSave(); _host.SetInfoPhaseSeconds(sec); })));
         behavior.Add(ToggleRow("鼠标穿透（只显示不拦截，游戏适用）", _settings.ClickThrough,
             v => { _settings.ClickThrough = v; _settings.RequestSave(); _host.SetClickThrough(v); }));
         behavior.Add(ToggleRow("长期显示灵动岛（全屏/最大化也不隐藏）", _settings.AlwaysVisible,

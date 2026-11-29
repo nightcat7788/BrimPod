@@ -48,6 +48,12 @@ public sealed class Settings : IDisposable
     public bool ComboNumericHero { get; set; } = true;
     public string ClipboardRetention { get; set; } = "session";
     public bool AutoCycleViews { get; set; } = true;
+    /// <summary>小形象展示时长（秒，自动轮换模式下生效，范围 3–300）。</summary>
+    public int PetPhaseSeconds { get; set; } = 10;
+    /// <summary>转化信息胶囊展示时长（秒，自动轮换模式下生效，范围 3–300）。</summary>
+    public int InfoPhaseSeconds { get; set; } = 30;
+    /// <summary>长期小形象模式：收起态常驻显示小形象，不自动轮换，仅在鼠标悬停时展开信息面板。</summary>
+    public bool PetHoverOnly { get; set; } = false;
     public bool CapsuleDefaultV3 { get; set; } = true;
 
     /// <summary>当前应用语义化版本号（从程序集 InformationalVersion 读取，避免手写版本号漂移）。</summary>
@@ -98,6 +104,8 @@ public sealed class Settings : IDisposable
         MonitorIntervalMs = Math.Clamp(MonitorIntervalMs, MonitorIntervalMinMs, MonitorIntervalMaxMs);
         TempAlertThreshold = Math.Clamp(TempAlertThreshold, TempAlertMinC, TempAlertMaxC);
         BatteryAlertThreshold = Math.Clamp(BatteryAlertThreshold, 5, 60);
+        PetPhaseSeconds = Math.Clamp(PetPhaseSeconds, 3, 300);
+        InfoPhaseSeconds = Math.Clamp(InfoPhaseSeconds, 3, 300);
         if (double.IsNaN(PosAlongEdge) || double.IsInfinity(PosAlongEdge)) PosAlongEdge = 0.5;
         else PosAlongEdge = Math.Clamp(PosAlongEdge, 0.0, 1.0);
         if (!EdgeValues.Contains(Edge)) Edge = "top";
@@ -242,6 +250,9 @@ public sealed class Settings : IDisposable
             && PetStyleValues.Contains(petStyle)) PetStyle = petStyle;
         if (TryReadField(root, nameof(AutoCycleViews), out bool autoCycle)) AutoCycleViews = autoCycle;
         else if (TryReadField(root, nameof(PetAutoCycle), out bool petAutoCycle)) AutoCycleViews = petAutoCycle;
+        if (TryReadField(root, nameof(PetPhaseSeconds), out int petSec)) PetPhaseSeconds = petSec;
+        if (TryReadField(root, nameof(InfoPhaseSeconds), out int infoSec)) InfoPhaseSeconds = infoSec;
+        if (TryReadField(root, nameof(PetHoverOnly), out bool petHoverOnly)) PetHoverOnly = petHoverOnly;
         if (TryReadField(root, nameof(IndicatorOnMaximize), out bool indicator)) IndicatorOnMaximize = indicator;
         if (TryReadField(root, nameof(AlwaysVisible), out bool alwaysVisible)) AlwaysVisible = alwaysVisible;
         if (TryReadField(root, nameof(DashItems), out string dashItems)) DashItems = dashItems;

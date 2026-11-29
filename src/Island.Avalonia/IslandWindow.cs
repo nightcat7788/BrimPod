@@ -845,9 +845,9 @@ public sealed class IslandWindow : Window
         //   hover  = 悬停展开（默认）
         //   always = 常驻展开，悬停不参与
         //   never  = 只允许点开，悬停不展开也不收起
-        if (_expandMode == "always") return;
-        // never（仅点击展开）：禁止悬停触发自动展开；若面板已点开，则允许鼠标移出后防抖收起
-        if (_expandMode == "never" && (open || !_expanded)) return;
+        if (_expandMode == "always" && !_petHoverOnly) return;
+        // never（仅点击展开）：禁止悬停触发自动展开；若开启「长期小形象（悬停展开信息）」则放行悬停展开
+        if (_expandMode == "never" && !_petHoverOnly && (open || !_expanded)) return;
         // 鼠标在窗口内每移动一下都会进来；意图没变就别重排定时器（Stop+改 Interval+Start 每次都 RescheduleTimers）
         if (_hoverOpen == open && _hoverTimer.IsEnabled) return;
         _hoverOpen = open;
@@ -913,6 +913,8 @@ public sealed class IslandWindow : Window
         }
         else
         {
+            if (_petHoverOnly && _canvas.View != "pet")
+                _canvas.View = "pet";
             var s = ViewSize(_canvas.View);
             _bodyW.To(s.W + (_hoverGrow ? HoverGrowW : 0), null, SpringCloseRatio);
             _bodyH.To(s.H + (_hoverGrow ? HoverGrowH : 0), null, SpringCloseRatio);
@@ -1021,35 +1023,60 @@ public sealed class IslandWindow : Window
         _media.SetWanted((expanded && page == "media") || (!expanded && view == "media"));
     }
 
+    private bool _petHoverOnly;
+    private int _petPhaseSec = PetPhaseSec;
+    private int _infoPhaseSec = ComboPhaseSec;
+
     // ---------- 小形象 ⇄ 信息胶囊轮换 ----------
     private void StartPetCycle()
     {
         _cycleTimer.Stop();
-        // 自动循环关闭 → 不轮换，停在用户手选的视图
-        if (!_autoCycle) { Console.Error.WriteLine($"[cycle] StartPetCycle skipped: auto-cycle off (view={_canvas.View})"); return; }
-        // 注意：这里**不再看 _viewPinned** —— 那个旧开关（用户手动选过就不自动改）
-        // 会把整个循环挡掉，是「小形象⇄信息胶囊不轮换」的真正原因。
-        // 循环现在只由 AutoCycleViews 一个开关决定，_viewPinned 仅用于记录手选结果。
+        // 长期小形象模式或自动循环关闭 → 不轮换
+        if (_petHoverOnly || !_autoCycle)
+        {
+            Console.Error.WriteLine($"[cycle] StartPetCycle skipped: petHoverOnly={_petHoverOnly} autoCycle={_autoCycle} (view={_canvas.View})");
+            return;
+        }
         if (_canvas.View is not ("pet" or "combo")) return;
-        _cycleTimer.Interval = TimeSpan.FromSeconds(_canvas.View == "pet" ? PetPhaseSec : ComboPhaseSec);
+        int sec = _canvas.View == "pet" ? Math.Clamp(_petPhaseSec, 3, 300) : Math.Clamp(_infoPhaseSec, 3, 300);
+        _cycleTimer.Interval = TimeSpan.FromSeconds(sec);
         _cycleTimer.Start();
-        Console.Error.WriteLine($"[cycle] started: view={_canvas.View} interval={_cycleTimer.Interval.TotalSeconds}s");
+        Console.Error.WriteLine($"[cycle] started: view={_canvas.View} interval={sec}s");
     }
 
     private void CycleCompact()
     {
         if (_expanded) { StartPetCycle(); return; }
-        // 自动循环关闭 → 不动（用户手选哪个就停在哪个）
-        if (!_autoCycle)
+        if (_petHoverOnly || !_autoCycle)
         {
             _cycleTimer.Stop();
-            Console.Error.WriteLine("[cycle] auto-change blocked (auto-cycle off)");
             return;
         }
         if (_canvas.View is not ("pet" or "combo")) { _cycleTimer.Stop(); return; }
         string autoNext = _canvas.View == "pet" ? "combo" : "pet";
         Console.Error.WriteLine($"[cycle] auto-change {_canvas.View} → {autoNext}");
         SetView(autoNext);
+    }
+
+    private void SetPetHoverOnlyMode(bool on)
+    {
+        _petHoverOnly = on;
+        UpdateSetting(s => s.PetHoverOnly = on);
+        if (on)
+        {
+            _cycleTimer.Stop();
+            if (_expanded && _expandMode == "always")
+            {
+                _expandMode = "hover";
+                UpdateSetting(s => s.ExpandMode = "hover");
+                SetExpanded(false);
+            }
+            SetView("pet");
+        }
+        else
+        {
+            StartPetCycle();
+        }
     }
 
     /// <summary>
@@ -1389,6 +1416,14 @@ public sealed class IslandWindow : Window
             _clipRetention = st.ClipboardRetention;
             _canvas.Pet.Style = st.PetStyle;
             _autoCycle = st.AutoCycleViews;
+            _petHoverOnly = st.PetHoverOnly;
+            _petPhaseSec = Math.Clamp(st.PetPhaseSeconds, 3, 300);
+            _infoPhaseSec = Math.Clamp(st.InfoPhaseSeconds, 3, 300);
+            if (_petHoverOnly)
+            {
+                _canvas.View = "pet";
+                _cycleTimer.Stop();
+            }
             ApplyAlwaysOnTop();
             ApplyClickThrough();
             ApplyExpandMode();
@@ -2282,6 +2317,19 @@ public sealed class IslandWindow : Window
                     UpdateSetting(s => s.AutoCycleViews = on);
                     if (on) StartPetCycle(); else _cycleTimer.Stop();
                 },
+                SetPetHoverOnly = SetPetHoverOnlyMode,
+                SetPetPhaseSeconds = sec =>
+                {
+                    _petPhaseSec = Math.Clamp(sec, 3, 300);
+                    UpdateSetting(s => s.PetPhaseSeconds = _petPhaseSec);
+                    StartPetCycle();
+                },
+                SetInfoPhaseSeconds = sec =>
+                {
+                    _infoPhaseSec = Math.Clamp(sec, 3, 300);
+                    UpdateSetting(s => s.InfoPhaseSeconds = _infoPhaseSec);
+                    StartPetCycle();
+                },
                 SetDecorNotch = on => { _canvas.DecorNotch = on; UpdateSetting(s => s.DecorNotch = on); RefreshCollapsedWidth(); },
                 SetDecorLetters = on => { _canvas.DecorLetters = on; UpdateSetting(s => s.DecorLetters = on); },
                 SetComboNumericHero = on => { _canvas.ComboNumericHero = on; UpdateSetting(s => s.ComboNumericHero = on); RefreshCollapsedWidth(); },
@@ -2461,11 +2509,20 @@ public sealed class IslandWindow : Window
                 else _cycleTimer.Stop();
             };
             styleMenu.Items.Add(cycleItem);
+            var hoverPetItem = new NativeMenuItem("长期小形象（悬停展开信息）")
+            { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _petHoverOnly };
+            hoverPetItem.Click += (_, _) =>
+            {
+                SetPetHoverOnlyMode(!_petHoverOnly);
+                hoverPetItem.IsChecked = _petHoverOnly;
+            };
+            styleMenu.Items.Add(hoverPetItem);
             var styleHost = new NativeMenuItem("收起样式") { Menu = styleMenu };
             styleMenu.Opening += (_, _) =>
             {
                 foreach (var it in styleItems) it.Item.IsChecked = _canvas.View == it.Name;
                 cycleItem.IsChecked = _autoCycle;
+                hoverPetItem.IsChecked = _petHoverOnly;
             };
             menu.Items.Add(styleHost);
 
