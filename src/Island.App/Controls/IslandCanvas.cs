@@ -456,56 +456,82 @@ public sealed class IslandCanvas : FrameworkElement
 
     private sealed class ClockLayout
     {
-        public FormattedText Time = null!, Date = null!, Sec = null!;
-        public double TimeSlotW, SecSlotW;
+        public FormattedText Hour = null!, Colon = null!, Minute = null!, Sec = null!;
+        public FormattedText DateTop = null!, DateBottom = null!;
+        public double HourSlotW, ColonW, MinuteSlotW, SecPillW;
+        public double SecProgress;
+        public bool ColonBright;
         public Glyph? Icon;
         public Color IconColor;
         public FormattedText? Temp, City;
         public bool HasWeather;
         public FormattedText? BattText;
         public Color BattColor;
+        public double BattShare;
         public bool HasBattery;
 
-        public const double SecGap = 3;
-        public const double IconW = 13;
+        public const double RingSize = 15;
+        public const double RingGap = 8;
+        public const double SecGap = 6;
+        public const double SecPillPadX = 4.5;
+        public const double SecPillH = 17;
+        public const double IconW = 15;
         public const double IconGap = 7;
-        public const double CityGap = 7;
-        public const double BattIconW = 13;
-        public const double BattGap = 5;
+        public const double BattRingSize = 15;
+        public const double BattGap = 6;
 
-        public double DateW => Date.WidthIncludingTrailingWhitespace;
-        public double TempW => Temp?.WidthIncludingTrailingWhitespace ?? 0;
-        public double CityW => City?.WidthIncludingTrailingWhitespace ?? 0;
+        public double TimeBlockW => HourSlotW + ColonW + MinuteSlotW;
+        public double LeftW => RingSize + RingGap + TimeBlockW + SecGap + SecPillW;
+        public double DateW => Math.Max(DateTop.WidthIncludingTrailingWhitespace, DateBottom.WidthIncludingTrailingWhitespace);
+        public double WeatherTextW => Math.Max(
+            Temp?.WidthIncludingTrailingWhitespace ?? 0,
+            City?.WidthIncludingTrailingWhitespace ?? 0);
+        public double WeatherW => HasWeather ? IconW + IconGap + WeatherTextW : 0;
         public double BattW => HasBattery && BattText is not null
-            ? BattIconW + BattGap + BattText.WidthIncludingTrailingWhitespace : 0;
-        public double LeftW => TimeSlotW + SecGap + SecSlotW;
-        public double WeatherW => HasWeather
-            ? IconW + IconGap + TempW + (City is not null ? CityGap + CityW : 0)
-            : 0;
+            ? BattRingSize + BattGap + BattText.WidthIncludingTrailingWhitespace : 0;
         public double ContentW => LeftW + ClockColGap + DateW
             + (HasWeather ? ClockColGap + WeatherW : 0)
             + (HasBattery ? ClockColGap + BattW : 0);
         public double CapsuleW => ContentW + ClockPadX * 2;
     }
 
+    private static string TimePeriodLabel(int hour) => hour switch
+    {
+        < 5 or >= 23 => "深夜",
+        < 7 => "清晨",
+        < 11 => "上午",
+        < 13 => "中午",
+        < 17 => "下午",
+        < 19 => "傍晚",
+        _ => "晚上",
+    };
+
     private ClockLayout LayoutClock(Palette pal, double ppd)
     {
         var now = DateTime.Now;
-        var timeTxt = Text(now.ToString("HH:mm"), FontHero, pal.Text, true, ppd);
-        var secTxt = Text(now.ToString("ss"), FontBody, pal.TextDim, true, ppd);
-        // 用数字模板锁住最小槽宽，每秒跳字时胶囊宽度完全不抖
-        double timeSlot = Math.Max(timeTxt.WidthIncludingTrailingWhitespace,
-            Text("00:00", FontHero, pal.Text, true, ppd).WidthIncludingTrailingWhitespace);
-        double secSlot = Math.Max(secTxt.WidthIncludingTrailingWhitespace,
-            Text("00", FontBody, pal.TextDim, true, ppd).WidthIncludingTrailingWhitespace);
+        bool colonBright = (now.Second & 1) == 0;
+        var hourTxt = Text(now.ToString("HH"), FontHero, pal.Text, true, ppd);
+        var colonTxt = Text(":", FontHero, colonBright ? pal.Text : Mute(pal.TextDim, pal.Text, 0.25), true, ppd);
+        var minTxt = Text(now.ToString("mm"), FontHero, pal.Text, true, ppd);
+        var secTxt = Text(now.ToString("ss"), FontLabel, pal.Accent, true, ppd);
+
+        double digitPairW = Text("00", FontHero, pal.Text, true, ppd).WidthIncludingTrailingWhitespace;
+        double secPairW = Text("00", FontLabel, pal.Accent, true, ppd).WidthIncludingTrailingWhitespace;
 
         var l = new ClockLayout
         {
-            Time = timeTxt,
+            Hour = hourTxt,
+            Colon = colonTxt,
+            Minute = minTxt,
             Sec = secTxt,
-            TimeSlotW = timeSlot,
-            SecSlotW = secSlot,
-            Date = Text(now.ToString("M月d日") + "·" + WeekdayShort(now.DayOfWeek), FontValue, pal.TextDim, false, ppd),
+            HourSlotW = Math.Max(hourTxt.WidthIncludingTrailingWhitespace, digitPairW),
+            ColonW = colonTxt.WidthIncludingTrailingWhitespace,
+            MinuteSlotW = Math.Max(minTxt.WidthIncludingTrailingWhitespace, digitPairW),
+            SecPillW = Math.Max(secTxt.WidthIncludingTrailingWhitespace, secPairW) + ClockLayout.SecPillPadX * 2,
+            SecProgress = now.Second / 60.0,
+            ColonBright = colonBright,
+            DateTop = Text($"{WeekdayShort(now.DayOfWeek)} · {TimePeriodLabel(now.Hour)}", 9.5, pal.TextDim, true, ppd),
+            DateBottom = Text(now.ToString("M月d日"), 11.5, pal.Text, true, ppd),
         };
 
         if (Weather is { IsStale: false } w)
@@ -513,17 +539,17 @@ public sealed class IslandCanvas : FrameworkElement
             l.HasWeather = true;
             l.Icon = WeatherGlyph(w.Condition);
             l.IconColor = WeatherColor(w.Condition, pal);
-            l.Temp = Text($"{Math.Round(w.Temp)}°", FontValue, pal.Text, true, ppd);
+            l.Temp = Text($"{Math.Round(w.Temp)}°", 12.5, pal.Text, true, ppd);
             if (!string.IsNullOrWhiteSpace(w.City))
             {
-                var full = Text(w.City, FontLabel, pal.TextDim, false, ppd);
-                l.City = full.WidthIncludingTrailingWhitespace <= ClockCityMaxW
+                var full = Text(w.City, 9.5, pal.TextDim, false, ppd);
+                l.City = full.WidthIncludingTrailingWhitespace <= 104
                     ? full
-                    : Trimmed(w.City, FontLabel, pal.TextDim, ClockCityMaxW, false, ppd);
+                    : Trimmed(w.City, 9.5, pal.TextDim, 104, false, ppd);
             }
         }
 
-        // 笔记本/带电池机型：在时间胶囊右端显示紧凑矢量电池与百分比（台式机无电池时自动隐藏）
+        // 笔记本/带电池机型：在时间胶囊右端显示环形电量与百分比（台式机无电池时自动隐藏）
         var batDev = DeviceService.Snapshot.FirstOrDefault(d => d.Kind == "battery");
         double? bp = batDev?.Percent ?? Snapshot?.BatteryPercent;
         bool charging = (batDev?.Charging ?? false) || (batDev?.PluggedIn ?? false) || (Snapshot?.BatteryCharging ?? false);
@@ -531,8 +557,10 @@ public sealed class IslandCanvas : FrameworkElement
         {
             l.HasBattery = true;
             int pct = (int)Math.Round(Math.Clamp(bpVal, 0, 100));
+            l.BattShare = pct / 100.0;
             l.BattColor = charging ? DownC : pct <= 20 ? pal.Up : pct <= 40 ? pal.Warning : ResColor(Res.Batt, pal);
-            l.BattText = Text($"{pct}%", FontValue, pct <= 20 && !charging ? pal.Up : pal.Text, true, ppd);
+            string label = charging ? $"{pct}%⚡" : $"{pct}%";
+            l.BattText = Text(label, 12, pct <= 20 && !charging ? pal.Up : pal.Text, true, ppd);
         }
         return l;
     }
@@ -545,48 +573,72 @@ public sealed class IslandCanvas : FrameworkElement
         double x = r.X + (r.Width - L.ContentW) / 2;
         double mid = cy;
 
-        // ① 大号时间 + 基线对齐秒数
-        double timeTop = mid - L.Time.Height / 2;
-        dc.DrawText(L.Time, new Point(x, timeTop));
-        dc.DrawText(L.Sec, new Point(x + L.TimeSlotW + ClockLayout.SecGap,
-            timeTop + (L.Time.Baseline - L.Sec.Baseline)));
-        x += L.LeftW;
+        // ① 15px 实时秒进环 + 中心呼吸圆点
+        var ringCenter = new Point(x + ClockLayout.RingSize / 2, mid);
+        RenderKit.Ring(dc, ringCenter, ClockLayout.RingSize, 2.0, Math.Max(0.03, L.SecProgress), pal.Track, pal.Accent);
+        dc.DrawEllipse(Faint(pal.Accent, L.ColonBright ? 0.95 : 0.45), null, ringCenter, 2.0, 2.0);
+        x += ClockLayout.RingSize + ClockLayout.RingGap;
+
+        // ② 大号等宽时间 + 呼吸冒号 + 秒数微胶囊
+        double timeTop = mid - L.Hour.Height / 2;
+        double hOff = (L.HourSlotW - L.Hour.WidthIncludingTrailingWhitespace) / 2;
+        double mOff = (L.MinuteSlotW - L.Minute.WidthIncludingTrailingWhitespace) / 2;
+        dc.DrawText(L.Hour, new Point(x + hOff, timeTop));
+        dc.DrawText(L.Colon, new Point(x + L.HourSlotW, timeTop - 1));
+        dc.DrawText(L.Minute, new Point(x + L.HourSlotW + L.ColonW + mOff, timeTop));
+
+        double pillX = x + L.TimeBlockW + ClockLayout.SecGap;
+        var pillRect = RenderKit.SafeRect(pillX, mid - ClockLayout.SecPillH / 2 + 1, L.SecPillW, ClockLayout.SecPillH);
+        dc.DrawRoundedRectangle(Faint(pal.Accent, 0.14), PenOf(pal.Accent, 0.8, 0.32), pillRect, 6, 6);
+        dc.DrawText(L.Sec, new Point(
+            pillRect.X + (pillRect.Width - L.Sec.WidthIncludingTrailingWhitespace) / 2,
+            pillRect.Y + (pillRect.Height - L.Sec.Height) / 2));
+        x = pillX + L.SecPillW;
 
         void Divider(double px)
-            => dc.DrawLine(PenOf(pal.Hairline, 1, 0.85), new Point(px, mid - 10), new Point(px, mid + 10));
+            => dc.DrawLine(PenOf(pal.Hairline, 1, 0.38), new Point(px, mid - 7), new Point(px, mid + 7));
 
-        // ② 日期·星期
+        // ③ 双行日期（上：星期·时段，下：月日）
         Divider(x + ClockColGap / 2);
         x += ClockColGap;
-        dc.DrawText(L.Date, new Point(x, mid - L.Date.Height / 2));
+        double dateStackH = L.DateTop.Height + 1 + L.DateBottom.Height;
+        double dateY = mid - dateStackH / 2;
+        dc.DrawText(L.DateTop, new Point(x, dateY));
+        dc.DrawText(L.DateBottom, new Point(x, dateY + L.DateTop.Height + 1));
         x += L.DateW;
 
-        // ③ 天气：矢量图标 + 温度 + 城市
+        // ④ 天气：亮色矢量图标 + 双行温度/城市
         if (L.HasWeather && L.Icon is { } g)
         {
             Divider(x + ClockColGap / 2);
             x += ClockColGap;
-            DrawIcon(dc, g, x, mid, Mute(L.IconColor, pal.Text, 0.62), ClockLayout.IconW / 12.0);
+            DrawIcon(dc, g, x, mid, Mute(L.IconColor, pal.Text, 0.22), ClockLayout.IconW / 12.0);
             x += ClockLayout.IconW + ClockLayout.IconGap;
-            if (L.Temp is not null)
+            if (L.Temp is not null && L.City is not null)
+            {
+                double wh = L.Temp.Height + 0.5 + L.City.Height;
+                double wy = mid - wh / 2;
+                dc.DrawText(L.Temp, new Point(x, wy));
+                dc.DrawText(L.City, new Point(x, wy + L.Temp.Height + 0.5));
+            }
+            else if (L.Temp is not null)
             {
                 dc.DrawText(L.Temp, new Point(x, mid - L.Temp.Height / 2));
-                x += L.TempW;
             }
-            if (L.City is not null)
+            else if (L.City is not null)
             {
-                x += ClockLayout.CityGap;
                 dc.DrawText(L.City, new Point(x, mid - L.City.Height / 2));
             }
+            x += L.WeatherTextW;
         }
 
-        // ④ 本机电池（仅带电池机型出现）
+        // ⑤ 环形本机电池（仅带电池机型出现）
         if (L.HasBattery && L.BattText is not null)
         {
             Divider(x + ClockColGap / 2);
             x += ClockColGap;
-            DrawIcon(dc, Glyph.Battery, x, mid, L.BattColor, ClockLayout.BattIconW / 12.0);
-            x += ClockLayout.BattIconW + ClockLayout.BattGap;
+            RenderKit.Ring(dc, new Point(x + ClockLayout.BattRingSize / 2, mid), ClockLayout.BattRingSize, 2.0, L.BattShare, pal.Track, L.BattColor);
+            x += ClockLayout.BattRingSize + ClockLayout.BattGap;
             dc.DrawText(L.BattText, new Point(x, mid - L.BattText.Height / 2));
         }
         return L.CapsuleW;

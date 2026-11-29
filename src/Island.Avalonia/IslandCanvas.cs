@@ -2732,41 +2732,60 @@ public sealed class IslandCanvas : Control
     private const double ClockPadX = 18;      // 胶囊左右内边距
     private const double ClockColGap = 14;    // 三个分区的间距（分隔线居中）
 
-    /// <summary>时钟胶囊各段的文本（已排好版式）。测量与绘制共用，保证宽度一致。</summary>
+    /// <summary>时钟胶囊各段的文本与槽宽（测量与绘制共用，保证零抖动与精确居中）。</summary>
     private sealed class ClockLayout
     {
-        public FormattedText Time = null!, Date = null!, Sec = null!;
+        public FormattedText Hour = null!, Colon = null!, Minute = null!, Sec = null!;
+        public FormattedText DateTop = null!, DateBottom = null!;
+        public double HourSlotW, ColonW, MinuteSlotW, SecPillW;
+        public double SecProgress;
+        public bool ColonBright;
         public Glyph? Icon; public Color IconColor;
         public FormattedText? Temp, City;
         public bool HasWeather;
         public FormattedText? BattText;
         public Color BattColor;
+        public double BattShare;
         public bool HasBattery;
 
-        // 逐段宽度（不含分区间距）
-        public double TimeW => Time.WidthIncludingTrailingWhitespace;
-        public double SecW => Sec.WidthIncludingTrailingWhitespace;
-        public double SecGap => 3;                       // 时间与秒之间（秒与主时间基线对齐，像个整体）
-        public double DateW => Date.WidthIncludingTrailingWhitespace;
-        public double IconW => 13;                      // 图标宽（和正文字号匹配；之前 15 + 纯饱和蓝，比温度还抢眼）
-        public double IconGap => 8;                     // 图标到温度
-        public double TempGap => 8;
-        public double TempW => Temp?.WidthIncludingTrailingWhitespace ?? 0;
-        public double CityGap => 8;
-        public double CityW => City?.WidthIncludingTrailingWhitespace ?? 0;
-        public double BattIconW => 13;
-        public double BattGap => 5;
-        public double BattW => HasBattery && BattText is not null ? BattIconW + BattGap + BattText.WidthIncludingTrailingWhitespace : 0;
+        public const double RingSize = 15;
+        public const double RingGap = 8;
+        public const double SecGap = 6;
+        public const double SecPillPadX = 4.5;
+        public const double SecPillH = 17;
+        public const double IconW = 15;
+        public const double IconGap = 7;
+        public const double BattRingSize = 15;
+        public const double BattGap = 6;
 
-        public double LeftW => TimeW + SecGap + SecW;
-        public double WeatherW => HasWeather ? IconW + IconGap + TempGap + TempW + CityGap + CityW : 0;
-        /// <summary>内容总宽 = 时间 + 日期 + 天气 +（带电池机型的紧凑电量）。</summary>
+        public double TimeBlockW => HourSlotW + ColonW + MinuteSlotW;
+        public double LeftW => RingSize + RingGap + TimeBlockW + SecGap + SecPillW;
+        public double DateW => Math.Max(DateTop.WidthIncludingTrailingWhitespace, DateBottom.WidthIncludingTrailingWhitespace);
+        public double WeatherTextW => Math.Max(
+            Temp?.WidthIncludingTrailingWhitespace ?? 0,
+            City?.WidthIncludingTrailingWhitespace ?? 0);
+        public double WeatherW => HasWeather ? IconW + IconGap + WeatherTextW : 0;
+        public double BattW => HasBattery && BattText is not null
+            ? BattRingSize + BattGap + BattText.WidthIncludingTrailingWhitespace : 0;
+
+        /// <summary>内容总宽 = 秒进环+时间+秒徽章 + 双行日期 + 双行天气 + 环形电池。</summary>
         public double ContentW => LeftW + ClockColGap + DateW
             + (HasWeather ? ClockColGap + WeatherW : 0)
             + (HasBattery ? ClockColGap + BattW : 0);
         /// <summary>胶囊宽度 = 内容 + 左右内边距。</summary>
         public double CapsuleW => ContentW + ClockPadX * 2;
     }
+
+    private static string TimePeriodLabel(int hour) => hour switch
+    {
+        < 5 or >= 23 => "深夜",
+        < 7 => "清晨",
+        < 11 => "上午",
+        < 13 => "中午",
+        < 17 => "下午",
+        < 19 => "傍晚",
+        _ => "晚上",
+    };
 
     /// <summary>把颜色往基准色混（降低饱和度）：语义色在收起态胶囊里太抢眼时用它压一档。</summary>
     private static Color Mute(Color c, Color toward, double towardShare)
@@ -2775,40 +2794,53 @@ public sealed class IslandCanvas : Control
             (byte)Math.Round(c.G + (toward.G - c.G) * towardShare),
             (byte)Math.Round(c.B + (toward.B - c.B) * towardShare));
 
-    /// <summary>城市名的最大宽度：超过就尾部省略。给得比以前宽（90 → 132），常见地名都能放下。</summary>
-    private const double ClockCityMaxW = 132;
+    /// <summary>城市名的最大宽度：超过就尾部省略。</summary>
+    private const double ClockCityMaxW = 104;
 
     /// <summary>
-    /// 排出时钟胶囊的版式。城市名来自 IP 定位，长短和语言都不可控（"Tokyo" / "乌鲁木齐" /
-    /// "San Francisco"），所以**胶囊宽度跟着实际内容走**，而不是把内容塞进固定宽度。
+    /// 排出时钟胶囊的版式（Apple Watch / Standby 风格层次）：
+    /// 左侧 15px 秒进环 + 锁定等宽槽的 HH:mm（呼吸冒号）+ 秒数微胶囊 │ 双行星期时段/月日 │ 彩色天气图标+温度/城市 │ 环形电池。
     /// </summary>
     private ClockLayout LayoutClock(Palette pal)
     {
         var now = DateTime.Now;
         var (wGlyph, wColor, weatherText, temp, city) = WeatherParts(pal);
+        bool colonBright = (now.Second & 1) == 0;
+        var hourTxt = RenderKit.Text(now.ToString("HH"), FontHero, pal.Text, true);
+        var colonTxt = RenderKit.Text(":", FontHero, colonBright ? pal.Text : Mute(pal.TextDim, pal.Text, 0.25), true);
+        var minTxt = RenderKit.Text(now.ToString("mm"), FontHero, pal.Text, true);
+        var secTxt = RenderKit.Text(now.ToString("ss"), FontLabel, pal.Accent, true);
+
+        double digitPairW = RenderKit.Text("00", FontHero, pal.Text, true).WidthIncludingTrailingWhitespace;
+        double secPairW = RenderKit.Text("00", FontLabel, pal.Accent, true).WidthIncludingTrailingWhitespace;
+
         var l = new ClockLayout
         {
-            Time = RenderKit.Text(now.ToString("HH:mm"), FontHero, pal.Text, true),
-            // 日期与星期用间隔点连接："11月24日·周二"。原来用 ASCII 空格，在苹方下太宽，像断开了
-            Date = RenderKit.Text(now.ToString("M月d日") + "·" + WeekdayShort(now.DayOfWeek), FontValue, pal.TextDim),
-            // 秒：和主时间是一体的，用 TextDim（不是第三级灰），**基线对齐**主时间。
-            // 之前是 10px + TextTertiary 悬在右下角，像个瑕疵。
-            Sec = RenderKit.Text(now.ToString("ss"), FontBody, pal.TextDim, true),
-            Icon = wGlyph, IconColor = wColor,
+            Hour = hourTxt,
+            Colon = colonTxt,
+            Minute = minTxt,
+            Sec = secTxt,
+            HourSlotW = Math.Max(hourTxt.WidthIncludingTrailingWhitespace, digitPairW),
+            ColonW = colonTxt.WidthIncludingTrailingWhitespace,
+            MinuteSlotW = Math.Max(minTxt.WidthIncludingTrailingWhitespace, digitPairW),
+            SecPillW = Math.Max(secTxt.WidthIncludingTrailingWhitespace, secPairW) + ClockLayout.SecPillPadX * 2,
+            SecProgress = now.Second / 60.0,
+            ColonBright = colonBright,
+            DateTop = RenderKit.Text($"{WeekdayShort(now.DayOfWeek)} · {TimePeriodLabel(now.Hour)}", 9.5, pal.TextDim, true),
+            DateBottom = RenderKit.Text(now.ToString("M月d日"), 11.5, pal.Text, true),
+            Icon = wGlyph,
+            IconColor = wColor,
             HasWeather = weatherText is not null && wGlyph is not null,
         };
         if (l.HasWeather)
         {
-            // 只显示「图标 + 温度 + 城市」。图标已经表达了天气现象，再画一个汉字"雨"是重复的，
-            // 而且 13px 的图标和 11.5px 的汉字紧挨着会黏成一团（2026-11-24 用户反馈）。
-            if (temp is { } tp) l.Temp = RenderKit.Text($"{Math.Round(tp)}°", FontValue, pal.Text, true);
+            if (temp is { } tp) l.Temp = RenderKit.Text($"{Math.Round(tp)}°", 12.5, pal.Text, true);
             if (city is { Length: > 0 } cs)
             {
-                // 先按原宽排版；放得下就原样显示，放不下才用带省略号的裁剪版
-                var full = RenderKit.Text(cs, FontLabel, pal.TextDim);
+                var full = RenderKit.Text(cs, 9.5, pal.TextDim);
                 l.City = full.WidthIncludingTrailingWhitespace <= ClockCityMaxW
                     ? full
-                    : RenderKit.Trimmed(cs, FontLabel, pal.TextDim, ClockCityMaxW, false);
+                    : RenderKit.Trimmed(cs, 9.5, pal.TextDim, ClockCityMaxW, false);
             }
         }
         if (Snapshot?.BatteryPercent is { } bpVal)
@@ -2816,63 +2848,89 @@ public sealed class IslandCanvas : Control
             l.HasBattery = true;
             int pct = (int)Math.Round(Math.Clamp(bpVal, 0, 100));
             bool chg = Snapshot.BatteryCharging;
+            l.BattShare = pct / 100.0;
             l.BattColor = chg ? DownC : pct <= 20 ? pal.Up : pct <= 40 ? pal.Warning : ResColor(Res.Batt, pal);
-            l.BattText = RenderKit.Text($"{pct}%", FontValue, pct <= 20 && !chg ? pal.Up : pal.Text, true);
+            string label = chg ? $"{pct}%⚡" : $"{pct}%";
+            l.BattText = RenderKit.Text(label, 12, pct <= 20 && !chg ? pal.Up : pal.Text, true);
         }
         return l;
     }
 
     /// <summary>时钟胶囊所需宽度（宿主用它设置窗口大小）。</summary>
     public double MeasureClockWidth() => LayoutClock(Palette).CapsuleW;
-    /// <summary>时间胶囊：大号时间 + 秒 + 日期 + 天气，整体居中于药丸内。</summary>
+    /// <summary>时间胶囊：秒进环 + 呼吸冒号时间 + 秒数微胶囊 │ 双行日期 │ 彩色天气 │ 环形电池。</summary>
     private void DrawClock(DrawingContext dc, Palette pal, Rect r, double cy)
     {
         var L = LayoutClock(pal);
-        double x = r.X + (r.Width - L.ContentW) / 2;      // 内容在胶囊里水平居中
-        double top = cy - 15;
+        double x = r.X + (r.Width - L.ContentW) / 2;
+        double mid = cy;
 
-        // ① 时间 + 秒：**基线对齐**（秒是主时间的一部分，不是角落里的装饰）
-        double mid = cy;                                   // 胶囊垂直中线
-        dc.DrawText(L.Time, new Point(x, mid - L.Time.Height / 2));
-        // 基线对齐：两者的 baseline 到各自顶部的距离之差
-        dc.DrawText(L.Sec, new Point(x + L.TimeW + L.SecGap, mid - L.Time.Height / 2 + (L.Time.Baseline - L.Sec.Baseline)));
-        x += L.LeftW;
+        // ① 15px 实时秒进环（随秒数平滑填充，中心小圆点呼吸）
+        var ringCenter = new Point(x + ClockLayout.RingSize / 2, mid);
+        RenderKit.Ring(dc, ringCenter, ClockLayout.RingSize, 2.0, Math.Max(0.03, L.SecProgress), pal.Track, pal.Accent);
+        dc.DrawEllipse(RenderKit.Faint(pal.Accent, L.ColonBright ? 0.95 : 0.45), null, ringCenter, 2.0, 2.0);
+        x += ClockLayout.RingSize + ClockLayout.RingGap;
+
+        // ② 主时间（等宽槽防抖）+ 呼吸冒号 + 秒数微胶囊
+        double timeTop = mid - L.Hour.Height / 2;
+        double hOff = (L.HourSlotW - L.Hour.WidthIncludingTrailingWhitespace) / 2;
+        double mOff = (L.MinuteSlotW - L.Minute.WidthIncludingTrailingWhitespace) / 2;
+        dc.DrawText(L.Hour, new Point(x + hOff, timeTop));
+        dc.DrawText(L.Colon, new Point(x + L.HourSlotW, timeTop - 1));
+        dc.DrawText(L.Minute, new Point(x + L.HourSlotW + L.ColonW + mOff, timeTop));
+
+        double pillX = x + L.TimeBlockW + ClockLayout.SecGap;
+        var pillRect = SafeRect(pillX, mid - ClockLayout.SecPillH / 2 + 1, L.SecPillW, ClockLayout.SecPillH);
+        dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.14), RenderKit.PenOf(pal.Accent, 0.8, 0.32), new RoundedRect(pillRect, 6));
+        dc.DrawText(L.Sec, new Point(
+            pillRect.X + (pillRect.Width - L.Sec.WidthIncludingTrailingWhitespace) / 2,
+            pillRect.Y + (pillRect.Height - L.Sec.Height) / 2));
+        x = pillX + L.SecPillW;
 
         void Divider(double px)
-            => dc.DrawLine(RenderKit.PenOf(pal.Hairline, 1, 0.85), new Point(px, mid - 10), new Point(px, mid + 10));
+            => dc.DrawLine(RenderKit.PenOf(pal.Hairline, 1, 0.38), new Point(px, mid - 7), new Point(px, mid + 7));
 
-        // ② 日期（垂直居中）
+        // ③ 双行日期（上：星期·时段，下：月日）
         Divider(x + ClockColGap / 2);
         x += ClockColGap;
-        dc.DrawText(L.Date, new Point(x, mid - L.Date.Height / 2));
+        double dateStackH = L.DateTop.Height + 1 + L.DateBottom.Height;
+        double dateY = mid - dateStackH / 2;
+        dc.DrawText(L.DateTop, new Point(x, dateY));
+        dc.DrawText(L.DateBottom, new Point(x, dateY + L.DateTop.Height + 1));
         x += L.DateW;
 
-        // ③ 天气：图标 + 温度 + 城市。图标颜色降一档（和日期同级），不再比温度抢眼。
+        // ④ 天气：亮色矢量图标 + 双行温度/城市
         if (L.HasWeather && L.Icon is { } g)
         {
             Divider(x + ClockColGap / 2);
             x += ClockColGap;
-            DrawIcon(dc, g, x, mid, Mute(L.IconColor, pal.Text, 0.62), L.IconW / 12);
-            x += L.IconW + L.IconGap;
-            if (L.Temp is not null)
+            DrawIcon(dc, g, x, mid, Mute(L.IconColor, pal.Text, 0.22), ClockLayout.IconW / 12.0);
+            x += ClockLayout.IconW + ClockLayout.IconGap;
+            if (L.Temp is not null && L.City is not null)
+            {
+                double wh = L.Temp.Height + 0.5 + L.City.Height;
+                double wy = mid - wh / 2;
+                dc.DrawText(L.Temp, new Point(x, wy));
+                dc.DrawText(L.City, new Point(x, wy + L.Temp.Height + 0.5));
+            }
+            else if (L.Temp is not null)
             {
                 dc.DrawText(L.Temp, new Point(x, mid - L.Temp.Height / 2));
-                x += L.TempW + L.TempGap;
             }
-            if (L.City is not null)
+            else if (L.City is not null)
             {
                 dc.DrawText(L.City, new Point(x, mid - L.City.Height / 2));
-                x += L.CityW + L.CityGap;
             }
+            x += L.WeatherTextW;
         }
 
-        // ④ 本机电池（带电池机型显示，对齐 Windows 时间胶囊）
+        // ⑤ 环形本机电池（带电池机型显示）
         if (L.HasBattery && L.BattText is not null)
         {
             Divider(x + ClockColGap / 2);
             x += ClockColGap;
-            DrawIcon(dc, Glyph.Battery, x, mid, L.BattColor, L.BattIconW / 12);
-            x += L.BattIconW + L.BattGap;
+            RenderKit.Ring(dc, new Point(x + ClockLayout.BattRingSize / 2, mid), ClockLayout.BattRingSize, 2.0, L.BattShare, pal.Track, L.BattColor);
+            x += ClockLayout.BattRingSize + ClockLayout.BattGap;
             dc.DrawText(L.BattText, new Point(x, mid - L.BattText.Height / 2));
         }
     }
