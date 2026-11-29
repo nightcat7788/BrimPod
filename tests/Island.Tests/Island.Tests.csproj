@@ -45,6 +45,8 @@
     <Compile Include="..\..\src\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />
     <Compile Include="..\..\src\Island.Native\NativeMethods.cs" Link="Merged\NativeMethods.cs" />
     <Compile Include="..\..\src\Island.Native\ScreenContext.cs" Link="Merged\ScreenContext.cs" />
+    <!-- 进程快照（纯 P/Invoke ntdll，无 NuGet 依赖） -->
+    <Compile Include="..\..\src\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
   </ItemGroup>
 
 </Project>

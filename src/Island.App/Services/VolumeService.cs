@@ -12,9 +12,11 @@ public sealed class VolumeService : IDisposable
     private readonly object _gate = new();
     private readonly MMDeviceEnumerator _enumerator = new();
     private MMDevice? _device;
+    private AudioEndpointVolume? _endpointVolume;
     private string? _deviceId;
     private System.Threading.Timer? _timer;
     private (float vol, bool mute)? _last;
+    private volatile bool _micInUse;
     private bool _disposed;
 
     public void SetVolume(float v)
@@ -84,29 +86,26 @@ public sealed class VolumeService : IDisposable
         }
     }
 
-    public bool MicInUse
+    /// <summary>麦克风是否正在被占用（由后台周期刷新缓存，UI 线程读取零 COM 开销、零锁竞争）。</summary>
+    public bool MicInUse => _micInUse;
+
+    private bool ReadMicInUseLocked()
     {
-        get
+        if (_disposed) return false;
+        try
         {
-            lock (_gate)
+            using var ep = GetDefaultCaptureLocked();
+            if (ep is null) return false;
+            var sessions = ep.AudioSessionManager.Sessions;
+            for (int i = 0; i < sessions.Count; i++)
             {
-                if (_disposed) return false;
-                try
-                {
-                    using var ep = GetDefaultCaptureLocked();
-                    if (ep is null) return false;
-                    var sessions = ep.AudioSessionManager.Sessions;
-                    for (int i = 0; i < sessions.Count; i++)
-                    {
-                        using var s = sessions[i];
-                        if (s.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive)
-                            return true;
-                    }
-                }
-                catch { }
-                return false;
+                using var s = sessions[i];
+                if (s.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive)
+                    return true;
             }
         }
+        catch { }
+        return false;
     }
 
     private MMDevice? GetDefaultCaptureLocked()
@@ -129,6 +128,8 @@ public sealed class VolumeService : IDisposable
                 ResetDeviceLocked();
                 _device = _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                 _deviceId = _device.ID;
+                _endpointVolume = _device.AudioEndpointVolume;
+                _endpointVolume.OnVolumeNotification += OnEndpointVolumeNotification;
             }
             return _device;
         }
@@ -139,8 +140,27 @@ public sealed class VolumeService : IDisposable
         }
     }
 
+    private void OnEndpointVolumeNotification(AudioVolumeNotificationData data)
+    {
+        (float vol, bool mute)? notify = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            var cur = (data.MasterVolume, data.Muted);
+            if (_last is { } prev && (Math.Abs(cur.Item1 - prev.vol) > 0.002f || cur.Item2 != prev.mute))
+                notify = cur;
+            _last = cur;
+        }
+        if (notify is { } n) Changed?.Invoke(n.vol, n.mute);
+    }
+
     private void ResetDeviceLocked()
     {
+        if (_endpointVolume is not null)
+        {
+            try { _endpointVolume.OnVolumeNotification -= OnEndpointVolumeNotification; } catch { }
+            _endpointVolume = null;
+        }
         try { _device?.Dispose(); } catch { }
         _device = null;
         _deviceId = null;
@@ -158,10 +178,13 @@ public sealed class VolumeService : IDisposable
                 var d = EnsureRenderDeviceLocked();
                 if (d is not null)
                     _last = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
+                _micInUse = ReadMicInUseLocked();
             }
             catch { ResetDeviceLocked(); }
 
-            _timer = new System.Threading.Timer(_ => PollTick(), null, 500, 500);
+            // 音量变化主通道已走事件驱动（OnVolumeNotification 0ms 响应）；
+            // 后台 3s 低频巡检仅负责默认设备热插拔检测与麦克风占用状态更新（较原 500ms 轮询降频 6 倍）。
+            _timer = new System.Threading.Timer(_ => PollTick(), null, 3000, 3000);
         }
     }
 
@@ -174,16 +197,19 @@ public sealed class VolumeService : IDisposable
             try
             {
                 var d = EnsureRenderDeviceLocked();
-                if (d is null) return;
-                var cur = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
-                if (_last is { } prev && (Math.Abs(cur.Item1 - prev.vol) > 0.002f || cur.Item2 != prev.mute))
-                    notify = cur;
-                _last = cur;
+                if (d is not null)
+                {
+                    var cur = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
+                    if (_last is { } prev && (Math.Abs(cur.Item1 - prev.vol) > 0.002f || cur.Item2 != prev.mute))
+                        notify = cur;
+                    _last = cur;
+                }
             }
             catch
             {
                 ResetDeviceLocked();
             }
+            _micInUse = ReadMicInUseLocked();
         }
         if (notify is { } n) Changed?.Invoke(n.vol, n.mute);
     }

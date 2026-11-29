@@ -86,6 +86,20 @@ public sealed class PetFace
 
     private static double Now => Environment.TickCount64 / 1000.0;
 
+    /// <summary>当前是否处于高频交互/眨眼/扫视/弹簧运动中；完全静止慢呼吸时宿主可降至 20fps 省电。</summary>
+    public bool IsActiveAnimation(Point look, bool near)
+    {
+        double now = Now;
+        if (near || Math.Abs(look.X) <= 420 || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
+            return true;
+        double dur = 0.16 + 0.18 * Easing.Clamp(_tired.Value, 0, 1);
+        if (now >= _blinkAt - 0.06 && now < _blinkAt + dur + 0.06)
+            return true;
+        foreach (var sp in _springs)
+            if (!sp.AtRest) return true;
+        return false;
+    }
+
     public void React(string kind = "surprise")
     {
         double now = Now;
@@ -475,11 +489,9 @@ public sealed class PetFace
                 double zt = ((now / 2.4) + i * 0.33) % 1;
                 double zx = rp.X + 12 * s + i * 5.5 * s + Math.Sin(now * 2 + i) * 1.2 * s;
                 double zy = rp.Y - 12 * s - zt * 12 * s;
-                var zt2 = new FormattedText("z", System.Globalization.CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
-                    (6 + 4 * zt) * s,
-                    RenderKit.BrushOf(Color.FromArgb((byte)(200 * alpha * (1 - zt * 0.5)), eyeColor.R, eyeColor.G, eyeColor.B)), 1);
+                double fontSize = Math.Round((6 + 4 * zt) * s * 2) / 2;
+                byte a = (byte)(Math.Round(200 * alpha * (1 - zt * 0.5) / 16.0) * 16);
+                var zt2 = RenderKit.Text("z", fontSize, Color.FromArgb(a, eyeColor.R, eyeColor.G, eyeColor.B), true, 1);
                 dc.DrawText(zt2, new Point(zx, zy));
             }
         }

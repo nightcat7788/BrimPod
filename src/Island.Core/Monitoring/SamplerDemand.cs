@@ -19,17 +19,19 @@ public enum SamplerDemand : int
     Processes = 128,
     CpuFrequency = 256,
     Uptime = 512,
+    Cores = 1024,
 
-    /// <summary>收起态胶囊显示的全部项。</summary>
+    /// <summary>收起态胶囊显示的全部项（与 macOS 版共用，含磁盘：小形象"晕眩"表情要读磁盘活动）。</summary>
     Collapsed = Cpu | Memory | Network | Disk | Temperatures | Battery,
-    /// <summary>信息胶囊（combo）额外需要 GPU——它要画 GPU 表盘。
-    /// GPU 采样要起 ioreg 子进程，所以只在用户真的切到 combo 视图时才读。</summary>
+    /// <summary>Windows 轻量态（clock / media / devices 等不画磁盘的视图）：再省掉 PDH 磁盘计数器。</summary>
+    Light = Cpu | Memory | Network | Temperatures | Battery,
+    /// <summary>信息胶囊（combo）额外需要 GPU 与磁盘——它要画 GPU/磁盘表盘。
+    /// GPU 采样要起 ioreg/PDH，所以只在用户真的切到 combo 视图时才读。</summary>
     Combo = Cpu | Memory | Network | Disk | Temperatures | Battery | Gpu,
-    /// <summary>仪表盘（dash）：占用组里有 GPU 占用率，所以也需要 GPU 采样。
-    /// 之前 dash 走的是 Collapsed（不含 Gpu）—— 画了一个从不采样的值，永远显示不出来。</summary>
+    /// <summary>仪表盘（dash）：占用组里有 GPU 与磁盘占用率，所以也需要 GPU/磁盘采样。</summary>
     Dash = Cpu | Memory | Network | Disk | Temperatures | Battery | Gpu,
     /// <summary>展开到监控页时的全部项。</summary>
-    MonitorPage = Collapsed | Gpu | Processes | CpuFrequency | Uptime,
+    MonitorPage = Collapsed | Disk | Gpu | Processes | CpuFrequency | Uptime | Cores,
 }
 
 /// <summary>

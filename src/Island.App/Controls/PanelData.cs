@@ -95,6 +95,7 @@ public sealed class PanelData : INotifyPropertyChanged
             .ToList();
 
         Clipboard.Clear();
+        var nextThumbs = new Dictionary<(uint Seq, long Ticks), BitmapSource>();
         foreach (var i in filtered)
         {
             Brush? swatch = null;
@@ -114,21 +115,7 @@ public sealed class PanelData : INotifyPropertyChanged
 
             BitmapSource? thumb = null;
             if (i.Kind == "image" && i.ImagePng is { Length: > 0 } png)
-            {
-                try
-                {
-                    using var ms = new MemoryStream(png);
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.DecodePixelWidth = 96;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    thumb = bmp;
-                }
-                catch { }
-            }
+                thumb = GetThumb(i, png, nextThumbs);
 
             Brush dot = i.Category switch
             {
@@ -155,6 +142,40 @@ public sealed class PanelData : INotifyPropertyChanged
             });
         }
         HasClipboard = items.Count > 0;
+        // 只保留当前仍在列表里的缩略图，被删/淘汰的条目随之释放
+        lock (ThumbGate) _thumbCache = nextThumbs;
+    }
+
+    // 图片缩略图缓存：按 (剪贴板序号, 时间戳) 键控。以前每次强制刷新都把所有图片 PNG 重新解码一遍。
+    // 后台构建线程与 UI 线程都会调 UpdateClipboard，故加锁；BitmapSource 已 Freeze，可跨线程共享。
+    private static readonly object ThumbGate = new();
+    private static Dictionary<(uint Seq, long Ticks), BitmapSource> _thumbCache = new();
+
+    private static BitmapSource? GetThumb(ClipboardItem item, byte[] png, Dictionary<(uint Seq, long Ticks), BitmapSource> next)
+    {
+        var key = (item.Sequence, item.At.Ticks);
+        lock (ThumbGate)
+        {
+            if (_thumbCache.TryGetValue(key, out var cached))
+            {
+                next[key] = cached;
+                return cached;
+            }
+        }
+        try
+        {
+            using var ms = new MemoryStream(png);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 96;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            next[key] = bmp;
+            return bmp;
+        }
+        catch { return null; }
     }
 
     private static string FormatRelTime(DateTime at)

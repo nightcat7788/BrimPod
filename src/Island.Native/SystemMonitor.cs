@@ -29,25 +29,26 @@ public sealed class SystemMonitor : IDisposable
     private System.Threading.Tasks.Task? _initTask;
     private volatile bool _disposed;
 
-    private PerformanceCounter? _cpuCounter;
     private PerformanceCounter[]? _coreCounters;
     private PdhWildcardQuery? _coreQuery;
     private double[]? _coreBuf;
-    private bool _cpuOk;
+    private bool _coresInit;
 
     private long _lastNetTick;
     private double _smoothDown, _smoothUp;
     private bool _netInit;
 
     private CounterSampleCache? _gpuCache;
+    private bool _gpuInit;
+    private bool _freqInit;
+    private bool _diskTotalInit;
+    private bool _diskChannelsInit;
     private MonitorSnapshot _current = new();
 
     public MonitorSnapshot Current => Volatile.Read(ref _current);
 
     /// <summary>每次采样完成触发，参数是不可变快照。</summary>
     public event Action<MonitorSnapshot>? Snapshot;
-
-    private PerformanceCounter? _procCounter, _threadCounter;
 
     public SystemMonitor(int intervalMs = 1000)
     {
@@ -68,36 +69,16 @@ public sealed class SystemMonitor : IDisposable
                 _smoothDown = 0;
                 _smoothUp = 0;
                 _nicPrev.Clear();
-                _linkCheckedTick = 0;
+                _cachedNicsTick = 0;
             }
         });
     }
 
-    /// <summary>按当前可见视图动态裁剪高开销采样项（进程枚举 / Ping / GPU）。</summary>
+    /// <summary>按当前可见视图动态裁剪高开销采样项（进程枚举 / Ping / GPU / 逐核 / 磁盘）。</summary>
     public void SetDemand(SamplerDemand demand) => Volatile.Write(ref UnsafeDemandRef(), (int)demand);
-    private int _demandBits = (int)SamplerDemand.MonitorPage;
+    private int _demandBits = (int)SamplerDemand.Collapsed;
     private ref int UnsafeDemandRef() => ref _demandBits;
     private SamplerDemand CurrentDemand => (SamplerDemand)Volatile.Read(ref _demandBits);
-
-    private void InitProcCounters()
-    {
-        PerformanceCounter? proc = null, thread = null;
-        try
-        {
-            proc = new PerformanceCounter("System", "Processes", true);
-            thread = new PerformanceCounter("System", "Threads", true);
-            proc.NextValue();
-            thread.NextValue();
-            _procCounter = proc;
-            _threadCounter = thread;
-        }
-        catch
-        {
-            try { proc?.Dispose(); } catch { }
-            try { thread?.Dispose(); } catch { }
-            _procCounter = _threadCounter = null;
-        }
-    }
 
     public void SetInterval(int intervalMs)
     {
@@ -122,13 +103,8 @@ public sealed class SystemMonitor : IDisposable
                 if (_disposed) return;
                 LoadTraffic();
                 InitNetworkBaseline();
-                InitProcCounters();
-                if (_disposed) return;
-                InitCpu();
-                if (_disposed) return;
-                InitDisk();
-                if (_disposed) return;
-                _gpuCache = new CounterSampleCache();
+                // 预热 GetSystemTimes 差分基线（零句柄、零 PerfLib 内存开销）
+                _cpuFallback.Read();
             }
         }
         catch { /* 初始化失败：交给采样里的兜底路径 */ }
@@ -199,15 +175,13 @@ public sealed class SystemMonitor : IDisposable
         catch { }
     }
 
-    private void InitCpu()
+    private void EnsureCoresInit()
     {
-        PerformanceCounter? total = null;
+        if (_coresInit) return;
+        _coresInit = true;
         var builtCores = new List<PerformanceCounter>();
         try
         {
-            total = new PerformanceCounter("Processor", "% Processor Time", "_Total", true);
-            total.NextValue();
-            _cpuCounter = total;
             int cores = Math.Max(1, Environment.ProcessorCount);
             try
             {
@@ -227,17 +201,18 @@ public sealed class SystemMonitor : IDisposable
                 }
                 _coreCounters = builtCores.ToArray();
             }
-            _cpuOk = true;
         }
         catch
         {
-            try { total?.Dispose(); } catch { }
             foreach (var c in builtCores) { try { c.Dispose(); } catch { } }
-            _cpuCounter = null;
             _coreCounters = null;
-            _cpuOk = false;
         }
+    }
 
+    private void EnsureFreqInit()
+    {
+        if (_freqInit) return;
+        _freqInit = true;
         PerformanceCounter? freq = null;
         try
         {
@@ -273,8 +248,10 @@ public sealed class SystemMonitor : IDisposable
     }
     private DiskChannel[] _diskChannels = Array.Empty<DiskChannel>();
 
-    private void InitDisk()
+    private void EnsureDiskTotalInit()
     {
+        if (_diskTotalInit) return;
+        _diskTotalInit = true;
         try
         {
             _diskActiveCounter = new PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total", true);
@@ -287,7 +264,12 @@ public sealed class SystemMonitor : IDisposable
             _diskActiveCounter?.Dispose(); _diskReadCounter?.Dispose(); _diskWriteCounter?.Dispose();
             _diskActiveCounter = _diskReadCounter = _diskWriteCounter = null;
         }
+    }
 
+    private void EnsureDiskChannelsInit()
+    {
+        if (_diskChannelsInit) return;
+        _diskChannelsInit = true;
         var channels = new List<DiskChannel>();
         try
         {
@@ -323,6 +305,7 @@ public sealed class SystemMonitor : IDisposable
 
     private (double active, double read, double write, bool ok) SampleDisk()
     {
+        EnsureDiskTotalInit();
         if (_diskActiveCounter is null) return (0, 0, 0, false);
         try
         {
@@ -360,6 +343,7 @@ public sealed class SystemMonitor : IDisposable
 
     private DiskStat[] SampleDisks()
     {
+        EnsureDiskChannelsInit();
         if (_diskChannels.Length == 0) return Array.Empty<DiskStat>();
         var list = new List<DiskStat>(_diskChannels.Length);
         foreach (var ch in _diskChannels)
@@ -386,7 +370,8 @@ public sealed class SystemMonitor : IDisposable
     }
 
     private long _procCheckedTick;
-    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procPrev = new();
+    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procPrev = new(256);
+    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procNext = new(256);
     private TopProcess[] _topProcesses = Array.Empty<TopProcess>();
     private TopProcess[] _topProcessesByMem = Array.Empty<TopProcess>();
 
@@ -398,44 +383,68 @@ public sealed class SystemMonitor : IDisposable
         _procCheckedTick = nowTick;
 
         var prev = _procPrev;
-        var next = new Dictionary<int, (string, TimeSpan, DateTime)>(256);
+        var next = _procNext;
+        next.Clear();
         var cpuCandidates = new List<(int Pid, string Name, double Pct, double MemMB)>(64);
         var memCandidates = new List<(int Pid, string Name, double MemMB)>(64);
         int coresN = Math.Max(1, Environment.ProcessorCount);
 
-        foreach (var proc in Process.GetProcesses())
+        void Consider(int pid, string name, long ws, TimeSpan cpu, DateTime start)
         {
-            using var p = proc;
-            try
+            if (ws > 200L * 1048576)
+                memCandidates.Add((pid, name, ws / 1048576.0));
+            next[pid] = (name, cpu, start);
+            if (wall > 0.5 && prev.TryGetValue(pid, out var old) && IsSameProcess(old, name, start))
             {
-                int pid = p.Id;
-                string name = p.ProcessName;
-                if (name is "Idle" or "System" or "Registry" or "Memory Compression") continue;
-
-                // 工作集直接来自系统快照，无需打开高权限进程句柄；独立提取以免被 TotalProcessorTime 权限异常连坐跳过
-                long ws = 0;
-                try { ws = p.WorkingSet64; } catch { }
-                if (ws > 200L * 1048576)
-                    memCandidates.Add((pid, name, ws / 1048576.0));
-
-                TimeSpan cpu;
-                try { cpu = p.TotalProcessorTime; }
-                catch { continue; /* 高权限/受保护进程无权读 CPU 时间：不影响上方内存榜 */ }
-
-                DateTime start = DateTime.MinValue;
-                try { start = p.StartTime; } catch { }
-                next[pid] = (name, cpu, start);
-
-                if (wall > 0.5 && prev.TryGetValue(pid, out var old) && IsSameProcess(old, name, start))
-                {
-                    double pct = (cpu - old.Cpu).TotalSeconds / wall / coresN * 100;
-                    if (double.IsFinite(pct) && pct >= 0.05)
-                        cpuCandidates.Add((pid, name, Math.Min(pct, 100), ws / 1048576.0));
-                }
+                double pct = (cpu - old.Cpu).TotalSeconds / wall / coresN * 100;
+                if (double.IsFinite(pct) && pct >= 0.05)
+                    cpuCandidates.Add((pid, name, Math.Min(pct, 100), ws / 1048576.0));
             }
-            catch { }
         }
-        _procPrev = next;
+
+        // 主路径：一次 NtQuerySystemInformation 拿全量快照（零句柄、受保护进程也有 CPU 时间）。
+        // 同一 pid + 同一创建时间的进程直接复用上一轮的名字，不再每 3 秒为几百个进程分配字符串。
+        bool native = NativeProcessSnapshot.Enumerate((pid, create, cpu, ws, namePtr, nameChars) =>
+        {
+            if (pid <= 4 || nameChars <= 0) return;   // Idle(0) / System(4)
+            var start = DateTime.FromFileTimeUtc(create);
+            string name = prev.TryGetValue(pid, out var old) && old.Start == start
+                ? old.Name
+                : NativeProcessSnapshot.ReadName(namePtr, nameChars);
+            if (name is "Registry" or "Memory Compression" or "Secure System") return;
+            Consider(pid, name, ws, cpu, start);
+        });
+
+        if (!native)
+        {
+            next.Clear();
+            cpuCandidates.Clear();
+            memCandidates.Clear();
+            foreach (var proc in Process.GetProcesses())
+            {
+                using var p = proc;
+                try
+                {
+                    string name = p.ProcessName;
+                    if (name is "Idle" or "System" or "Registry" or "Memory Compression") continue;
+                    long ws = 0;
+                    try { ws = p.WorkingSet64; } catch { }
+                    TimeSpan cpu;
+                    try { cpu = p.TotalProcessorTime; }
+                    catch
+                    {
+                        // 高权限/受保护进程无权读 CPU 时间：仍进内存榜
+                        if (ws > 200L * 1048576) memCandidates.Add((p.Id, name, ws / 1048576.0));
+                        continue;
+                    }
+                    DateTime start = DateTime.MinValue;
+                    try { start = p.StartTime.ToUniversalTime(); } catch { }
+                    Consider(p.Id, name, ws, cpu, start);
+                }
+                catch { }
+            }
+        }
+        (_procPrev, _procNext) = (_procNext, _procPrev);
 
         // 仅对最终入榜的 Top 5 查询可执行文件路径，且走 PROCESS_QUERY_LIMITED_INFORMATION（避免 PROCESS_VM_READ 触发反作弊）
         _topProcesses = cpuCandidates.Count > 0
@@ -490,6 +499,7 @@ public sealed class SystemMonitor : IDisposable
 
     private double SampleFreqGHz()
     {
+        EnsureFreqInit();
         if (_freqCounter is not null && _baseFreqMHz > 0)
         {
             try
@@ -549,25 +559,35 @@ public sealed class SystemMonitor : IDisposable
     {
         SamplerDemand demand = CurrentDemand;
         bool wantGpu = (demand & SamplerDemand.Gpu) != 0;
+        bool wantDisk = (demand & SamplerDemand.Disk) != 0;
+        bool wantCores = (demand & SamplerDemand.Cores) != 0;
         bool wantProcesses = (demand & SamplerDemand.Processes) != 0;
         bool wantFreq = (demand & SamplerDemand.CpuFrequency) != 0;
 
         double cpu = SampleCpu();
-        double[]? cores = SampleCores();
+        double[]? cores = wantCores ? SampleCores() : null;
         var mem = ReadMemory();
-        var commit = ReadCommit();
+        var commit = wantProcesses ? ReadCommit() : (used: _current.CommitGB, total: _current.CommitLimitGB);
         ReadNetwork(out double down, out double up);
-        double gpu = wantGpu ? (_gpuCache?.ReadGpuUsage() ?? 0) : 0;
+        double gpu = 0;
+        if (wantGpu)
+        {
+            if (!_gpuInit) { _gpuInit = true; _gpuCache = new CounterSampleCache(); }
+            gpu = _gpuCache?.ReadGpuUsage() ?? 0;
+        }
         string gpuName = _gpuCache?.Name ?? "";
-        var disk = SampleDisk();
-        SampleDriveSpaces();
+        var disk = wantDisk ? SampleDisk() : (active: _current.DiskUsagePercent, read: _current.DiskReadSpeed, write: _current.DiskWriteSpeed, ok: true);
+        if (wantDisk || wantProcesses) SampleDriveSpaces();
         var disks = wantProcesses ? SampleDisks() : (_current.Disks ?? Array.Empty<DiskStat>());
+        int procCount = _current.ProcessCount;
+        int threadCount = _current.ThreadCount;
         if (wantProcesses)
         {
             SampleTopProcesses();
             SamplePing();
+            ReadProcessThreadCounts(out procCount, out threadCount);
         }
-        string sysRoot = (System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\").TrimEnd('\\');
+        string sysRoot = _sysRoot;
         _driveSpace.TryGetValue(sysRoot, out var sysSpace);
         ReadSystemBattery(out double? battPct, out bool battCharging);
 
@@ -576,7 +596,7 @@ public sealed class SystemMonitor : IDisposable
             Cpu = Reading<double>.Of(cpu),
             Memory = mem.total > 0 ? Reading<double>.Of(mem.percent) : Reading<double>.Unavailable("内存读取失败"),
             Gpu = wantGpu ? Reading<double>.Of(gpu) : Reading<double>.NotRequested,
-            Disk = disk.ok ? Reading<double>.Of(disk.active) : Reading<double>.Unavailable("磁盘计数器不可用"),
+            Disk = !wantDisk ? Reading<double>.NotRequested : (disk.ok ? Reading<double>.Of(disk.active) : Reading<double>.Unavailable("磁盘计数器不可用")),
             NetDown = Reading<double>.Of(down),
             NetUp = Reading<double>.Of(up),
             Battery = battPct is { } bp ? Reading<double>.Of(bp) : Reading<double>.Unavailable("无内置电池"),
@@ -609,10 +629,10 @@ public sealed class SystemMonitor : IDisposable
             SessionUpload = _sessionUp,
             TodayDownload = _todayDown,
             TodayUpload = _todayUp,
-            LinkType = DetectLinkType(),
+            LinkType = _linkType,
             UptimeHours = Environment.TickCount64 / 3600000.0,
-            ProcessCount = wantProcesses ? SafeCount(_procCounter) : _current.ProcessCount,
-            ThreadCount = wantProcesses ? SafeCount(_threadCounter) : _current.ThreadCount,
+            ProcessCount = procCount,
+            ThreadCount = threadCount,
             CommitGB = commit.used,
             CommitLimitGB = commit.total,
             PingMs = Volatile.Read(ref _pingMs),
@@ -623,23 +643,14 @@ public sealed class SystemMonitor : IDisposable
         Snapshot?.Invoke(snap);
     }
 
-    private double SampleCpu()
-    {
-        if (_cpuOk && _cpuCounter is not null)
-        {
-            try
-            {
-                double v = _cpuCounter.NextValue();
-                if (double.IsFinite(v) && v >= 0) return Math.Min(v, 100);
-            }
-            catch { _cpuOk = false; }
-        }
-        return _cpuFallback.Read();
-    }
+    private readonly string _sysRoot = (System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\").TrimEnd('\\');
+
+    // 直接走 Win32 GetSystemTimes 差分（~2µs、零分配、零 PerfLib 句柄与内存开销）
+    private double SampleCpu() => _cpuFallback.Read();
 
     private double[]? SampleCores()
     {
-        if (!_cpuOk) return null;
+        EnsureCoresInit();
         if (_coreQuery is not null)
         {
             int count = Math.Max(1, Environment.ProcessorCount);
@@ -668,6 +679,40 @@ public sealed class SystemMonitor : IDisposable
 
     private readonly TimesFallback _cpuFallback = new();
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PERFORMANCE_INFORMATION
+    {
+        public uint cb;
+        public nuint CommitTotal;
+        public nuint CommitLimit;
+        public nuint CommitPeak;
+        public nuint PhysicalTotal;
+        public nuint PhysicalAvailable;
+        public nuint SystemCache;
+        public nuint KernelTotal;
+        public nuint KernelPaged;
+        public nuint KernelNonpaged;
+        public nuint PageSize;
+        public uint HandleCount;
+        public uint ProcessCount;
+        public uint ThreadCount;
+    }
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool GetPerformanceInfo(out PERFORMANCE_INFORMATION pPerformanceInformation, uint cb);
+
+    private static void ReadProcessThreadCounts(out int processes, out int threads)
+    {
+        var pi = new PERFORMANCE_INFORMATION { cb = (uint)Marshal.SizeOf<PERFORMANCE_INFORMATION>() };
+        if (GetPerformanceInfo(out pi, pi.cb))
+        {
+            processes = (int)pi.ProcessCount;
+            threads = (int)pi.ThreadCount;
+            return;
+        }
+        processes = threads = 0;
+    }
+
     private static (double percent, double used, double total) ReadMemory()
     {
         if (GetPhysicalMemory(out ulong total, out ulong avail))
@@ -687,17 +732,6 @@ public sealed class SystemMonitor : IDisposable
             return ((m.ullTotalPageFile - m.ullAvailPageFile) / 1073741824.0,
                     m.ullTotalPageFile / 1073741824.0);
         return (0, 0);
-    }
-
-    private static int SafeCount(PerformanceCounter? c)
-    {
-        try
-        {
-            if (c is null) return 0;
-            float v = c.NextValue();
-            return float.IsFinite(v) && v >= 0 ? (int)v : 0;
-        }
-        catch { return 0; }
     }
 
     private long _pingMs = -1;
@@ -821,36 +855,6 @@ public sealed class SystemMonitor : IDisposable
 
     private long _sessionDown, _sessionUp;
     private string _linkType = "";
-    private long _linkCheckedTick;
-
-    private string DetectLinkType()
-    {
-        long nowTick = Environment.TickCount64;
-        if (_linkCheckedTick != 0 && nowTick - _linkCheckedTick < 30_000) return _linkType;
-        _linkCheckedTick = nowTick;
-        string detected = "";
-        try
-        {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                if (IsVirtualOrTunnelAdapter(nic)) continue;
-                if (nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211)
-                {
-                    detected = "wifi";
-                    break;
-                }
-                if (nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
-                    && nic.GetIPProperties().GatewayAddresses.Count > 0)
-                {
-                    detected = "ethernet";
-                }
-            }
-        }
-        catch { }
-        _linkType = detected;
-        return _linkType;
-    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SYSTEM_POWER_STATUS
@@ -917,6 +921,48 @@ public sealed class SystemMonitor : IDisposable
     }
 
     private readonly Dictionary<string, (long In, long Out)> _nicPrev = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long In, long Out)> _nicCurrent = new(StringComparer.Ordinal);
+    private List<NetworkInterface> _cachedNics = new(4);
+    private long _cachedNicsTick;
+    private string _cachedNicsPreferred = "";
+
+    private void RefreshCachedNics(string preferred, long nowTick)
+    {
+        _cachedNicsTick = nowTick;
+        _cachedNicsPreferred = preferred;
+        var nextNics = new List<NetworkInterface>(4);
+        string detectedLink = "";
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                bool isVirtual = IsVirtualOrTunnelAdapter(nic);
+                if (!isVirtual)
+                {
+                    if (nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211)
+                        detectedLink = "wifi";
+                    else if (detectedLink.Length == 0 && nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
+                             && nic.GetIPProperties().GatewayAddresses.Count > 0)
+                        detectedLink = "ethernet";
+                }
+                if (!string.IsNullOrEmpty(preferred))
+                {
+                    if (nic.Id != preferred) continue;
+                }
+                else
+                {
+                    if (isVirtual) continue;
+                    bool hasGateway = nic.GetIPProperties().GatewayAddresses.Count > 0;
+                    if (!hasGateway && nic.NetworkInterfaceType != NetworkInterfaceType.Wireless80211) continue;
+                }
+                nextNics.Add(nic);
+            }
+        }
+        catch { }
+        _cachedNics = nextNics;
+        _linkType = detectedLink;
+    }
 
     private static bool IsVirtualOrTunnelAdapter(NetworkInterface nic)
     {
@@ -943,33 +989,31 @@ public sealed class SystemMonitor : IDisposable
     {
         inBytes = outBytes = 0;
         deltaIn = deltaOut = 0;
-        var current = new Dictionary<string, (long In, long Out)>(StringComparer.Ordinal);
+        long nowTick = Environment.TickCount64;
         string preferred = PreferredNicId;
+        if (_cachedNicsTick == 0 || nowTick - _cachedNicsTick >= 30_000 || !string.Equals(preferred, _cachedNicsPreferred, StringComparison.Ordinal))
+            RefreshCachedNics(preferred, nowTick);
+
+        _nicCurrent.Clear();
         try
         {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            for (int i = 0; i < _cachedNics.Count; i++)
             {
-                if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                if (!string.IsNullOrEmpty(preferred))
-                {
-                    if (nic.Id != preferred) continue;
-                }
-                else
-                {
-                    if (IsVirtualOrTunnelAdapter(nic)) continue;
-                    bool hasGateway = nic.GetIPProperties().GatewayAddresses.Count > 0;
-                    if (!hasGateway && nic.NetworkInterfaceType != NetworkInterfaceType.Wireless80211) continue;
-                }
+                var nic = _cachedNics[i];
                 var stats = nic.GetIPStatistics();
                 if (stats is null) continue;
                 inBytes += stats.BytesReceived;
                 outBytes += stats.BytesSent;
-                current[nic.Id] = (stats.BytesReceived, stats.BytesSent);
+                _nicCurrent[nic.Id] = (stats.BytesReceived, stats.BytesSent);
             }
         }
-        catch { }
+        catch
+        {
+            // 网卡插拔导致缓存句柄失效：下轮重新枚举
+            _cachedNicsTick = 0;
+        }
 
-        foreach (var (id, v) in current)
+        foreach (var (id, v) in _nicCurrent)
             if (_nicPrev.TryGetValue(id, out var prev))
             {
                 long dIn = v.In - prev.In, dOut = v.Out - prev.Out;
@@ -977,7 +1021,7 @@ public sealed class SystemMonitor : IDisposable
                 if (dOut > 0) deltaOut += dOut;
             }
         _nicPrev.Clear();
-        foreach (var kv in current) _nicPrev[kv.Key] = kv.Value;
+        foreach (var kv in _nicCurrent) _nicPrev[kv.Key] = kv.Value;
     }
 
     private string _preferredNicId = "";
@@ -996,10 +1040,7 @@ public sealed class SystemMonitor : IDisposable
         {
             SaveTraffic();
             _timer.Dispose();
-            _cpuCounter?.Dispose(); _cpuCounter = null;
             _freqCounter?.Dispose(); _freqCounter = null;
-            _procCounter?.Dispose(); _procCounter = null;
-            _threadCounter?.Dispose(); _threadCounter = null;
             _diskActiveCounter?.Dispose(); _diskActiveCounter = null;
             _diskReadCounter?.Dispose(); _diskReadCounter = null;
             _diskWriteCounter?.Dispose(); _diskWriteCounter = null;

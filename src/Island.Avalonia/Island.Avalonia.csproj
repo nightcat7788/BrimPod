@@ -38,6 +38,7 @@
     <Compile Include="..\Island.Core\Monitoring\LyricsEngine.cs" Link="Merged\LyricsEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\JsonPluginEngine.cs" Link="Merged\JsonPluginEngine.cs" />
     <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
+    <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
     <!-- 采样层通配符 PDH 查询器（SystemMonitor/GpuUsageReader 依赖它，必须一起链进来，
          否则跨平台工程编译不过：CS0246 找不到 PdhWildcardQuery） -->
     <Compile Include="..\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />

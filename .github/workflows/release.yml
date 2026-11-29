@@ -17,6 +17,9 @@ permissions:
 jobs:
   build-and-sign:
     runs-on: windows-latest
+    env:
+      # 放在 job 级：step 自己的 env 在该 step 的 if 求值时还不可用，原写法会让签名步骤永远被跳过
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -53,7 +56,9 @@ jobs:
           $outDir = "publish\unsigned"
           New-Item -ItemType Directory -Force -Path $outDir, $stagePortable | Out-Null
 
-          dotnet publish src\Island.App\Island.App.csproj -c Release -r win-x64 --self-contained true --no-restore --nologo -o $pubDir
+          # 不能加 --no-restore：上一步的 solution restore 不带 RID，assets 里没有
+          # net8.0-windows10.0.19041.0/win-x64 目标 → NETSDK1047（v1.2.0 三次发布失败的原因）
+          dotnet publish src\Island.App\Island.App.csproj -c Release -r win-x64 --self-contained true --nologo -o $pubDir
           Get-ChildItem $pubDir -Include '*.pdb','inpout*.dll','LhmProbe*' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
 
           # Portable zip
@@ -86,8 +91,6 @@ jobs:
       - name: Submit Signing Request to SignPath.io
         id: signpath
         if: ${{ env.HAS_SIGNPATH == 'true' }}
-        env:
-          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}

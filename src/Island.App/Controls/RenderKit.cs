@@ -54,6 +54,9 @@ internal static class RenderKit
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(uint Color, int OpacityPct), SolidColorBrush> _faints = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(uint Color, int OpacityPct, double Thickness), Pen> _pens = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, double Size, bool Strong, uint Color, double Ppd), FormattedText> _texts = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, double Size, bool Strong, uint Color, double Ppd, int WidthInt), FormattedText> _trimmedTexts = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _ringGeos = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _dialArcGeos = new();
 
     private static uint Key(Color c) => (uint)((c.A << 24) | (c.R << 16) | (c.G << 8) | c.B);
 
@@ -105,13 +108,21 @@ internal static class RenderKit
         return _texts[k] = t;
     }
 
-    /// <summary>限宽省略文本（复用缓存的 Typeface）。</summary>
+    /// <summary>限宽省略文本（按内容与整数宽度缓存，复用 Typeface，避免每秒重建）。</summary>
     public static FormattedText Trimmed(string s, double size, Color color, double width, bool strong, double ppd)
-        => new(s, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+    {
+        double safeSize = double.IsFinite(size) ? Math.Max(1, size) : 1;
+        double safePpd = double.IsFinite(ppd) && ppd > 0 ? ppd : 1;
+        int safeW = (int)Math.Max(1, Math.Round(double.IsFinite(width) ? width : 1));
+        var k = (s, safeSize, strong, Key(color), safePpd, safeW);
+        if (_trimmedTexts.TryGetValue(k, out var t)) return t;
+        if (_trimmedTexts.Count > 128) _trimmedTexts.Clear();
+        t = new FormattedText(s, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             strong ? StrongTypeface : NormalTypeface,
-            double.IsFinite(size) ? Math.Max(1, size) : 1, BrushOf(color),
-            double.IsFinite(ppd) && ppd > 0 ? ppd : 1)
-        { MaxTextWidth = Math.Max(1, width), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
+            safeSize, BrushOf(color), safePpd)
+        { MaxTextWidth = safeW, MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
+        return _trimmedTexts[k] = t;
+    }
 
     /// <summary>按基线放置文本：同一行不同字号的读数坐在同一条基线上。</summary>
     public static void Baseline(DrawingContext dc, FormattedText t, double x, double baseline)
@@ -121,6 +132,7 @@ internal static class RenderKit
 
     /// <summary>
     /// 360° 闭合圆环（对齐 macOS 版收起态「环包字母/图标」）：整圈底环 + 从正上方顺时针推进的彩色弧。
+    /// 弧线几何以原点为中心按 (半径, 百分步进) 缓存并 Freeze，热路径零 StreamGeometry 分配。
     /// </summary>
     public static void Ring(DrawingContext dc, Point center, double diameter, double thickness,
         double share, Color track, Color arc)
@@ -132,26 +144,41 @@ internal static class RenderKit
         double f = double.IsFinite(share) ? Math.Clamp(share, 0, 1) : 0;
         if (f > 0.004)
         {
-            Point At(double a) => new(center.X + radius * Math.Sin(a), center.Y - radius * Math.Cos(a));
-            double sweep = f * 2 * Math.PI;
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
-            {
-                if (sweep <= Math.PI)
-                {
-                    ctx.BeginFigure(At(0), false, false);
-                    ctx.ArcTo(At(sweep), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
-                }
-                else
-                {
-                    ctx.BeginFigure(At(0), false, false);
-                    ctx.ArcTo(At(Math.PI), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
-                    ctx.ArcTo(At(sweep), new Size(radius, radius), 0, sweep - Math.PI > Math.PI, SweepDirection.Clockwise, true, false);
-                }
-            }
-            geo.Freeze();
+            int r10 = (int)Math.Round(radius * 10);
+            int pct = Math.Clamp((int)Math.Round(f * 100), 1, 100);
+            var geo = GetRingGeo(r10, pct);
+            dc.PushTransform(new TranslateTransform(center.X, center.Y));
             dc.DrawGeometry(null, PenOf(arc, safeTh), geo);
+            dc.Pop();
         }
+    }
+
+    private static StreamGeometry GetRingGeo(int r10, int pct)
+    {
+        var k = (r10, pct);
+        if (_ringGeos.TryGetValue(k, out var cached)) return cached;
+        if (_ringGeos.Count > 512) _ringGeos.Clear();
+        double radius = r10 / 10.0;
+        double sweep = (pct / 100.0) * 2 * Math.PI;
+        Point At(double a) => new(radius * Math.Sin(a), -radius * Math.Cos(a));
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            if (sweep <= Math.PI)
+            {
+                ctx.BeginFigure(At(0), false, false);
+                ctx.ArcTo(At(sweep), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
+            }
+            else
+            {
+                ctx.BeginFigure(At(0), false, false);
+                ctx.ArcTo(At(Math.PI), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
+                double rem = sweep >= 2 * Math.PI - 0.001 ? 2 * Math.PI - 0.001 : sweep;
+                ctx.ArcTo(At(rem), new Size(radius, radius), 0, rem - Math.PI > Math.PI, SweepDirection.Clockwise, true, false);
+            }
+        }
+        geo.Freeze();
+        return _ringGeos[k] = geo;
     }
 
     /// <summary>渐变频谱柱（对齐 macOS 版 dash 收起态的 CPU 历史蓝→青柱状图）。</summary>
@@ -201,8 +228,23 @@ internal static class RenderKit
         double r = double.IsFinite(radius) ? Math.Max(0.5, radius) : 0.5;
         double th = double.IsFinite(thickness) ? Math.Max(0.1, thickness) : 0.1;
         double f = double.IsFinite(fraction) ? Math.Clamp(fraction, 0, 1) : 0;
-        Point At(double angle) => new(c.X + r * Math.Sin(angle), c.Y - r * Math.Cos(angle));
-        double sweep = DialSweep * f;
+        if (f <= 0.002) return;
+        int r10 = (int)Math.Round(r * 10);
+        int pct = Math.Clamp((int)Math.Round(f * 100), 1, 100);
+        var geo = GetDialArcGeo(r10, pct);
+        dc.PushTransform(new TranslateTransform(c.X, c.Y));
+        dc.DrawGeometry(null, PenOf(color, th), geo);
+        dc.Pop();
+    }
+
+    private static StreamGeometry GetDialArcGeo(int r10, int pct)
+    {
+        var k = (r10, pct);
+        if (_dialArcGeos.TryGetValue(k, out var cached)) return cached;
+        if (_dialArcGeos.Count > 256) _dialArcGeos.Clear();
+        double r = r10 / 10.0;
+        double sweep = DialSweep * (pct / 100.0);
+        Point At(double angle) => new(r * Math.Sin(angle), -r * Math.Cos(angle));
         var geo = new StreamGeometry();
         using (var ctx = geo.Open())
         {
@@ -211,7 +253,7 @@ internal static class RenderKit
                 sweep > Math.PI, SweepDirection.Clockwise, true, false);
         }
         geo.Freeze();
-        dc.DrawGeometry(null, PenOf(color, th), geo);
+        return _dialArcGeos[k] = geo;
     }
 
     // ---------- 取色（BrimDeck MusicVisuals.Accent 移植：饱和度加权平均 + HSL 亮度钳制） ----------
@@ -363,7 +405,7 @@ internal static class RenderKit
         int count = Math.Min(n, data.Length);
         int start = data.Length - count;
         double step = area.Width / (count - 1);
-        var pts = new Point[count];
+        Span<Point> pts = count <= 64 ? stackalloc Point[count] : new Point[count];
         for (int i = 0; i < count; i++)
             pts[i] = new Point(area.Right - (count - 1 - i) * step,
                 area.Bottom - 1 - Easing.Clamp(data[start + i], 0, 1) * (area.Height - 2));
@@ -377,7 +419,7 @@ internal static class RenderKit
     }
 
     /// <summary>Catmull-Rom 过点转三次贝塞尔；closed 时向底部闭合供填充，且曲线不许越过底边。</summary>
-    private static void Curve(StreamGeometryContext ctx, Point[] p, bool closed, double bottom)
+    private static void Curve(StreamGeometryContext ctx, ReadOnlySpan<Point> p, bool closed, double bottom)
     {
         ctx.BeginFigure(closed ? new Point(p[0].X, bottom) : p[0], closed, closed);
         if (closed) ctx.LineTo(p[0], false, false);
@@ -406,7 +448,10 @@ internal static class RenderKit
     public static void TrimCaches()
     {
         _texts.Clear();
+        _trimmedTexts.Clear();
         _icons.Clear();
+        if (_ringGeos.Count > 256) _ringGeos.Clear();
+        if (_dialArcGeos.Count > 128) _dialArcGeos.Clear();
         if (_wallpaperAccents.Count > 8) _wallpaperAccents.Clear();
     }
 

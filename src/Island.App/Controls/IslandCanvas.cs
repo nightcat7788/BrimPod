@@ -104,17 +104,31 @@ public sealed class IslandCanvas : FrameworkElement
     private readonly PetFace _pet = new();
     public PetFace Pet => _pet;
 
+    private double _cachedPpd;
     private double Ppd
     {
         get
         {
+            if (_cachedPpd > 0) return _cachedPpd;
             try
             {
                 double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                return double.IsFinite(v) && v > 0 ? v : 1.0;
+                if (double.IsFinite(v) && v > 0)
+                {
+                    _cachedPpd = v;
+                    return v;
+                }
             }
-            catch { return 1.0; }
+            catch { }
+            return 1.0;
         }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
     }
 
     private static Color LevelColor(double pct, Color normal, Palette pal) => RenderKit.LevelColor(pct, normal, pal);
@@ -295,58 +309,80 @@ public sealed class IslandCanvas : FrameworkElement
             DrawCompact(dc, pal, r, contentCy);
     }
 
+    // 贴顶刘海几何缓存：同一 BodyRect/圆角参数下零 StreamGeometry 分配（pet 30fps / combo 1Hz 热路径）
+    private Rect _notchCachedRect;
+    private double _notchCachedEarR, _notchCachedBotR;
+    private StreamGeometry? _notchFillGeo;
+    private StreamGeometry? _notchRimGeo;
+
     /// <summary>
     /// 真 MacBook 刘海贴顶造型（完全对齐 compact-notch.png / monitor.png 参考图）：
     /// 顶边与屏幕上沿严丝合缝齐平，左右上角以反相圆弧耳翼（Shoulder Fillets）向外顺滑过渡至屏幕顶边，
     /// 下方左右大圆角闭合，侧边与底边勾勒极淡 Rim 轮廓线（顶边不描线，与屏幕黑边融为一体）。
     /// </summary>
-    private static bool DrawTopShoulderNotch(DrawingContext dc, Palette pal, Rect r, double earR, double botR)
+    private bool DrawTopShoulderNotch(DrawingContext dc, Palette pal, Rect r, double earR, double botR)
     {
         if (r.Width < 44 || r.Height < 22) return false;
         earR = Math.Clamp(earR, 4, Math.Min(16, r.Height * 0.4));
         botR = Math.Clamp(botR, 6, Math.Min(26, Math.Min(r.Width / 2 - 2, r.Height - earR - 2)));
 
-        var fillGeo = new StreamGeometry();
-        using (var ctx = fillGeo.Open())
+        if (_notchFillGeo is null || _notchRimGeo is null
+            || Math.Abs(r.X - _notchCachedRect.X) > 0.05
+            || Math.Abs(r.Y - _notchCachedRect.Y) > 0.05
+            || Math.Abs(r.Width - _notchCachedRect.Width) > 0.05
+            || Math.Abs(r.Height - _notchCachedRect.Height) > 0.05
+            || Math.Abs(earR - _notchCachedEarR) > 0.05
+            || Math.Abs(botR - _notchCachedBotR) > 0.05)
         {
-            ctx.BeginFigure(new Point(r.X - earR, r.Y), true, true);
-            ctx.LineTo(new Point(r.Right + earR, r.Y), false, false);
-            // 右上反圆角耳翼：圆心在 (r.Right + earR, r.Y + earR)，从顶点逆时针转 90° 到左点 (r.Right, r.Y + earR)
-            ctx.ArcTo(new Point(r.Right, r.Y + earR), new Size(earR, earR),
-                0, false, SweepDirection.Counterclockwise, false, false);
-            ctx.LineTo(new Point(r.Right, r.Bottom - botR), false, false);
-            ctx.ArcTo(new Point(r.Right - botR, r.Bottom), new Size(botR, botR),
-                0, false, SweepDirection.Clockwise, false, false);
-            ctx.LineTo(new Point(r.X + botR, r.Bottom), false, false);
-            ctx.ArcTo(new Point(r.X, r.Bottom - botR), new Size(botR, botR),
-                0, false, SweepDirection.Clockwise, false, false);
-            ctx.LineTo(new Point(r.X, r.Y + earR), false, false);
-            // 左上反圆角耳翼：圆心在 (r.X - earR, r.Y + earR)，从右点逆时针转 90° 回到顶点 (r.X - earR, r.Y)
-            ctx.ArcTo(new Point(r.X - earR, r.Y), new Size(earR, earR),
-                0, false, SweepDirection.Counterclockwise, false, false);
-        }
-        fillGeo.Freeze();
-        dc.DrawGeometry(BrushOf(pal.Surface), null, fillGeo);
+            var fillGeo = new StreamGeometry();
+            using (var ctx = fillGeo.Open())
+            {
+                ctx.BeginFigure(new Point(r.X - earR, r.Y), true, true);
+                ctx.LineTo(new Point(r.Right + earR, r.Y), false, false);
+                // 右上反圆角耳翼：圆心在 (r.Right + earR, r.Y + earR)，从顶点逆时针转 90° 到左点 (r.Right, r.Y + earR)
+                ctx.ArcTo(new Point(r.Right, r.Y + earR), new Size(earR, earR),
+                    0, false, SweepDirection.Counterclockwise, false, false);
+                ctx.LineTo(new Point(r.Right, r.Bottom - botR), false, false);
+                ctx.ArcTo(new Point(r.Right - botR, r.Bottom), new Size(botR, botR),
+                    0, false, SweepDirection.Clockwise, false, false);
+                ctx.LineTo(new Point(r.X + botR, r.Bottom), false, false);
+                ctx.ArcTo(new Point(r.X, r.Bottom - botR), new Size(botR, botR),
+                    0, false, SweepDirection.Clockwise, false, false);
+                ctx.LineTo(new Point(r.X, r.Y + earR), false, false);
+                // 左上反圆角耳翼：圆心在 (r.X - earR, r.Y + earR)，从右点逆时针转 90° 回到顶点 (r.X - earR, r.Y)
+                ctx.ArcTo(new Point(r.X - earR, r.Y), new Size(earR, earR),
+                    0, false, SweepDirection.Counterclockwise, false, false);
+            }
+            fillGeo.Freeze();
 
-        // 仅沿左耳翼 → 左壁 → 底边 → 右壁 → 右耳翼描 1px 淡轮廓线（顶边 y=r.Y 不描边以融入屏幕顶框）
-        var rimGeo = new StreamGeometry();
-        using (var rctx = rimGeo.Open())
-        {
-            rctx.BeginFigure(new Point(r.X - earR, r.Y + 0.5), false, false);
-            rctx.ArcTo(new Point(r.X, r.Y + earR), new Size(earR, earR),
-                0, false, SweepDirection.Clockwise, true, false);
-            rctx.LineTo(new Point(r.X, r.Bottom - botR), true, false);
-            rctx.ArcTo(new Point(r.X + botR, r.Bottom), new Size(botR, botR),
-                0, false, SweepDirection.Counterclockwise, true, false);
-            rctx.LineTo(new Point(r.Right - botR, r.Bottom), true, false);
-            rctx.ArcTo(new Point(r.Right, r.Bottom - botR), new Size(botR, botR),
-                0, false, SweepDirection.Counterclockwise, true, false);
-            rctx.LineTo(new Point(r.Right, r.Y + earR), true, false);
-            rctx.ArcTo(new Point(r.Right + earR, r.Y + 0.5), new Size(earR, earR),
-                0, false, SweepDirection.Clockwise, true, false);
+            // 仅沿左耳翼 → 左壁 → 底边 → 右壁 → 右耳翼描 1px 淡轮廓线（顶边 y=r.Y 不描边以融入屏幕顶框）
+            var rimGeo = new StreamGeometry();
+            using (var rctx = rimGeo.Open())
+            {
+                rctx.BeginFigure(new Point(r.X - earR, r.Y + 0.5), false, false);
+                rctx.ArcTo(new Point(r.X, r.Y + earR), new Size(earR, earR),
+                    0, false, SweepDirection.Clockwise, true, false);
+                rctx.LineTo(new Point(r.X, r.Bottom - botR), true, false);
+                rctx.ArcTo(new Point(r.X + botR, r.Bottom), new Size(botR, botR),
+                    0, false, SweepDirection.Counterclockwise, true, false);
+                rctx.LineTo(new Point(r.Right - botR, r.Bottom), true, false);
+                rctx.ArcTo(new Point(r.Right, r.Bottom - botR), new Size(botR, botR),
+                    0, false, SweepDirection.Counterclockwise, true, false);
+                rctx.LineTo(new Point(r.Right, r.Y + earR), true, false);
+                rctx.ArcTo(new Point(r.Right + earR, r.Y + 0.5), new Size(earR, earR),
+                    0, false, SweepDirection.Clockwise, true, false);
+            }
+            rimGeo.Freeze();
+
+            _notchCachedRect = r;
+            _notchCachedEarR = earR;
+            _notchCachedBotR = botR;
+            _notchFillGeo = fillGeo;
+            _notchRimGeo = rimGeo;
         }
-        rimGeo.Freeze();
-        dc.DrawGeometry(null, PenOf(pal.Rim, 1.0, 0.55), rimGeo);
+
+        dc.DrawGeometry(BrushOf(pal.Surface), null, _notchFillGeo);
+        dc.DrawGeometry(null, PenOf(pal.Rim, 1.0, 0.55), _notchRimGeo);
         return true;
     }
 
@@ -723,8 +759,13 @@ public sealed class IslandCanvas : FrameworkElement
         public const double NetPairGap = 8;
 
         private double MeasureGroup(List<(Glyph Icon, Res Res, double Share, Color RingColor, FormattedText Figure, double FigureSlotW)> list)
-            => list.Count == 0 ? 0
-                : list.Sum(g => Style.Dial + Style.DialGap + g.FigureSlotW + Style.GaugeGap) - Style.GaugeGap;
+        {
+            if (list.Count == 0) return 0;
+            double total = 0;
+            for (int i = 0; i < list.Count; i++)
+                total += Style.Dial + Style.DialGap + list[i].FigureSlotW + Style.GaugeGap;
+            return total - Style.GaugeGap;
+        }
 
         public double LeftRingsW => MeasureGroup(LeftRings);
         public double MidRingsW => MeasureGroup(MidRings);
@@ -829,12 +870,19 @@ public sealed class IslandCanvas : FrameworkElement
         if (WantCombo("battery"))
         {
             var devs = DeviceService.Snapshot;
-            var bat = devs.FirstOrDefault(d => d.Kind == "battery");
+            DeviceInfo? bat = null;
+            DeviceInfo? primaryWireless = null;
+            for (int i = 0; i < devs.Count; i++)
+            {
+                var d = devs[i];
+                if (bat is null && d.Kind == "battery") bat = d;
+                else if (primaryWireless is null && d.Kind != "battery") primaryWireless = d;
+            }
             double? bp = bat?.Percent ?? snap?.BatteryPercent;
             bool charging = (bat?.Charging ?? false) || (bat?.PluggedIn ?? false) || (snap?.BatteryCharging ?? false);
 
             // 台式机无内置电池时，自动展示首个无线外设（耳机/鼠标/键盘等）电量
-            var primaryWireless = bp is null ? devs.FirstOrDefault(d => d.Kind != "battery") : null;
+            if (bp is not null) primaryWireless = null;
             if (bp is { } bpVal)
             {
                 int pct = (int)Math.Round(Math.Clamp(bpVal, 0, 100));
@@ -977,10 +1025,28 @@ public sealed class IslandCanvas : FrameworkElement
         public const double NetGap = 10;
 
         public double ClipW => ClipText is null ? 0 : 13 + Math.Max(ClipText.WidthIncludingTrailingWhitespace, 16);
-        public double TempW => Temps.Count == 0 ? 0
-            : Temps.Sum(t => CompactIconBox + CompactIconGap + Math.Max(t.Text.WidthIncludingTrailingWhitespace, TempValueMinW) + CompactTempGap) - CompactTempGap;
-        public double UsageW => Usage.Count == 0 ? 0
-            : Usage.Sum(u => DashRing + 5 + Math.Max(u.Text.WidthIncludingTrailingWhitespace, 34) + DashItemGap) - DashItemGap;
+        public double TempW
+        {
+            get
+            {
+                if (Temps.Count == 0) return 0;
+                double sum = 0;
+                for (int i = 0; i < Temps.Count; i++)
+                    sum += CompactIconBox + CompactIconGap + Math.Max(Temps[i].Text.WidthIncludingTrailingWhitespace, TempValueMinW) + CompactTempGap;
+                return sum - CompactTempGap;
+            }
+        }
+        public double UsageW
+        {
+            get
+            {
+                if (Usage.Count == 0) return 0;
+                double sum = 0;
+                for (int i = 0; i < Usage.Count; i++)
+                    sum += DashRing + 5 + Math.Max(Usage[i].Text.WidthIncludingTrailingWhitespace, 34) + DashItemGap;
+                return sum - DashItemGap;
+            }
+        }
         public double BattW => Battery is { } b ? DashRing + 5 + Math.Max(b.Text.WidthIncludingTrailingWhitespace, 34) : 0;
         public double DevW => WirelessShares.Count == 0 ? 0 : WirelessShares.Count * (14 + 6) - 6;
         public double NetW => (NetDown is not null && NetUp is not null)

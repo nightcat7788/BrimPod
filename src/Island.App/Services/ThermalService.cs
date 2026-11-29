@@ -51,6 +51,7 @@ public sealed class ThermalService : IDisposable
     private System.Threading.Timer? _timer;
     private bool _wanted;
     private volatile bool _highFreq;
+    private long _lastSampleTick;
     private bool _disposed;
     private double? _cachedMbTemp;
     private double? _cachedCpuFan;
@@ -58,8 +59,20 @@ public sealed class ThermalService : IDisposable
     public event Action<ThermalSnapshot>? Updated;
     public ThermalSnapshot Current => _last;
 
-    /// <summary>展开面板时启用全频采样；收起态时对变化极慢的主板 SuperIO（每 6s）与存储（每 10s）自动降频以降低 CPU 占用。</summary>
-    public void SetHighFrequency(bool highFreq) => _highFreq = highFreq;
+    /// <summary>展开面板时启用全频采样（2s + 主板 SuperIO）；收起态自动降频至 3s 且跳过主板 LPC 轮询以降低 CPU 占用。</summary>
+    public void SetHighFrequency(bool highFreq)
+    {
+        lock (_stateGate)
+        {
+            if (_highFreq == highFreq) return;
+            _highFreq = highFreq;
+            if (_timer is not null && _wanted && !_disposed)
+            {
+                int period = highFreq ? 2000 : 3000;
+                _timer.Change(highFreq ? 0 : period, period);
+            }
+        }
+    }
 
     /// <summary>生成已识别硬件与实时温度诊断摘要（供设置中心实时核验）。</summary>
     public string GetHardwareSummary()
@@ -119,13 +132,42 @@ public sealed class ThermalService : IDisposable
             _wanted = wanted;
             if (wanted)
             {
-                _timer ??= new System.Threading.Timer(_ => Sample(), null, 0, 2000);
+                _idleCloseTimer?.Dispose();
+                _idleCloseTimer = null;
+                int period = _highFreq ? 2000 : 3000;
+                long elapsed = _lastSampleTick == 0 ? period : Environment.TickCount64 - _lastSampleTick;
+                int due = elapsed >= period ? 0 : (int)(period - elapsed);
+                _timer ??= new System.Threading.Timer(_ => Sample(), null, due, period);
             }
             else
             {
                 _timer?.Dispose();
                 _timer = null;
+                // 持续不需要温度（pet/clock 等视图）超过 5 分钟：关掉 LHM Computer 释放传感器对象与驱动句柄，
+                // 下次需要时再打开（Open 约 1–3 秒，在后台采样线程里做，不卡 UI）
+                _idleCloseTimer?.Dispose();
+                _idleCloseTimer = new System.Threading.Timer(_ => CloseIfIdle(), null, IdleCloseMs, System.Threading.Timeout.Infinite);
             }
+        }
+    }
+
+    private System.Threading.Timer? _idleCloseTimer;
+    private const int IdleCloseMs = 5 * 60 * 1000;
+
+    private void CloseIfIdle()
+    {
+        // 锁顺序与 Sample 一致：先 _gate 再 _stateGate
+        lock (_gate)
+        {
+            lock (_stateGate)
+            {
+                if (_wanted || _disposed) return;
+                _idleCloseTimer?.Dispose();
+                _idleCloseTimer = null;
+            }
+            if (_computer is null) return;
+            try { _computer.Close(); } catch { }
+            _computer = null;
         }
     }
 
@@ -139,6 +181,12 @@ public sealed class ThermalService : IDisposable
                 lock (_stateGate) { if (_disposed) return; }
                 if (!EnsureComputerOpenLocked()) return;
                 SampleCore();
+                // 启动在 pet/clock 等不需要温度的视图：SetWanted(false) 不会触发（状态没变），这里补排一次空闲关闭
+                lock (_stateGate)
+                {
+                    if (!_wanted && !_disposed && _idleCloseTimer is null)
+                        _idleCloseTimer = new System.Threading.Timer(_ => CloseIfIdle(), null, IdleCloseMs, System.Threading.Timeout.Infinite);
+                }
             }
         });
     }
@@ -209,11 +257,12 @@ public sealed class ThermalService : IDisposable
                 // 首次采样：把发现的硬件/传感器全写进诊断日志（定位"没有温度"）。
                 // 诊断文本只在首次构建——此前每 2 秒拼完全部传感器再丢弃，纯浪费
                 bool dump = !_dumped;
-                // SSD 温度变化慢：首帧立采，之后每 5 轮（约 10s）更新一次，减少不必要的 SMART 轮询
+                // SSD 温度变化慢：首帧立采，之后每 5 轮（约 10–15s）更新一次，减少不必要的 SMART 轮询
                 bool sampleStorage = dump || (_sampleCount % 5 == 0);
-                // 主板 SuperIO 芯片 LPC 轮询开销高：展开面板全频，收起态每 3 轮（约 6s）更新一次
-                bool sampleMotherboard = dump || _highFreq || (_sampleCount % 3 == 0);
+                // 主板 SuperIO 芯片 LPC 轮询开销高：仅首帧诊断与展开面板时采样，收起态胶囊不展示主板/风扇，直接复用缓存
+                bool sampleMotherboard = dump || _highFreq;
                 _sampleCount++;
+                _lastSampleTick = Environment.TickCount64;
                 System.Text.StringBuilder? diag = dump ? new System.Text.StringBuilder() : null;
                 foreach (IHardware hw in _computer!.Hardware)
                 {
@@ -576,18 +625,33 @@ public sealed class ThermalService : IDisposable
 
     private static double? Pick(IHardware hw, SensorType type, params string[] names)
     {
-        var sensors = hw.Sensors.Where(s => s.SensorType == type && IsValidReading(type, s.Value, s.Name));
-        foreach (var n in names)
+        ISensor[] sensors = hw.Sensors;
+        for (int ni = 0; ni < names.Length; ni++)
         {
-            var hit = sensors.FirstOrDefault(s =>
-                s.Name.Contains(n, StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) return hit.Value;
+            string n = names[ni];
+            for (int si = 0; si < sensors.Length; si++)
+            {
+                ISensor s = sensors[si];
+                if (s.SensorType == type
+                    && s.Name.Contains(n, StringComparison.OrdinalIgnoreCase)
+                    && IsValidReading(type, s.Value, s.Name))
+                    return s.Value;
+            }
         }
         return null;
     }
 
-    private static double? FirstOf(IHardware hw, SensorType type) =>
-        hw.Sensors.FirstOrDefault(s => s.SensorType == type && IsValidReading(type, s.Value, s.Name))?.Value;
+    private static double? FirstOf(IHardware hw, SensorType type)
+    {
+        ISensor[] sensors = hw.Sensors;
+        for (int i = 0; i < sensors.Length; i++)
+        {
+            ISensor s = sensors[i];
+            if (s.SensorType == type && IsValidReading(type, s.Value, s.Name))
+                return s.Value;
+        }
+        return null;
+    }
 
     public void Dispose()
     {
@@ -598,6 +662,8 @@ public sealed class ThermalService : IDisposable
             _wanted = false;
             _timer?.Dispose();
             _timer = null;
+            _idleCloseTimer?.Dispose();
+            _idleCloseTimer = null;
         }
         lock (_gate)
         {

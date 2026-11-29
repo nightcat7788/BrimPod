@@ -97,9 +97,20 @@ public partial class ExpandedPanel : UserControl
         SelectPage(0);
         SyncFilterButtons("all");
 
-        _clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _clock.Tick += (_, _) => TickClock();
-        _clock.Start();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+            {
+                TickClock();
+                if (!_clock.IsEnabled) _clock.Start();
+            }
+            else if (_clock.IsEnabled)
+            {
+                _clock.Stop();
+            }
+        };
         TickClock();
 
         _builtinRevertTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };

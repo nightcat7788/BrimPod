@@ -21,8 +21,8 @@
                                MouseDown="OnMouseMiddleDown"
                                MouseWheel="OnMouseWheel"/>
 
-        <!-- 展开面板 -->
-        <controls:ExpandedPanel x:Name="expandedPanel" Opacity="0" IsHitTestVisible="False"
+        <!-- 展开面板（收起态 Collapsed 退出布局/渲染树，展开时恢复 Visible） -->
+        <controls:ExpandedPanel x:Name="expandedPanel" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Width="540" Height="380" Margin="0,0,0,0"/>
     </Grid>

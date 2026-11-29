@@ -31,6 +31,7 @@ public static class DeviceService
     private static volatile bool _highFreq;
     private static int _sampleCycle;
     private static int _sampling;
+    private static long _lastSampleTick;
 
     /// <summary>每次后台采样刷新完成后触发（供 UI 立即重绘设备页、监控页与收起胶囊）。</summary>
     public static event Action? Updated;
@@ -63,6 +64,27 @@ public static class DeviceService
     /// <summary>立即触发一次后台刷新（用于用户手动刷新或设备热插拔）。</summary>
     public static void RefreshNow() => Task.Run(() => Sample(forceWirelessScan: true));
 
+    private static long _lastDeviceChangeTick;
+
+    /// <summary>
+    /// 系统广播 WM_DEVICECHANGE(DBT_DEVNODES_CHANGED) 时调用：插拔接收器/蓝牙配对会连发一串通知，
+    /// 这里 2 秒去抖后做一次全量无线扫描。有了插拔通知，平时的周期全量扫描就可以放宽。
+    /// </summary>
+    public static void NotifyDevicesChanged()
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastDeviceChangeTick) < 2000) return;
+        Interlocked.Exchange(ref _lastDeviceChangeTick, now);
+        bool wanted;
+        lock (_gate) wanted = _wanted;
+        if (!wanted) { lock (_gate) _snapCache = null; return; }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2000).ConfigureAwait(false);   // 等驱动把新设备的属性填好
+            Sample(forceWirelessScan: true);
+        });
+    }
+
     /// <summary>声明是否处于高频查看状态（展开设备页时每 15s 扫全量；收起态且无外设时自动降频至 45s 省电省 CPU）。</summary>
     public static void SetHighFrequency(bool highFreq) => _highFreq = highFreq;
 
@@ -71,7 +93,10 @@ public static class DeviceService
         lock (_gate)
         {
             if (_timer is not null) return;
-            _timer = new Timer(_ => Sample(), null, 0, 15_000);
+            long last = Volatile.Read(ref _lastSampleTick);
+            long elapsed = last == 0 ? 15_000 : Environment.TickCount64 - last;
+            int due = elapsed >= 15_000 ? 0 : (int)(15_000 - elapsed);
+            _timer = new Timer(_ => Sample(), null, due, 15_000);
         }
     }
 
@@ -133,12 +158,14 @@ public static class DeviceService
             }
             catch (Exception ex) { Log($"BuiltinBattery 异常：{ex.GetType().Name}: {ex.Message}"); }
 
-            // 智能节流：若收起态且上轮未发现无线外设，每 3 轮（45s）才做一次全量 PnP+HID 扫描；
-            // 有无线外设或用户打开设备页时每轮（15s）实时刷新，兼顾灵敏度与极低待机 CPU 占用。
+            // 智能节流（有 WM_DEVICECHANGE 插拔通知兜底后放宽周期全量扫描）：
+            //   展开设备页 → 每轮（15s）；已知有无线外设 → 每 2 轮（30s，读电量）；
+            //   没有无线外设 → 每 8 轮（2 分钟）兜底一次（BLE 连接/断开不一定产生插拔通知）。
             int cycle = Interlocked.Increment(ref _sampleCycle);
             bool hasKnownWireless;
             lock (_gate) hasKnownWireless = _cachedWireless.Count > 0;
-            bool scanWireless = forceWirelessScan || _highFreq || hasKnownWireless || (cycle % 3 == 1);
+            bool scanWireless = forceWirelessScan || _highFreq
+                || (hasKnownWireless ? cycle % 2 == 1 : cycle % 8 == 1);
 
             if (scanWireless)
             {
@@ -183,6 +210,7 @@ public static class DeviceService
         }
         finally
         {
+            Volatile.Write(ref _lastSampleTick, Environment.TickCount64);
             Volatile.Write(ref _sampling, 0);
         }
         if (changed)
@@ -337,11 +365,12 @@ public static class DeviceService
             if (buf[i] != '\0') continue;
             int segLen = i - start;
             if (segLen == 0) break;
-            string instanceId = new string(buf, start, segLen);
+            var seg = buf.AsSpan(start, segLen);
             start = i + 1;
 
-            // 仅筛查蓝牙、BLE GATT 与 HID 外设节点，跳过数千个主板/PCI 系统节点
-            if (!IsWirelessCandidate(instanceId)) continue;
+            // 先在 Span 上零分配预筛蓝牙/BLE/HID 节点，跳过数百个主板/PCI 系统节点，再分配 string
+            if (!IsWirelessCandidate(seg)) continue;
+            string instanceId = new string(seg);
             if (CM_Locate_DevNodeW(out uint devInst, instanceId, 0) != CR_SUCCESS) continue;
 
             byte? pct = ReadDevNodeByte(devInst, PKEY_Bluetooth_Battery);
@@ -401,7 +430,7 @@ public static class DeviceService
         return results;
     }
 
-    private static bool IsWirelessCandidate(string id)
+    private static bool IsWirelessCandidate(ReadOnlySpan<char> id)
     {
         return id.StartsWith("BTH", StringComparison.OrdinalIgnoreCase)
             || id.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase);

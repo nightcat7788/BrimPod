@@ -72,12 +72,31 @@ public sealed class MediaService : IDisposable
         }
     }
 
+    private bool _wanted;
+
     public void Start()
+    {
+        // 按需启用：SMTC 轮询由 SetWanted(true) 驱动，媒体胶囊/媒体页不可见时零后台 WinRT IPC 轮询
+    }
+
+    /// <summary>声明是否需要媒体会话数据：仅媒体胶囊或展开媒体页可见时才轮询 SMTC，隐藏后停表省电。</summary>
+    public void SetWanted(bool wanted)
     {
         lock (_gate)
         {
-            if (_disposed || _pollTimer is not null) return;
-            _pollTimer = new Timer(_ => _ = PollOnceAsync(), null, 300, 1500);
+            if (_disposed || _wanted == wanted) return;
+            _wanted = wanted;
+            if (wanted)
+            {
+                _idleSkip = 0;
+                _pollTimer ??= new Timer(_ => _ = PollOnceAsync(), null, 0, 1500);
+            }
+            else
+            {
+                _pollTimer?.Dispose();
+                _pollTimer = null;
+                StopLoopbackLocked();
+            }
         }
     }
 
