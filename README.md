@@ -16,6 +16,8 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 | `MyIsland-1.2.0-portable.zip` | Windows 便携版，解压即用 |
 | `SHA256SUMS.txt` | 校验清单，下载后可核对 SHA256 |
 
+版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 核心特性（v1.2.0）
 
 - **双端统一悬浮胶囊**：
@@ -29,19 +31,20 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
   - **媒体控制与在线同步歌词**：系统媒体会话播放控制与专辑封面显示（Windows SMTC / macOS Apple Music & Spotify），集成 LRCLIB 在线时间戳歌词同步、1.5s 切歌防抖与可点击/拖动进度条 Seek
   - **2.4GHz HID 无线外设与只读 JSON 插件**：内置电池 + 原生蓝牙/BLE GATT + `HidPeripheralProtocol` 2.4G/USB 外设电量引擎（支持 Logitech G / Lightspeed / Unifying / Bolt、Razer 无线键鼠与耳机、Rapoo、ATK/VGN、WOBKEY Rainy75/98、MCHOSE G7 Max、Corsair Void/HS、SteelSeries Arctis/Nova、HyperX Cloud、PlayStation DualSense/DualShock 4 等）；内置零脚本/零 DLL 的 `JsonPluginEngine`（`apiVersion: 1`）只读积木卡片扩展
   - **个性化与热键**：多套暗色科技预设主题、小形象互动、全屏避让/鼠标穿透、全局快捷键速查与自定义设置窗口
+- **低占用**：按视图自适应帧率与按需采样，收起静止时分层窗口只包住胶囊；实测数据与测量方法见 [PERF.md](PERF.md)
 
 ## 目录结构
 
 ```text
 ├── src/
-│   ├── Island.Core/       跨平台监控模型、三态 Reading<T>、ThermalSensorGuard
-│   ├── Island.Native/     Windows PDH / NVMe / powrprof / 全屏检测底层采样
+│   ├── Island.Core/       跨平台监控模型、三态 Reading<T>、ThermalSensorGuard、帧调度决策
+│   ├── Island.Native/     Windows PDH / NVMe / powrprof / 进程快照 / 全屏检测底层采样
 │   ├── Island.App/        Windows WPF 主应用（.NET 8）
 │   └── Island.Avalonia/   macOS Avalonia 11 主应用（含显示器控制与原生工具桥接）
-├── tests/Island.Tests/    零依赖单元测试套件（153 项断言全通过）
+├── tests/Island.Tests/    零依赖单元测试套件（206 项断言）
 ├── packaging/             Windows 便携包 / 交叉构建脚本与 macOS .app 打包脚本
 ├── installer/             Windows Inno Setup 安装包脚本（MyIsland.iss）
-├── tools/                 macOS 原生辅助工具源码（Swift / Objective-C）与图标生成工具
+├── tools/                 macOS 原生辅助工具源码、图标生成工具、性能采样脚本 perf-sample.ps1
 └── branding/              产品图标与品牌资源
 ```
 
@@ -55,11 +58,14 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 # 编译完整解决方案（0 警告 0 错误）
 dotnet build Island.sln -c Release
 
-# 运行单元测试（130 项用例）
+# 运行单元测试（206 项断言）
 dotnet run --project tests/Island.Tests -c Release
 
 # 发布 Windows 自包含产物
 dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained true
+
+# 性能采样（先退出正在运行的 MyIsland）
+powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe publish\win-x64\Island.App.exe
 ```
 
 ### macOS（Apple Silicon）
@@ -74,7 +80,10 @@ bash packaging/macos/make-app.sh
 ## 安全与许可
 
 - 本项目**不包含也不分发**任何未签名内核驱动（如 `inpoutx64.dll`），Windows 传感器底层依赖微软签名的 [PawnIO](https://pawnio.eu/) 驱动。
-- 全部监控数据本地采集，除天气功能（Open-Meteo）外零联网请求。
+- 全部监控数据本地采集，不上传任何本机数据。会联网的只有三处：
+  - 天气：Open-Meteo 天气与地理编码；未指定城市时，先用 IP 定位服务（freeipapi.com / ipapi.co / ipinfo.io / ipwho.is，依次回退）估算所在城市。在设置中指定城市即可不走 IP 定位；
+  - 在线歌词：LRCLIB，按当前播放的曲目查询；
+  - 网络延迟：展开监控页期间每 3 秒 ping 一次 `223.5.5.5`。
 - 第三方开源组件许可声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
 - 本项目基于 [MIT License](LICENSE) 开源。
 
@@ -84,4 +93,4 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 - **Committers & Reviewers**: Repository maintainers of `nightcat7788/MyIsland`.
 - **Approvers**: Project owners approving release tags (`v*`) built reproducibly via GitHub Actions (`.github/workflows/release.yml`).
-- **Privacy**: MyIsland does not collect, transmit, or share any personal data or telemetry. All hardware monitoring and peripheral battery readings run strictly locally on the user's machine (with optional weather queries to Open-Meteo only when enabled).
+- **Privacy**: MyIsland does not collect, transmit, or share any personal data or telemetry. All hardware monitoring and peripheral battery readings run strictly locally on the user's machine. The only network requests are weather (Open-Meteo forecast/geocoding, plus IP-based city lookup via freeipapi.com / ipapi.co / ipinfo.io / ipwho.is when no city is configured), synced lyrics lookups for the currently playing track (LRCLIB), and a latency ping to `223.5.5.5` while the monitor page is open.
