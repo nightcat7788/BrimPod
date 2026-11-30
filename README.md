@@ -6,6 +6,22 @@ MyIsland 是一款 Windows 与 macOS 双端轻量级灵动岛系统监控与效�
 
 Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
+## 界面预览
+
+### 收起态胶囊（复合 / 全新时间 / 媒体律动 / 灵动小形象）
+
+![MyIsland 收起态胶囊总览](docs/images/capsules.png)
+
+### 展开态功能面板
+
+| 系统监控与实时走势 | 媒体控制与在线同步歌词 |
+| :---: | :---: |
+| ![系统监控面板](docs/images/panel-monitor.png) | ![媒体与同步歌词面板](docs/images/panel-media.png) |
+
+| 无线外设与电池电量 | macOS 显示器 DDC/CI 控制 |
+| :---: | :---: |
+| ![设备电量面板](docs/images/panel-devices.png) | ![macOS 显示器控制面板](docs/images/panel-screens.png) |
+
 ## 下载
 
 **最新版本 v1.2.0（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.2.0>
