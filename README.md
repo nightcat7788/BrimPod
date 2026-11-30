@@ -8,13 +8,19 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 
 ## 下载
 
-**最新版本 Windows v1.2.0**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.2.0>
+**最新版本 v1.2.0（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.2.0>
 
-| 产物 | 说明 |
-|---|---|
-| `MyIsland-Setup-1.2.0.exe` | Windows 免管理员安装包（Inno Setup） |
-| `MyIsland-1.2.0-portable.zip` | Windows 便携版，解压即用 |
-| `SHA256SUMS.txt` | 校验清单，下载后可核对 SHA256 |
+| 产物 | 平台 | 说明 |
+|---|---|---|
+| `MyIsland-Setup-1.2.0.exe` | Windows (x64) | 免管理员安装包（Inno Setup） |
+| `MyIsland-1.2.0-portable.zip` | Windows (x64) | 便携版，解压即用 |
+| `MyIsland-1.2.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
+| `SHA256SUMS.txt` | — | 校验清单，下载后可核对 SHA256 |
+
+> **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若系统提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性后再启动即可：
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/MyIsland.app
+> ```
 
 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -24,13 +30,14 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
   - `combo` 复合胶囊与 Mac 视觉 1:1 对齐：`时间 | (C)CPU% (M)MEM% (G)GPU% (D)DISK% | (C)CPU° (G)GPU° (D)SSD° (B)BATT%⚡ | ↓ ↑`
   - 统一三档温度配色：`≤60°C` 绿色（`#2FD06B`）、`60°C–90°C` 黄色（`#F5C242`）、`≥90°C` 红色（`#FF453A`）
   - 支持 5 套收起态视图（复合 / 系统 / 温控 / 媒体 / 时钟）滚轮切换与自动轮播
+  - **全新时间胶囊 UI**：环形秒进度条、呼吸分隔冒号、秒数微胶囊、双行日期与天气展示、环形电量指示
 - **工业级硬件监控与稳定性（参考 LiteMonitor / BrimDeck 实践加固）**：
   - `ThermalSensorGuard` + `HardwareProbeGuard`：异常值过滤、`Distance to TjMax` 自动排除、多核/单核优先级仲裁、历史回退保护、`WriteThrough` 崩溃探测自动拉黑恢复，以及系统休眠唤醒（`PowerModes.Resume`）自动恢复
   - **高刷动效与智能防误触**：`AnalyticSpring` 解析阻尼弹簧与「容器先于内容」`MotionCoupling` 耦合曲线；Windows 活跃态动态挂接 `CompositionTarget.Rendering` 高刷帧循环与左键外部拖拽抑制；macOS 120Hz ProMotion 帧节奏与横向橡皮筋切换；支持按悬停位置直达对应展开页
 - **双端完整效率组件**：
   - **媒体控制与在线同步歌词**：系统媒体会话播放控制与专辑封面显示（Windows SMTC / macOS Apple Music & Spotify），集成 LRCLIB 在线时间戳歌词同步、1.5s 切歌防抖与可点击/拖动进度条 Seek
   - **2.4GHz HID 无线外设与只读 JSON 插件**：内置电池 + 原生蓝牙/BLE GATT + `HidPeripheralProtocol` 2.4G/USB 外设电量引擎（支持 Logitech G / Lightspeed / Unifying / Bolt、Razer 无线键鼠与耳机、Rapoo、ATK/VGN、WOBKEY Rainy75/98、MCHOSE G7 Max、Corsair Void/HS、SteelSeries Arctis/Nova、HyperX Cloud、PlayStation DualSense/DualShock 4 等）；内置零脚本/零 DLL 的 `JsonPluginEngine`（`apiVersion: 1`）只读积木卡片扩展
-  - **个性化与热键**：多套暗色科技预设主题、小形象互动、全屏避让/鼠标穿透、全局快捷键速查与自定义设置窗口
+  - **小形象互动与个性化**：支持自定义**小形象展示时长**与**信息胶囊展示时长**，新增「**长期小形象，鼠标移入展开信息**」模式；内置多套暗色科技预设主题、全屏避让/鼠标穿透、全局快捷键速查与自定义设置窗口
 - **低占用**：按视图自适应帧率与按需采样，收起静止时分层窗口只包住胶囊；实测数据与测量方法见 [PERF.md](PERF.md)
 
 ## 目录结构
