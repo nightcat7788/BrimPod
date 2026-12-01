@@ -32,6 +32,15 @@ MPL-2.0 许可证全文见：https://mozilla.org/MPL/2.0/
   源码地址：https://github.com/IntergatedCircuits/HidSharp
   许可证：Apache-2.0
 
+- SQLitePCLRaw (2.1.x)
+  Copyright (c) Eric Sink
+  源码地址：https://github.com/ericsink/SQLitePCL.raw
+  许可证：Apache-2.0
+
+- BrimDeck（AI 工具额度卡片与交互参考设计）
+  https://github.com/MoFeng2223/BrimDeck
+  许可证：Apache-2.0
+
 ----------------------------------------------------------------
 3. MIT License 组件
 ----------------------------------------------------------------
@@ -53,9 +62,10 @@ MPL-2.0 许可证全文见：https://mozilla.org/MPL/2.0/
   Copyright (c) .NET Foundation and Contributors / Microsoft Corporation
   https://github.com/mono/SkiaSharp
 
-- .NET Runtime & Libraries (8.0)
+- .NET Runtime & Libraries (8.0) / Microsoft.Data.Sqlite (8.0.11)
   Copyright (c) .NET Foundation and Contributors
   https://github.com/dotnet/runtime
+  https://github.com/dotnet/efcore
 
 - LunarCN (0.6.1) / Lunar（macOS 显示器控制层参考与移植）
   Copyright (c) Alin Panaitiu / LunarCN Contributors

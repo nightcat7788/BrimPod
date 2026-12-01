@@ -1,0 +1,234 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Island.Core.Monitoring;
+
+namespace Island.App.Services;
+
+/// <summary>
+/// Windows DPAPI 加密凭据存储（直接 P/Invoke crypt32.dll!CryptProtectData / CryptUnprotectData，
+/// 绑定当前 Windows 用户，无需额外 NuGet，绝不将密钥明文写入 settings.json）。
+/// </summary>
+public sealed class WinSecretStore : ISecretStore
+{
+    private const int CryptProtectUiForbidden = 0x1;
+
+    private readonly string _dir;
+
+    public WinSecretStore(string? baseDir = null)
+    {
+        _dir = baseDir ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MyIsland", "secrets");
+    }
+
+    public string? Get(string key)
+    {
+        string path = FilePathFor(key);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            byte[] cipher = File.ReadAllBytes(path);
+            byte[]? plain = Unprotect(cipher);
+            return plain is null ? null : Encoding.UTF8.GetString(plain);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void Set(string key, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            Delete(key);
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(_dir);
+            byte[] plain = Encoding.UTF8.GetBytes(value.Trim());
+            byte[]? cipher = Protect(plain);
+            if (cipher is null) return;
+            string path = FilePathFor(key);
+            string tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, cipher);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch { }
+    }
+
+    public void Delete(string key)
+    {
+        try
+        {
+            string path = FilePathFor(key);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch { }
+    }
+
+    public bool Has(string key) => File.Exists(FilePathFor(key));
+
+    private string FilePathFor(string key)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(key ?? ""));
+        string hex = Convert.ToHexString(hash).ToLowerInvariant()[..24];
+        return Path.Combine(_dir, $"{hex}.dpapi");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DataBlob
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptProtectData(
+        ref DataBlob pDataIn,
+        string? szDataDescr,
+        IntPtr pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptUnprotectData(
+        ref DataBlob pDataIn,
+        IntPtr ppszDataDescr,
+        IntPtr pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private static byte[]? Protect(byte[] data)
+    {
+        var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
+        var output = new DataBlob();
+        try
+        {
+            Marshal.Copy(data, 0, input.pbData, data.Length);
+            if (!CryptProtectData(ref input, "MyIsland.AiQuota", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                    CryptProtectUiForbidden, out output))
+                return null;
+            byte[] res = new byte[output.cbData];
+            Marshal.Copy(output.pbData, res, 0, output.cbData);
+            return res;
+        }
+        finally
+        {
+            if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
+            if (output.pbData != IntPtr.Zero) LocalFree(output.pbData);
+        }
+    }
+
+    private static byte[]? Unprotect(byte[] data)
+    {
+        var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
+        var output = new DataBlob();
+        try
+        {
+            Marshal.Copy(data, 0, input.pbData, data.Length);
+            if (!CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                    CryptProtectUiForbidden, out output))
+                return null;
+            byte[] res = new byte[output.cbData];
+            Marshal.Copy(output.pbData, res, 0, output.cbData);
+            return res;
+        }
+        finally
+        {
+            if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
+            if (output.pbData != IntPtr.Zero) LocalFree(output.pbData);
+        }
+    }
+}
+
+/// <summary>
+/// 独立临时配置目录浏览器登录助手（对齐 BrimDeck 隔离登录模式）：
+/// 用独立 --user-data-dir 启动 Edge/Chrome 打开官网登录页，完全不触碰日常浏览器配置；
+/// 窗口关闭后自动清理临时目录。
+/// </summary>
+public static class BrowserLoginHelper
+{
+    public static bool LaunchIsolatedLogin(string url, out string? tempProfileDir, out string error)
+    {
+        tempProfileDir = null;
+        error = "";
+        if (!QuotaSecurityGuard.IsAllowedUrl(url, allowLocalHttp: false))
+        {
+            error = "仅允许使用 HTTPS 官网地址登录";
+            return false;
+        }
+
+        string? browser = FindChromiumBrowser();
+        string profile = Path.Combine(Path.GetTempPath(), "MyIsland-Login-" + Guid.NewGuid().ToString("N")[..10]);
+        try
+        {
+            Directory.CreateDirectory(profile);
+            if (!string.IsNullOrEmpty(browser))
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = browser,
+                    Arguments = $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --new-window \"{url}\"",
+                    UseShellExecute = false,
+                };
+                var proc = Process.Start(psi);
+                if (proc is not null)
+                {
+                    tempProfileDir = profile;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using (proc) await proc.WaitForExitAsync().ConfigureAwait(false);
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
+                        }
+                    });
+                    return true;
+                }
+            }
+
+            // 未检测到 Chromium 浏览器时回落系统默认浏览器
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static string? FindChromiumBrowser()
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates =
+        {
+            Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe"),
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+}

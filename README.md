@@ -2,9 +2,9 @@
 
 MyIsland 是一款 Windows 与 macOS 双端轻量级灵动岛系统监控与效率工具，以悬浮圆角胶囊实时展示硬件指标、媒体播放与时间，并支持悬停展开面板、多主题切换与灵动小形象互动。
 
-**当前版本：1.2.0** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
+**当前版本：1.3.0** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
 
-Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
+Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
 ## 界面预览
 
@@ -24,13 +24,13 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 
 ## 下载
 
-**最新版本 v1.2.0（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.2.0>
+**最新版本 v1.3.0（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.0>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `MyIsland-Setup-1.2.0.exe` | Windows (x64) | 免管理员安装包（Inno Setup） |
-| `MyIsland-1.2.0-portable.zip` | Windows (x64) | 便携版，解压即用 |
-| `MyIsland-1.2.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
+| `MyIsland-Setup-1.3.0.exe` | Windows (x64) | 免管理员安装包（Inno Setup） |
+| `MyIsland-1.3.0-portable.zip` | Windows (x64) | 便携版，解压即用 |
+| `MyIsland-1.3.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
 | `SHA256SUMS.txt` | — | 校验清单，下载后可核对 SHA256 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若系统提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性后再启动即可：
@@ -40,7 +40,12 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 
 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 核心特性（v1.2.0）
+## 核心特性（v1.3.0）
+
+- **AI 开发工具额度与本地 Token 统计（Windows & macOS 双端完整支持）**：
+  - 覆盖 9 大工具：Claude Code、Codex、Kimi（Kimi Code / Kimi Code API / Kimi 开放平台）、OpenCode（含 OpenCode Go）、Antigravity（桌面/IDE 检测 + 可选 `agy` CLI）、Qoder / Qoder CN、WorkBuddy / WorkBuddy AI、MiniMax Code、ZCode
+  - 展开面板新增「额度」页（每页最多 4 列并排、超 4 列支持翻页与滚轮、点击列查看按模型拆解的今日/7日/30日明细），收起态新增独立 `AI 额度` 胶囊（单环或 2~3 层同心嵌套环、已用/剩余切换、首字母标识）
+  - 严格按需省电模式：仅在查看 `AI 额度` 胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台轮询；凭据经 Windows DPAPI / macOS Keychain 加密保存，绝不写入 `settings.json`
 
 - **双端统一悬浮胶囊**：
   - `combo` 复合胶囊与 Mac 视觉 1:1 对齐：`时间 | (C)CPU% (M)MEM% (G)GPU% (D)DISK% | (C)CPU° (G)GPU° (D)SSD° (B)BATT%⚡ | ↓ ↑`
@@ -64,7 +69,7 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 │   ├── Island.Native/     Windows PDH / NVMe / powrprof / 进程快照 / 全屏检测底层采样
 │   ├── Island.App/        Windows WPF 主应用（.NET 8）
 │   └── Island.Avalonia/   macOS Avalonia 11 主应用（含显示器控制与原生工具桥接）
-├── tests/Island.Tests/    零依赖单元测试套件（206 项断言）
+├── tests/Island.Tests/    零依赖单元测试套件（240 项断言）
 ├── packaging/             Windows 便携包 / 交叉构建脚本与 macOS .app 打包脚本
 ├── installer/             Windows Inno Setup 安装包脚本（MyIsland.iss）
 ├── tools/                 macOS 原生辅助工具源码、图标生成工具、性能采样脚本 perf-sample.ps1
@@ -81,7 +86,7 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 # 编译完整解决方案（0 警告 0 错误）
 dotnet build Island.sln -c Release
 
-# 运行单元测试（206 项断言）
+# 运行单元测试（240 项断言）
 dotnet run --project tests/Island.Tests -c Release
 
 # 发布 Windows 自包含产物
@@ -103,10 +108,11 @@ bash packaging/macos/make-app.sh
 ## 安全与许可
 
 - 本项目**不包含也不分发**任何未签名内核驱动（如 `inpoutx64.dll`），Windows 传感器底层依赖微软签名的 [PawnIO](https://pawnio.eu/) 驱动。
-- 全部监控数据本地采集，不上传任何本机数据。会联网的只有三处：
+- 全部监控数据本地采集，不上传任何本机数据。会联网的只有以下四处：
   - 天气：Open-Meteo 天气与地理编码；未指定城市时，先用 IP 定位服务（freeipapi.com / ipapi.co / ipinfo.io / ipwho.is，依次回退）估算所在城市。在设置中指定城市即可不走 IP 定位；
   - 在线歌词：LRCLIB，按当前播放的曲目查询；
-  - 网络延迟：展开监控页期间每 3 秒 ping 一次 `223.5.5.5`。
+  - 网络延迟：展开监控页期间每 3 秒 ping 一次 `223.5.5.5`；
+  - AI 额度与公开单价（仅在查看「AI 额度」胶囊或展开「额度」页时按需触发，离开零请求）：仅向对应工具官方 HTTPS 域名查询配额，并每日最多静默同步一次 OpenRouter 公开模型价格目录（`openrouter.ai/api/v1/models`）。API 密钥与浏览器登录凭据仅经 Windows DPAPI / macOS Keychain 本机加密保存，绝不写入 `settings.json`。
 - 第三方开源组件许可声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
 - 本项目基于 [MIT License](LICENSE) 开源。
 
@@ -116,4 +122,4 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 - **Committers & Reviewers**: Repository maintainers of `nightcat7788/MyIsland`.
 - **Approvers**: Project owners approving release tags (`v*`) built reproducibly via GitHub Actions (`.github/workflows/release.yml`).
-- **Privacy**: MyIsland does not collect, transmit, or share any personal data or telemetry. All hardware monitoring and peripheral battery readings run strictly locally on the user's machine. The only network requests are weather (Open-Meteo forecast/geocoding, plus IP-based city lookup via freeipapi.com / ipapi.co / ipinfo.io / ipwho.is when no city is configured), synced lyrics lookups for the currently playing track (LRCLIB), and a latency ping to `223.5.5.5` while the monitor page is open.
+- **Privacy**: MyIsland does not collect, transmit, or share any personal data or telemetry. All hardware monitoring, peripheral battery readings, and local AI session token accounting run strictly locally on the user's machine. The only network requests are weather (Open-Meteo forecast/geocoding, plus IP-based city lookup via freeipapi.com / ipapi.co / ipinfo.io / ipwho.is when no city is configured), synced lyrics lookups for the currently playing track (LRCLIB), a latency ping to `223.5.5.5` while the monitor page is open, and—strictly on demand when viewing the AI Quota capsule or tab—HTTPS quota queries to each configured AI tool's official domain plus a daily public model pricing catalog sync (`openrouter.ai/api/v1/models`). Credentials are stored encrypted locally via Windows DPAPI or macOS Keychain and never saved in plaintext.

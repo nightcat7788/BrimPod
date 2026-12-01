@@ -37,10 +37,11 @@ public sealed class InverseBoolToVis : IValueConverter
 public partial class ExpandedPanel : UserControl
 {
     public const int MonitorPageIndex = 0;
-    public const int MediaPageIndex = 1;
-    public const int ShelfPageIndex = 2;
-    public const int DevicesPageIndex = 3;
-    public const int ControlPageIndex = 4;
+    public const int QuotaPageIndex = 1;
+    public const int MediaPageIndex = 2;
+    public const int ShelfPageIndex = 3;
+    public const int DevicesPageIndex = 4;
+    public const int ControlPageIndex = 5;
 
     private readonly Button[] _pageBtns;
     private readonly Path[] _pageIcons;
@@ -52,6 +53,7 @@ public partial class ExpandedPanel : UserControl
     public int CurrentPageIndex { get; private set; }
 
     public MonitorPage Monitor => monitorPage;
+    public AiQuotaPage AiQuotaView => aiQuotaPage;
     public MediaPage MediaView => mediaPage;
     public DevicesPage DevicesView => devicesPage;
 
@@ -89,10 +91,11 @@ public partial class ExpandedPanel : UserControl
     public ExpandedPanel()
     {
         InitializeComponent();
-        _pageBtns = new[] { btnMonitor, btnMedia, btnShelf, btnDevices, btnControl };
-        _pageIcons = new[] { icoMonitor, icoMedia, icoShelf, icoDevices, icoControl };
-        _pageLabels = new[] { lblMonitor, lblMedia, lblShelf, lblDevices, lblControl };
-        _pages = new UIElement[] { monitorPage, mediaPage, pageShelf, pageDevices, pageControl };
+        _pageBtns = new[] { btnMonitor, btnQuota, btnMedia, btnShelf, btnDevices, btnControl };
+        _pageIcons = new[] { icoMonitor, icoQuota, icoMedia, icoShelf, icoDevices, icoControl };
+        _pageLabels = new[] { lblMonitor, lblQuota, lblMedia, lblShelf, lblDevices, lblControl };
+        _pages = new UIElement[] { monitorPage, aiQuotaPage, mediaPage, pageShelf, pageDevices, pageControl };
+        aiQuotaPage.SettingsRequested += () => SettingsRequested?.Invoke();
         _filterBtns = new[] { fltAll, fltCommon, fltLink, fltCode };
         SelectPage(0);
         SyncFilterButtons("all");

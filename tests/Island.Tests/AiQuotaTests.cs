@@ -1,0 +1,284 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using Island.Core.Monitoring;
+
+namespace Island.Tests;
+
+internal static class AiQuotaTests
+{
+    public static void Run(Action<string, bool> check)
+    {
+        TestCatalogAndModels(check);
+        TestTargetAmountAndDisplayPercent(check);
+        TestRateLimitBackoff(check);
+        TestHttpsGuard(check);
+        TestPricingCatalog(check);
+        TestLocalSessionParsers(check);
+        TestDeduplicator(check);
+        TestEngineOnDemandAndParsers(check);
+    }
+
+    private static void TestCatalogAndModels(Action<string, bool> check)
+    {
+        // 所有 9 大目标工具均已注册
+        string[] required =
+        {
+            AiToolCatalog.Claude, AiToolCatalog.Codex, AiToolCatalog.Kimi,
+            AiToolCatalog.OpenCode, AiToolCatalog.Antigravity, AiToolCatalog.Qoder,
+            AiToolCatalog.QoderCn, AiToolCatalog.WorkBuddy, AiToolCatalog.WorkBuddyAi,
+            AiToolCatalog.MiniMax, AiToolCatalog.ZCode,
+        };
+        check("AiQuota: 9大工具及区域变体均在目录中",
+            required.All(id => AiToolCatalog.Find(id).Id == id));
+
+        var cols = new List<QuotaColumnConfig>
+        {
+            new() { Id = "c1", QuotaSource = AiToolCatalog.Claude, StatsApp = AiToolCatalog.Claude, TargetAmount = 100 },
+            new() { Id = "c2", QuotaSource = AiToolCatalog.KimiPlatform, StatsApp = AiToolCatalog.OpenCode, DisplayName = "月之暗面" },
+        };
+        string json = QuotaColumnConfig.SerializeList(cols);
+        var roundtrip = QuotaColumnConfig.ParseList(json);
+        check("AiQuota: 列配置 JSON 往返一致",
+            roundtrip.Count == 2 && roundtrip[0].Id == "c1" && roundtrip[1].EffectiveName == "月之暗面"
+            && roundtrip[1].QuotaSource == AiToolCatalog.KimiPlatform && roundtrip[1].StatsApp == AiToolCatalog.OpenCode);
+    }
+
+    private static void TestTargetAmountAndDisplayPercent(Action<string, bool> check)
+    {
+        // 余额型：目标 100，剩余 20 → 已用 80%，剩余 20%，预警级别 Warning
+        var bal = new QuotaWindow { Key = "bal", Title = "余额", IsBalance = true, BalanceAmount = 20, ValueText = "¥20.00" };
+        check("AiQuota: 目标金额余额转已用百分比 = 80%",
+            Math.Abs((bal.ComputeDisplayPercent(100, showRemaining: false) ?? -1) - 80.0) < 0.01);
+        check("AiQuota: 目标金额余额转剩余百分比 = 20%",
+            Math.Abs((bal.ComputeDisplayPercent(100, showRemaining: true) ?? -1) - 20.0) < 0.01);
+        check("AiQuota: 余额无目标金额时不计算百分比",
+            bal.ComputeDisplayPercent(null, showRemaining: false) is null);
+        check("AiQuota: 80% 已用为 Warning，92% 为 Critical",
+            bal.ComputeSeverity(100) == QuotaSeverity.Warning
+            && new QuotaWindow { UsedPercent = 92 }.ComputeSeverity(null) == QuotaSeverity.Critical
+            && new QuotaWindow { UsedPercent = 40 }.ComputeSeverity(null) == QuotaSeverity.Normal);
+
+        // 嵌套环排序：外环→内环 = 短周期→长周期
+        var snap = new QuotaColumnSnapshot(
+            new QuotaColumnConfig { Id = "t", QuotaSource = AiToolCatalog.Kimi, StatsApp = AiToolCatalog.Kimi },
+            "Pro", "",
+            new[]
+            {
+                new QuotaWindow { Key = "monthly", Title = "每月", UsedPercent = 20, SortOrder = 3 },
+                new QuotaWindow { Key = "5h", Title = "5小时", UsedPercent = 65, SortOrder = 0 },
+                new QuotaWindow { Key = "weekly", Title = "每周", UsedPercent = 45, SortOrder = 2 },
+            },
+            TokenUsageSummary.Empty, DateTimeOffset.UtcNow, false, "正常", null, null, false, false);
+
+        var nested = snap.SelectRingWindows(nested: true);
+        check("AiQuota: 多环默认按周期短→长排列(5h/weekly/monthly)",
+            nested.Count == 3 && nested[0]?.Key == "5h" && nested[1]?.Key == "weekly" && nested[2]?.Key == "monthly");
+        var single = snap.SelectRingWindows(nested: false);
+        check("AiQuota: 单环默认选已用比例最高项(5h)",
+            single.Count == 1 && single[0]?.Key == "5h");
+    }
+
+    private static void TestRateLimitBackoff(Action<string, bool> check)
+    {
+        var backoff = new RateLimitBackoff();
+        var t0 = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+
+        var u1 = backoff.RecordRateLimit("claude", t0);
+        var u2 = backoff.RecordRateLimit("claude", t0);
+        var u3 = backoff.RecordRateLimit("claude", t0);
+        var u4 = backoff.RecordRateLimit("claude", t0);
+        var u5 = backoff.RecordRateLimit("claude", t0);
+        var u6 = backoff.RecordRateLimit("claude", t0);
+
+        check("AiQuota: 429 指数退避严格按 2/4/8/16/30/30 分钟递增",
+            (u1 - t0).TotalMinutes == 2
+            && (u2 - t0).TotalMinutes == 4
+            && (u3 - t0).TotalMinutes == 8
+            && (u4 - t0).TotalMinutes == 16
+            && (u5 - t0).TotalMinutes == 30
+            && (u6 - t0).TotalMinutes == 30);
+
+        check("AiQuota: 退避期内 IsBlocked=true，到期后恢复",
+            backoff.IsBlocked("claude", t0.AddMinutes(10)) && !backoff.IsBlocked("claude", t0.AddMinutes(31)));
+
+        // Retry-After 解析：超过 7 天视作无效
+        check("AiQuota: Retry-After 秒数解析且超7天过滤",
+            RateLimitBackoff.ParseRetryAfterHeader("120", t0) == TimeSpan.FromSeconds(120)
+            && RateLimitBackoff.ParseRetryAfterHeader("9999999", t0) is null);
+
+        backoff.RecordSuccess("claude");
+        check("AiQuota: 成功后重置退避计数",
+            !backoff.IsBlocked("claude", t0));
+    }
+
+    private static void TestHttpsGuard(Action<string, bool> check)
+    {
+        check("AiQuota: HTTPS 地址允许", QuotaSecurityGuard.IsAllowedUrl("https://api.kimi.com/coding/v1/usages"));
+        check("AiQuota: 本机 HTTP 地址允许",
+            QuotaSecurityGuard.IsAllowedUrl("http://localhost:8080/api")
+            && QuotaSecurityGuard.IsAllowedUrl("http://127.0.0.1:3000/v1"));
+        check("AiQuota: 远程明文 HTTP 地址拒绝",
+            !QuotaSecurityGuard.IsAllowedUrl("http://api.example.com/v1/usage"));
+        check("AiQuota: 站点地址自动剥离 /v1",
+            QuotaSecurityGuard.NormalizeBaseUrl("https://api.kimi.com/v1/") == "https://api.kimi.com");
+    }
+
+    private static void TestPricingCatalog(Action<string, bool> check)
+    {
+        var cat = new ModelPricingCatalog();
+        check("AiQuota: 内置 Claude 日期后缀模型可解析单价",
+            cat.TryResolve("claude-sonnet-4-5-20250929", out var p) && p.InputPerMillion == 3.0);
+        check("AiQuota: 别名 kimi-for-coding 默认不计费",
+            !cat.TryResolve("kimi-for-coding", out _));
+        cat.SetCustomPrice("kimi-for-coding", new ModelPrice(1.0, 4.0));
+        check("AiQuota: 用户自定义单价覆盖别名默认规则",
+            cat.TryResolve("kimi-for-coding", out var cp) && cp.InputPerMillion == 1.0);
+
+        string orJson = """{"data":[{"id":"acme/super-model","pricing":{"prompt":"0.000002","completion":"0.000008","input_cache_read":"0.0000002"}}]}""";
+        int count = cat.ApplyOpenRouterModelsJson(orJson, DateTimeOffset.UtcNow);
+        check("AiQuota: OpenRouter JSON 解析与短名索引",
+            count >= 2 && cat.TryResolve("super-model", out var rp) && Math.Abs(rp.InputPerMillion - 2.0) < 0.001);
+    }
+
+    private static void TestLocalSessionParsers(Action<string, bool> check)
+    {
+        var now = DateTimeOffset.UtcNow;
+        string nowIso = now.ToString("O");
+
+        // Claude / Qoder JSONL（含重复 message.id 去重）
+        string claudeLine = """{"type":"assistant","timestamp":"__TS__","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":200,"cache_creation_input_tokens":100}}}"""
+            .Replace("__TS__", nowIso);
+        var claudeRecs = LocalSessionParsers.ParseClaudeOrQoderJsonl(new[] { claudeLine, claudeLine }, now);
+        var claudeSum = LocalSessionParsers.SummarizeRecords(claudeRecs, DateTime.Now, new ModelPricingCatalog());
+        check("AiQuota: Claude/Qoder 解析与 message.id 去重",
+            claudeSum.TodayTotalTokens == 1800 && claudeSum.TodayCostUsd > 0 && claudeSum.Models.Count == 1);
+
+        // WorkBuddy JSONL（providerData.rawUsage）
+        string wbLine = """{"type":"function_call","timestamp":__MS__,"providerData":{"messageId":"wb1","stepSeq":1,"requestModelName":"hy4-free","rawUsage":{"prompt_tokens":1200,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":200}}}}"""
+            .Replace("__MS__", now.ToUnixTimeMilliseconds().ToString());
+        var wbRecs = LocalSessionParsers.ParseWorkBuddyJsonl(new[] { wbLine }, now);
+        check("AiQuota: WorkBuddy rawUsage 解析（剥离 cached_tokens）",
+            wbRecs.Count == 1 && wbRecs[0].InputTokens == 1000 && wbRecs[0].CacheReadTokens == 200 && wbRecs[0].OutputTokens == 300);
+
+        // Codex JSONL
+        string cxMeta = """{"type":"turn_context","timestamp":"__TS__","payload":{"model":"gpt-5.3-codex"}}""".Replace("__TS__", nowIso);
+        string cxTok = """{"type":"event_msg","timestamp":"__TS__","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":900,"cached_input_tokens":100,"output_tokens":400}}}}""".Replace("__TS__", nowIso);
+        var cxRecs = LocalSessionParsers.ParseCodexJsonl(new[] { cxMeta, cxTok }, now);
+        check("AiQuota: Codex JSONL 解析",
+            cxRecs.Count == 1 && cxRecs[0].Model == "gpt-5.3-codex" && cxRecs[0].InputTokens == 800 && cxRecs[0].OutputTokens == 400);
+
+        // ZCode rollout JSONL
+        string zcLine = """{"type":"model_io","requestId":"r1","completedAt":"__TS__","model":{"modelId":"glm-5"},"response":{"usage":{"inputTokens":600,"outputTokens":250,"cacheReadTokens":50,"cacheWriteTokens":0}}}""".Replace("__TS__", nowIso);
+        var zcRecs = LocalSessionParsers.ParseZCodeRolloutJsonl(new[] { zcLine }, now);
+        check("AiQuota: ZCode rollout JSONL 解析",
+            zcRecs.Count == 1 && zcRecs[0].Model == "glm-5" && zcRecs[0].InputTokens == 600 && zcRecs[0].OutputTokens == 250);
+
+        // OpenCode session_message JSON（保留记录费用）
+        string ocData = """{"modelID":"claude-sonnet-4-6","cost":0.042,"tokens":{"input":500,"output":200,"reasoning":100,"cache":{"read":50,"write":25}}}""";
+        var ocRec = LocalSessionParsers.ParseOpenCodeMessageRow("m1", now.ToUnixTimeMilliseconds(), ocData);
+        check("AiQuota: OpenCode message 解析并保留原始 cost",
+            ocRec is not null && ocRec.InputTokens == 500 && ocRec.OutputTokens == 300 && Math.Abs((ocRec.RecordedCostUsd ?? 0) - 0.042) < 1e-6);
+
+        // Antigravity CLI 文本解析
+        var agyWins = LocalSessionParsers.ParseAntigravityUsageText("Gemini 3 Pro: 40% used\nClaude Sonnet: 75% remaining");
+        check("AiQuota: Antigravity CLI 文本解析（区分 used 与 remaining）",
+            agyWins.Count == 2 && agyWins[0].UsedPercent == 40 && agyWins[1].UsedPercent == 25);
+    }
+
+    private static void TestDeduplicator(Action<string, bool> check)
+    {
+        var usage = new TokenUsageSummary(1000, 500, 0, 0, 0.05, 4000, 2000, 0, 0, 0.20, 6000, 0.20, Array.Empty<ModelUsageRow>(), true);
+        var s1 = new QuotaColumnSnapshot(
+            new QuotaColumnConfig { Id = "a", QuotaSource = AiToolCatalog.Kimi, StatsApp = AiToolCatalog.Claude },
+            "", "", Array.Empty<QuotaWindow>(), usage, null, false, "", null, null, false, false);
+        var s2 = new QuotaColumnSnapshot(
+            new QuotaColumnConfig { Id = "b", QuotaSource = AiToolCatalog.KimiPlatform, StatsApp = AiToolCatalog.Claude },
+            "", "", Array.Empty<QuotaWindow>(), usage, null, false, "", null, null, false, false);
+
+        var totals = QuotaDeduplicator.ComputeUniqueTotals(new[] { s1, s2 });
+        check("AiQuota: 多列共用同一统计应用时合计不重复计算",
+            totals.TodayTokens == 1500 && Math.Abs(totals.TodayCost - 0.05) < 1e-6);
+    }
+
+    private static void TestEngineOnDemandAndParsers(Action<string, bool> check)
+    {
+        // 测试 Kimi / MiniMax / ZCode 响应解析器
+        string kimiBody = """{"membership_level":"Pro","limits":[{"window":"5h","detail":{"limit":100,"used":35,"remaining":65}},{"window":"weekly","detail":{"limit":500,"used":250,"remaining":250}}]}""";
+        var kr = AiQuotaEngine.ParseKimiUsageResponse(kimiBody, "kimi.com");
+        check("AiQuota: Kimi 配额 JSON 解析",
+            kr.Success && kr.PlanName == "Pro" && kr.Windows.Count == 2 && kr.Windows[0].UsedPercent == 35);
+
+        string mmBody = """{"model_remains":[{"model_name":"MiniMax-M2.5","current_interval_total_count":300,"current_interval_usage_count":210}]}""";
+        var mr = AiQuotaEngine.ParseMiniMaxRemainsResponse(mmBody, "minimaxi.com");
+        check("AiQuota: MiniMax Coding Plan JSON 解析",
+            mr.Success && mr.Windows.Count == 1 && Math.Abs((mr.Windows[0].UsedPercent ?? 0) - 30.0) < 0.1);
+
+        string zcBody = """{"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":62},{"type":"TIME_LIMIT","percentage":18}]}}""";
+        var zw = AiQuotaEngine.ParseZCodeOrGlmQuota(zcBody);
+        check("AiQuota: ZCode/GLM 配额 JSON 解析",
+            zw.Count == 2 && zw[0].Title == "5 小时" && zw[0].UsedPercent == 62);
+
+        // 测试引擎按需模式 + 429 退避 + 失败保留旧快照
+        var memSecrets = new InMemorySecretStore();
+        memSecrets.Set(AiQuotaEngine.ApiKeySecretKey("c_kimi"), "sk-kimi-test");
+        int callCount = 0;
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri?.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase) == true)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json"),
+                };
+            callCount++;
+            if (callCount == 1)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(kimiBody, Encoding.UTF8, "application/json"),
+                };
+            var r429 = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            r429.Headers.Add("Retry-After", "300");
+            return r429;
+        });
+
+        using var engine = new AiQuotaEngine(memSecrets, null, Path.Combine(Path.GetTempPath(), "myisland-test-" + Guid.NewGuid().ToString("N")), new HttpClient(handler));
+        engine.Configure(new[]
+        {
+            new QuotaColumnConfig { Id = "c_kimi", QuotaSource = AiToolCatalog.KimiApi, StatsApp = AiToolCatalog.None },
+        });
+        check("AiQuota: 非活跃状态下引擎零网络请求", callCount == 0);
+
+        engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
+        var snaps1 = engine.GetSnapshots();
+        check("AiQuota: 首次手动刷新成功解析 2 个窗口",
+            snaps1.Count == 1 && snaps1[0].Windows.Count == 2 && !snaps1[0].IsStale);
+
+        // 第二次刷新触发 429 → 必须保留上次成功快照且标 IsStale=true
+        engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
+        var snaps2 = engine.GetSnapshots();
+        check("AiQuota: 429 失败时保留上次成功快照并标 IsStale",
+            snaps2.Count == 1 && snaps2[0].Windows.Count == 2 && snaps2[0].IsStale && snaps2[0].NextAllowedFetchUtc is not null);
+
+        // 第三次在退避期内手动刷新 → 绝不绕过退避发出第 3 次 HTTP 请求！
+        int beforeThird = callCount;
+        engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
+        check("AiQuota: 429 退避期内手动刷新不绕过限流",
+            callCount == beforeThird);
+    }
+
+    private sealed class InMemorySecretStore : ISecretStore
+    {
+        private readonly Dictionary<string, string> _map = new();
+        public string? Get(string key) => _map.TryGetValue(key, out var v) ? v : null;
+        public void Set(string key, string value) => _map[key] = value;
+        public void Delete(string key) => _map.Remove(key);
+        public bool Has(string key) => _map.ContainsKey(key);
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request));
+    }
+}

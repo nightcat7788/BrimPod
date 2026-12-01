@@ -94,6 +94,10 @@ public sealed class IslandCanvas : FrameworkElement
     public bool MicActive { get; set; }
     public ActivityView? Activity { get; set; }
     public IReadOnlyList<ResolvedPluginCard>? PluginCards { get; set; }
+    public IReadOnlyList<QuotaColumnSnapshot>? AiQuotaSnapshots { get; set; }
+    public bool AiShowRemaining { get; set; }
+    public bool AiNestedRings { get; set; } = true;
+    public bool AiRingLetters { get; set; } = true;
 
     public HashSet<string>? DashItems { get; set; }
     private bool Want(string key) => DashItems is null || DashItems.Contains(key);
@@ -417,6 +421,7 @@ public sealed class IslandCanvas : FrameworkElement
             "clock" => LayoutClock(pal, ppd).CapsuleW,
             "combo" => LayoutCombo(pal, ppd).CapsuleW,
             "dash" => LayoutDash(pal, ppd).CapsuleW,
+            "ai" => MeasureAiQuotaWidth(pal, ppd),
             "media" => MeasureMediaWidth(pal, ppd),
             "pet" => 110,
             _ => HasMeasuredCompact ? CompactContentWidth : 0,
@@ -443,6 +448,9 @@ public sealed class IslandCanvas : FrameworkElement
             case "dash":
                 w = DrawDash(dc, pal, r, cy);
                 break;
+            case "ai":
+                w = DrawAiQuota(dc, pal, r, cy);
+                break;
             case "media":
                 w = DrawMedia(dc, pal, r, cy);
                 break;
@@ -467,6 +475,110 @@ public sealed class IslandCanvas : FrameworkElement
             CompactContentWidth = Math.Max(110, w);
             HasMeasuredCompact = true;
         }
+    }
+
+    private double MeasureAiQuotaWidth(Palette pal, double ppd)
+    {
+        var snaps = AiQuotaSnapshots;
+        if (snaps is null || snaps.Count == 0)
+            return RenderKit.Text("AI 额度", FontBody, pal.Text, true, ppd).Width + 36;
+
+        int n = Math.Min(4, snaps.Count);
+        double ringD = AiNestedRings ? 24 : 18;
+        double w = 28; // 左右留白
+        for (int i = 0; i < n; i++)
+        {
+            if (i > 0) w += 12;
+            string val = FormatCompactAiReadout(snaps[i], AiShowRemaining);
+            w += ringD + 5 + RenderKit.Text(val, FontValue, pal.Text, true, ppd).Width;
+        }
+        return Math.Max(120, Math.Ceiling(w));
+    }
+
+    private double DrawAiQuota(DrawingContext dc, Palette pal, Rect r, double cy)
+    {
+        double ppd = Ppd;
+        var snaps = AiQuotaSnapshots;
+        if (snaps is null || snaps.Count == 0)
+        {
+            var ft = RenderKit.Text("AI 额度", FontBody, pal.TextDim, true, ppd);
+            dc.DrawText(ft, new Point(r.X + (r.Width - ft.Width) / 2, cy - ft.Height / 2));
+            return ft.Width + 36;
+        }
+
+        int n = Math.Min(4, snaps.Count);
+        double ringD = AiNestedRings ? 24 : 18;
+        double contentW = 0;
+        var texts = new FormattedText[n];
+        for (int i = 0; i < n; i++)
+        {
+            var snap = snaps[i];
+            var brand = AiQuotaPage.ParseHexColor(snap.Config.EffectiveColorHex, pal.Accent);
+            var primary = snap.PrimaryWindow;
+            double? used = primary?.ComputeUsedPercent(snap.Config.TargetAmount);
+            var txtCol = used is { } u ? RenderKit.LevelColor(u, pal.Text, pal) : pal.TextDim;
+            texts[i] = RenderKit.Text(FormatCompactAiReadout(snap, AiShowRemaining), FontValue, txtCol, true, ppd);
+            if (i > 0) contentW += 12;
+            contentW += ringD + 5 + texts[i].Width;
+        }
+
+        double x = r.X + Math.Max(14, (r.Width - contentW) / 2);
+        for (int i = 0; i < n; i++)
+        {
+            if (i > 0) x += 12;
+            var snap = snaps[i];
+            var brand = AiQuotaPage.ParseHexColor(snap.Config.EffectiveColorHex, pal.Accent);
+            bool showRem = snap.Config.ShowRemaining ?? AiShowRemaining;
+            var center = new Point(x + ringD / 2, cy);
+            var rings = snap.SelectRingWindows(AiNestedRings);
+
+            if (AiNestedRings && rings.Count >= 2)
+            {
+                double[] dias = { 24, 17, 10.5 };
+                double[] thicks = { 2.3, 2.1, 1.8 };
+                for (int ri = 0; ri < Math.Min(3, rings.Count); ri++)
+                {
+                    var w = rings[ri];
+                    double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
+                    double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
+                    var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                    RenderKit.Ring(dc, center, dias[ri], thicks[ri], dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
+                }
+            }
+            else
+            {
+                var w = rings.Count > 0 ? rings[0] : null;
+                double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
+                double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
+                var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                RenderKit.Ring(dc, center, ringD, 2.4, dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
+            }
+
+            if (AiRingLetters)
+            {
+                var lft = RenderKit.Text(snap.Config.EffectiveLetter, AiNestedRings ? 7.5 : 8.5, pal.Text, true, ppd);
+                dc.DrawText(lft, new Point(center.X - lft.Width / 2, center.Y - lft.Height / 2));
+            }
+
+            dc.DrawText(texts[i], new Point(x + ringD + 5, cy - texts[i].Height / 2));
+            x += ringD + 5 + texts[i].Width;
+        }
+
+        return Math.Max(120, Math.Ceiling(contentW + 28));
+    }
+
+    private static string FormatCompactAiReadout(QuotaColumnSnapshot snap, bool globalShowRemaining)
+    {
+        bool showRem = snap.Config.ShowRemaining ?? globalShowRemaining;
+        var primary = snap.PrimaryWindow;
+        if (primary is not null)
+        {
+            double? dp = primary.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
+            if (dp is { } pct && !primary.IsBalance) return $"{pct:0}%";
+            if (!string.IsNullOrEmpty(primary.ValueText)) return primary.ValueText;
+        }
+        if (snap.Usage.HasAnyRecord) return QuotaFormat.FormatTokens(snap.Usage.TodayTotalTokens);
+        return "--";
     }
 
     private void DrawGaugeCenter(DrawingContext dc, Glyph icon, Res res, double x, double cy, double dial, Color color, double ppd)

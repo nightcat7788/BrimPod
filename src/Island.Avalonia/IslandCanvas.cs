@@ -13,7 +13,7 @@ namespace Island.Avalonia;
 /// 收起态 = dash 仪表盘 / clock 时钟；展开态 = ftop 式系统监控页
 /// （CPU 表盘行 → 核心柱 → MEM 进度条 → GPU/硬盘行 → 网速行 → 右栏 Top 进程）。
 /// </summary>
-public sealed class IslandCanvas : Control
+public sealed partial class IslandCanvas : Control
 {
     /// <summary>矩形夹紧：非有限值→0，负宽高→0。
     /// Avalonia 的 Rect 构造器对负宽高直接抛 ArgumentException，
@@ -189,7 +189,7 @@ public sealed class IslandCanvas : Control
     public event Action? FilesClearRequested;
 
     // 页签热区与媒体/设置按钮热区（绘制时记录，宿主点击命中用）
-    private Rect _tabMonitor, _tabMedia, _tabClips, _tabScreens, _tabDevices;
+    private Rect _tabMonitor, _tabQuota, _tabMedia, _tabClips, _tabScreens, _tabDevices;
     private Rect _settingsBtn, _mediaPrevBtn, _mediaPlayBtn, _mediaNextBtn, _mediaSeekRect;
     private readonly List<(string Path, Rect Row, Rect Del)> _fileRows = new();
     private Rect _filesClearBtn;
@@ -205,6 +205,7 @@ public sealed class IslandCanvas : Control
         }
         string before = Page;
         if (_tabMonitor.Contains(pos)) Page = "monitor";
+        else if (_tabQuota.Contains(pos)) Page = "quota";
         else if (_tabMedia.Contains(pos)) Page = "media";
         else if (_tabClips.Contains(pos)) Page = "clips";
         else if (_tabScreens.Contains(pos)) Page = "screens";
@@ -523,6 +524,7 @@ public sealed class IslandCanvas : Control
         }
         else if (View == "clock") DrawClock(dc, pal, r, cy);
         else if (View == "combo") DrawCombo(dc, pal, r, cy);
+        else if (View == "ai") DrawAiQuotaCompact(dc, pal, r, cy);
         else if (View == "media") DrawMedia(dc, pal, r, cy);
         else DrawDash(dc, pal, r, cy);
     }
@@ -856,6 +858,7 @@ public sealed class IslandCanvas : Control
             tabX += rect.Width + 6;
         }
         Tab("监控", "monitor", Glyph.Spark, ref _tabMonitor);
+        Tab("额度", "quota", Glyph.Spark, ref _tabQuota);
         Tab("媒体", "media", Glyph.Speaker, ref _tabMedia);
         Tab("剪贴板", "clips", Glyph.ClipBox, ref _tabClips);
         if (OperatingSystem.IsMacOS()) Tab("屏幕", "screens", Glyph.SunLine, ref _tabScreens);
@@ -874,6 +877,7 @@ public sealed class IslandCanvas : Control
             DrawPluginBadge(dc, pal, r, clockText, gearX - 18 - clockText.WidthIncludingTrailingWhitespace, tabY);
 
         double contentY = tabY + 24 + 16;
+        if (Page == "quota") { DrawQuotaPage(dc, pal, r, contentY); return; }
         if (Page == "media") { DrawMediaPage(dc, pal, r, contentY); return; }
         if (Page == "clips")
         {

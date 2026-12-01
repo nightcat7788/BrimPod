@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Island.App.Services;
 using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
@@ -34,6 +35,9 @@ public sealed class MacSettingsWindow : Window
         public Action<bool> SetAlwaysOnTop = _ => { };
         public Action<bool> SetClickThrough = _ => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
+        public AiQuotaEngine? AiQuota;
+        public ISecretStore? AiSecrets;
+        public Action ApplyAiQuotaConfig = () => { };
     }
 
     private static readonly (string Id, string Label)[] Themes =
@@ -46,7 +50,7 @@ public sealed class MacSettingsWindow : Window
 
     private static readonly (string Id, string Label)[] Views =
     {
-        ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("media", "媒体律动"), ("pet", "小形象"),
+        ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("ai", "AI 额度"), ("media", "媒体律动"), ("pet", "小形象"),
     };
 
     private static readonly (string Id, string Label)[] ExpandModes =
@@ -234,8 +238,170 @@ public sealed class MacSettingsWindow : Window
             TextWrapping = TextWrapping.Wrap,
         };
 
+        // 4. AI 额度与统计（对齐 Windows 版设置）
+        var aiPanel = new StackPanel { Spacing = 10 };
+        var aiCols = QuotaColumnConfig.ParseList(settings.AiQuotaColumnsJson);
+        if (aiCols.Count == 0) aiCols = AiQuotaEngine.DetectDefaultColumns();
+
+        void SaveAiCols()
+        {
+            settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(aiCols);
+            host.ApplyAiQuotaConfig();
+        }
+
+        aiPanel.Children.Add(new TextBlock
+        {
+            Text = "按需省电模式：仅在查看「AI 额度」胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台开销。密钥与凭据通过 macOS 钥匙串加密保存。",
+            FontSize = 11,
+            Foreground = dim,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        aiPanel.Children.Add(Row("显示剩余额度（关=已用 / 开=剩余）", Switch(settings.AiQuotaShowRemaining, v => { settings.AiQuotaShowRemaining = v; host.ApplyAiQuotaConfig(); })));
+        aiPanel.Children.Add(Row("收起胶囊嵌套多环（最多 3 层）", Switch(settings.AiQuotaNestedRings, v => { settings.AiQuotaNestedRings = v; host.ApplyAiQuotaConfig(); })));
+        aiPanel.Children.Add(Row("环内显示工具首字母", Switch(settings.AiQuotaRingLetters, v => { settings.AiQuotaRingLetters = v; host.ApplyAiQuotaConfig(); })));
+
+        var aiColsHost = new StackPanel { Spacing = 8 };
+        var quotaOpts = AiToolCatalog.QuotaSources.Select(d => (d.Id, d.DisplayName)).ToArray();
+        var statsOpts = AiToolCatalog.StatsApps.Select(d => (d.Id, d.DisplayName)).ToArray();
+
+        void RebuildAiCols()
+        {
+            aiColsHost.Children.Clear();
+            for (int i = 0; i < aiCols.Count; i++)
+            {
+                int idx = i;
+                var col = aiCols[idx];
+                var desc = AiToolCatalog.Find(col.QuotaSource);
+                var inner = new StackPanel { Spacing = 6 };
+                var statusTb = new TextBlock { FontSize = 11, Foreground = dim, TextWrapping = TextWrapping.Wrap };
+
+                var hdr = new DockPanel();
+                var delBtn = new Button { Content = "删除", Margin = new Thickness(6, 0, 0, 0) };
+                delBtn.Click += (_, _) =>
+                {
+                    host.AiQuota?.DeleteColumnSecrets(col.Id);
+                    aiCols.RemoveAt(idx);
+                    SaveAiCols();
+                    RebuildAiCols();
+                };
+                var testBtn = new Button { Content = "测试连接" };
+                testBtn.Click += async (_, _) =>
+                {
+                    if (host.AiQuota is null) return;
+                    testBtn.IsEnabled = false;
+                    statusTb.Text = "正在测试…";
+                    var (_, msg, _) = await host.AiQuota.TestColumnAsync(col);
+                    statusTb.Text = msg;
+                    testBtn.IsEnabled = true;
+                };
+                var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
+                rightBtns.Children.Add(testBtn);
+                rightBtns.Children.Add(delBtn);
+                DockPanel.SetDock(rightBtns, Dock.Right);
+                hdr.Children.Add(rightBtns);
+                hdr.Children.Add(new TextBlock
+                {
+                    Text = $"#{idx + 1} {col.EffectiveName}",
+                    FontSize = 12,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = fg,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                inner.Children.Add(hdr);
+
+                inner.Children.Add(Row("配额来源", Combo(quotaOpts, col.QuotaSource, v => { col.QuotaSource = v; SaveAiCols(); RebuildAiCols(); })));
+                inner.Children.Add(Row("统计应用", Combo(statsOpts, col.StatsApp, v => { col.StatsApp = v; SaveAiCols(); })));
+
+                var targetBox = new TextBox { Width = 120, Text = col.TargetAmount?.ToString("0.##") ?? "", Watermark = "可选如 100" };
+                targetBox.TextChanged += (_, _) =>
+                {
+                    col.TargetAmount = double.TryParse(targetBox.Text?.Trim(), out double t) && t > 0 ? t : null;
+                    SaveAiCols();
+                };
+                inner.Children.Add(Row("目标金额", targetBox));
+
+                if (desc.AuthKind is QuotaAuthKind.ApiKey or QuotaAuthKind.LocalOrApiKey)
+                {
+                    string secKey = AiQuotaEngine.ApiKeySecretKey(col.Id);
+                    bool hasKey = host.AiSecrets?.Has(secKey) == true;
+                    var keyBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = hasKey ? "已保存在钥匙串" : "输入官方 API 密钥" };
+                    var saveBtn = new Button { Content = "保存", Margin = new Thickness(4, 0, 0, 0) };
+                    saveBtn.Click += (_, _) =>
+                    {
+                        if (host.AiSecrets is null || string.IsNullOrWhiteSpace(keyBox.Text)) return;
+                        host.AiSecrets.Set(secKey, keyBox.Text);
+                        keyBox.Text = "";
+                        statusTb.Text = "✓ 已加密保存至系统钥匙串";
+                        host.ApplyAiQuotaConfig();
+                    };
+                    var keyPanel = new StackPanel { Orientation = Orientation.Horizontal };
+                    keyPanel.Children.Add(keyBox);
+                    keyPanel.Children.Add(saveBtn);
+                    inner.Children.Add(Row("API 密钥", keyPanel));
+                }
+
+                if (desc.AuthKind == QuotaAuthKind.BrowserLogin && !string.IsNullOrEmpty(desc.OfficialDomain))
+                {
+                    string bKey = AiQuotaEngine.BrowserTokenSecretKey(col.QuotaSource);
+                    var loginBtn = new Button { Content = $"独立浏览器登录 {desc.OfficialDomain}" };
+                    loginBtn.Click += (_, _) =>
+                    {
+                        MacSecretStore.LaunchIsolatedLogin($"https://{desc.OfficialDomain}");
+                        statusTb.Text = "已在独立浏览器打开官网；登录后将凭据粘贴至下方保存。";
+                    };
+                    inner.Children.Add(loginBtn);
+                    var ckBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = "粘贴登录凭据" };
+                    var ckSave = new Button { Content = "保存", Margin = new Thickness(4, 0, 0, 0) };
+                    ckSave.Click += (_, _) =>
+                    {
+                        if (host.AiSecrets is null || string.IsNullOrWhiteSpace(ckBox.Text)) return;
+                        host.AiSecrets.Set(bKey, ckBox.Text);
+                        ckBox.Text = "";
+                        statusTb.Text = $"✓ 已加密保存，仅发往 https://{desc.OfficialDomain}";
+                        host.ApplyAiQuotaConfig();
+                    };
+                    var ckPanel = new StackPanel { Orientation = Orientation.Horizontal };
+                    ckPanel.Children.Add(ckBox);
+                    ckPanel.Children.Add(ckSave);
+                    inner.Children.Add(Row("浏览器凭据", ckPanel));
+                }
+
+                if (col.QuotaSource == AiToolCatalog.Antigravity)
+                    inner.Children.Add(Row("允许 agy CLI 读取(>=5分)", Switch(col.CliProbeEnabled, v => { col.CliProbeEnabled = v; SaveAiCols(); })));
+
+                if (!string.IsNullOrEmpty(statusTb.Text) || true)
+                    inner.Children.Add(statusTb);
+
+                aiColsHost.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(pal.Surface),
+                    BorderBrush = border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 8),
+                    Child = inner,
+                });
+            }
+        }
+
+        var aiToolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var autoBtn = new Button { Content = "自动探测工具" };
+        autoBtn.Click += (_, _) => { aiCols = AiQuotaEngine.DetectDefaultColumns(); SaveAiCols(); RebuildAiCols(); };
+        var addBtn = new Button { Content = "+ 添加列" };
+        addBtn.Click += (_, _) => { aiCols.Add(new QuotaColumnConfig { QuotaSource = AiToolCatalog.Claude, StatsApp = AiToolCatalog.Claude }); SaveAiCols(); RebuildAiCols(); };
+        var refBtn = new Button { Content = "立即刷新" };
+        refBtn.Click += (_, _) => { if (host.AiQuota is not null) _ = host.AiQuota.RefreshAsync(manual: true); };
+        aiToolbar.Children.Add(autoBtn);
+        aiToolbar.Children.Add(addBtn);
+        aiToolbar.Children.Add(refBtn);
+
+        aiPanel.Children.Add(aiToolbar);
+        aiPanel.Children.Add(aiColsHost);
+        RebuildAiCols();
+
         var stack = new StackPanel { Spacing = 14, Margin = new Thickness(18) };
         stack.Children.Add(Section("外观与时间胶囊", appear));
+        stack.Children.Add(Section("AI 额度与统计", aiPanel));
         stack.Children.Add(Section("交互与行为", behavior));
         stack.Children.Add(Section("剪贴板与天气", content));
         stack.Children.Add(Section("全局快捷键与手势", hotkeys));

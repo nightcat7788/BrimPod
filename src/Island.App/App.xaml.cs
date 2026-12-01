@@ -306,7 +306,7 @@ public partial class App : Application
         var viewEntries = new System.Collections.Generic.List<(string Id, System.Windows.Controls.MenuItem Item)>();
         foreach (var (id, label) in new[]
         {
-            ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("media", "媒体律动"), ("pet", "小形象"),
+            ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("ai", "AI 额度"), ("media", "媒体律动"), ("pet", "小形象"),
             ("monitor", "系统读数"), ("devices", "设备电量"), ("clipboard", "剪贴板"), ("window", "活动窗口"),
         })
         {
@@ -404,6 +404,9 @@ public partial class App : Application
             SetPreferredNic = id => _island?.SetPreferredNic(id),
             GetHardwareSummary = () => _island?.GetHardwareSummary() ?? "",
             PromptCity = PromptCity,
+            AiQuota = _island?.AiQuota,
+            AiSecrets = _island?.AiSecrets,
+            ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
             IsElevated = IsElevated(),
         });
         win.ShowDialog();

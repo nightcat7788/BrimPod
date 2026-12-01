@@ -1,0 +1,569 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Island.Core.Monitoring;
+
+/// <summary>
+/// 只读 SQLite 查询抽象（零 NuGet 留在 Core；宿主 App/Avalonia 用 Microsoft.Data.Sqlite 实现）。
+/// </summary>
+public interface IReadOnlySqliteRunner
+{
+    IReadOnlyList<Dictionary<string, object?>> Query(string dbPath, string sql);
+}
+
+/// <summary>
+/// 各 AI 工具本地会话日志解析器（纯函数 + mtime 增量缓存）：
+/// - Claude Code & Qoder / Qoder CN: projects/**/*.jsonl (type=assistant, message.usage)
+/// - WorkBuddy / WorkBuddy AI: projects/**/*.jsonl (providerData.rawUsage)
+/// - Codex CLI: sessions/**/*.jsonl (event_msg token_count)
+/// - Kimi Code: sessions/**/*.jsonl &amp; wire.jsonl
+/// - ZCode: cli/db/db.sqlite (model_usage) + cli/rollout/model-io-*.jsonl
+/// - OpenCode: opencode.db (session_message / message)
+/// - MiniMax Code: v2/sqlite/runtime-state.sqlite (local_runtime_token_usage)
+/// - Antigravity: agy -p /usage 文本解析
+/// </summary>
+public static class LocalSessionParsers
+{
+    private const int MaxAgeDays = 30;
+
+    /// <summary>解析 Claude Code / Qoder / Qoder CN 的单份 JSONL 会话文件。</summary>
+    public static List<TokenUsageRecord> ParseClaudeOrQoderJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        foreach (string line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("input_tokens", StringComparison.Ordinal)
+                && !line.Contains("output_tokens", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                JsonElement msg = root;
+                if (root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object)
+                    msg = m;
+
+                if (!msg.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                long inp = ReadLong(usage, "input_tokens");
+                long outp = ReadLong(usage, "output_tokens");
+                long cr = ReadLong(usage, "cache_read_input_tokens");
+                long cw = ReadLong(usage, "cache_creation_input_tokens");
+                if (inp + outp + cr + cw <= 0) continue;
+
+                string model = ReadString(msg, "model") ?? ReadString(root, "model") ?? "unknown";
+                string? dedup = ReadString(msg, "id") ?? ReadString(root, "uuid");
+                double? cost = ReadDouble(root, "costUSD") ?? ReadDouble(msg, "cost");
+                var ts = ReadTimestamp(root, "timestamp") ?? ReadTimestamp(msg, "timestamp") ?? fallbackUtc;
+
+                list.Add(new TokenUsageRecord(ts, model, inp, outp, cr, cw, cost, dedup));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>解析 WorkBuddy / WorkBuddy AI 的单份 JSONL 会话文件（providerData.rawUsage）。</summary>
+    public static List<TokenUsageRecord> ParseWorkBuddyJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        foreach (string line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("rawUsage", StringComparison.Ordinal)
+                && !line.Contains("prompt_tokens", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                if (!root.TryGetProperty("providerData", out var pd) || pd.ValueKind != JsonValueKind.Object)
+                    continue;
+                if (!pd.TryGetProperty("rawUsage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                long prompt = ReadLong(usage, "prompt_tokens");
+                long completion = ReadLong(usage, "completion_tokens");
+                long cached = 0;
+                if (usage.TryGetProperty("prompt_tokens_details", out var ptd) && ptd.ValueKind == JsonValueKind.Object)
+                    cached = ReadLong(ptd, "cached_tokens");
+                if (cached == 0) cached = ReadLong(usage, "cache_read_input_tokens");
+                long cacheWrite = ReadLong(usage, "cache_creation_input_tokens");
+                long nonCachedIn = Math.Max(0, prompt - cached);
+
+                if (nonCachedIn + completion + cached + cacheWrite <= 0) continue;
+
+                string model = ReadString(pd, "requestModelName")
+                    ?? ReadString(pd, "model")
+                    ?? ReadString(pd, "requestModelId")
+                    ?? "unknown";
+                string? msgId = ReadString(pd, "messageId") ?? ReadString(root, "id");
+                long step = ReadLong(pd, "stepSeq");
+                string? dedup = msgId is not null ? $"{msgId}#{step}" : null;
+                var ts = ReadTimestamp(root, "timestamp") ?? fallbackUtc;
+
+                list.Add(new TokenUsageRecord(ts, model, nonCachedIn, completion, cached, cacheWrite, null, dedup));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>解析 Codex CLI 的 JSONL 会话记录（event_msg / token_count）。</summary>
+    public static List<TokenUsageRecord> ParseCodexJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        string currentModel = "gpt-5-codex";
+        long prevTotalIn = 0, prevTotalOut = 0, prevTotalCached = 0;
+        int idx = 0;
+
+        foreach (string line in lines)
+        {
+            idx++;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("token_count", StringComparison.Ordinal)
+                && !line.Contains("turn_context", StringComparison.Ordinal)
+                && !line.Contains("session_meta", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                string? type = ReadString(root, "type");
+                if (type is "turn_context" or "session_meta"
+                    && root.TryGetProperty("payload", out var meta) && meta.ValueKind == JsonValueKind.Object)
+                {
+                    string? m = ReadString(meta, "model");
+                    if (!string.IsNullOrWhiteSpace(m)) currentModel = m;
+                    continue;
+                }
+
+                if (type != "event_msg") continue;
+                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object) continue;
+                if (ReadString(payload, "type") != "token_count") continue;
+                if (!payload.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) continue;
+
+                long inp = 0, outp = 0, cached = 0;
+                if (info.TryGetProperty("last_token_usage", out var last) && last.ValueKind == JsonValueKind.Object)
+                {
+                    long rawIn = ReadLong(last, "input_tokens");
+                    cached = ReadLong(last, "cached_input_tokens");
+                    inp = Math.Max(0, rawIn - cached);
+                    outp = ReadLong(last, "output_tokens");
+                }
+                else if (info.TryGetProperty("total_token_usage", out var tot) && tot.ValueKind == JsonValueKind.Object)
+                {
+                    long rawIn = ReadLong(tot, "input_tokens");
+                    long rawCached = ReadLong(tot, "cached_input_tokens");
+                    long rawOut = ReadLong(tot, "output_tokens");
+                    long dIn = Math.Max(0, rawIn - prevTotalIn);
+                    long dCached = Math.Max(0, rawCached - prevTotalCached);
+                    long dOut = Math.Max(0, rawOut - prevTotalOut);
+                    prevTotalIn = rawIn; prevTotalCached = rawCached; prevTotalOut = rawOut;
+                    inp = Math.Max(0, dIn - dCached);
+                    cached = dCached;
+                    outp = dOut;
+                }
+                if (inp + outp + cached <= 0) continue;
+
+                var ts = ReadTimestamp(root, "timestamp") ?? fallbackUtc;
+                list.Add(new TokenUsageRecord(ts, currentModel, inp, outp, cached, 0, null, $"codex:{ts.ToUnixTimeMilliseconds()}:{idx}"));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>解析 Kimi Code CLI/桌面版 JSONL 会话日志。</summary>
+    public static List<TokenUsageRecord> ParseKimiJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        int idx = 0;
+        foreach (string line in lines)
+        {
+            idx++;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("usage", StringComparison.Ordinal)
+                && !line.Contains("token_usage", StringComparison.Ordinal)
+                && !line.Contains("input_other", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                JsonElement payload = root;
+                if (root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object
+                    && m.TryGetProperty("payload", out var mp) && mp.ValueKind == JsonValueKind.Object)
+                    payload = mp;
+                else if (root.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object)
+                    payload = p;
+
+                JsonElement usage = default;
+                if (payload.TryGetProperty("token_usage", out var tu) && tu.ValueKind == JsonValueKind.Object) usage = tu;
+                else if (payload.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object) usage = u;
+                else if (root.TryGetProperty("usage", out var ru) && ru.ValueKind == JsonValueKind.Object) usage = ru;
+                else continue;
+
+                long inp = ReadLong(usage, "input_other");
+                if (inp == 0) inp = ReadLong(usage, "input_tokens");
+                if (inp == 0) inp = ReadLong(usage, "prompt_tokens");
+                long cr = ReadLong(usage, "input_cache_read");
+                if (cr == 0) cr = ReadLong(usage, "cache_read_input_tokens");
+                long cw = ReadLong(usage, "input_cache_creation");
+                if (cw == 0) cw = ReadLong(usage, "cache_creation_input_tokens");
+                long outp = ReadLong(usage, "output");
+                if (outp == 0) outp = ReadLong(usage, "output_tokens");
+                if (outp == 0) outp = ReadLong(usage, "completion_tokens");
+                if (inp + outp + cr + cw <= 0) continue;
+
+                string model = ReadString(payload, "model") ?? ReadString(root, "model") ?? "kimi-for-coding";
+                var ts = ReadTimestamp(root, "timestamp") ?? ReadTimestamp(payload, "timestamp") ?? fallbackUtc;
+                string? dedup = ReadString(payload, "id") ?? ReadString(root, "id") ?? $"kimi:{ts.ToUnixTimeMilliseconds()}:{idx}";
+                list.Add(new TokenUsageRecord(ts, model, inp, outp, cr, cw, null, dedup));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>解析 ZCode rollout JSONL（~/.zcode/cli/rollout/model-io-*.jsonl）。</summary>
+    public static List<TokenUsageRecord> ParseZCodeRolloutJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        foreach (string line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("inputTokens", StringComparison.Ordinal)
+                && !line.Contains("outputTokens", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                if (!root.TryGetProperty("response", out var resp) || resp.ValueKind != JsonValueKind.Object) continue;
+                if (!resp.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) continue;
+
+                long inp = ReadLong(usage, "inputTokens");
+                long outp = ReadLong(usage, "outputTokens");
+                long cr = ReadLong(usage, "cacheReadTokens");
+                long cw = ReadLong(usage, "cacheWriteTokens");
+                if (inp + outp + cr + cw <= 0) continue;
+
+                string model = ReadString(resp, "modelId") ?? "unknown";
+                if (model == "unknown" && root.TryGetProperty("model", out var mObj) && mObj.ValueKind == JsonValueKind.Object)
+                    model = ReadString(mObj, "modelId") ?? "unknown";
+                string? dedup = ReadString(root, "requestId") ?? ReadString(resp, "responseId");
+                var ts = ReadTimestamp(root, "completedAt") ?? fallbackUtc;
+
+                list.Add(new TokenUsageRecord(ts, model, inp, outp, cr, cw, null, dedup));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>解析 OpenCode session_message/message 表的单条 data JSON。</summary>
+    public static TokenUsageRecord? ParseOpenCodeMessageRow(string id, long timeCreatedMs, string dataJson)
+    {
+        if (string.IsNullOrWhiteSpace(dataJson) || !dataJson.Contains("tokens", StringComparison.Ordinal))
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(dataJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("tokens", out var tok) || tok.ValueKind != JsonValueKind.Object) return null;
+
+            long inp = ReadLong(tok, "input");
+            long outp = ReadLong(tok, "output") + ReadLong(tok, "reasoning");
+            long cr = 0, cw = 0;
+            if (tok.TryGetProperty("cache", out var cache) && cache.ValueKind == JsonValueKind.Object)
+            {
+                cr = ReadLong(cache, "read");
+                cw = ReadLong(cache, "write");
+            }
+            if (inp + outp + cr + cw <= 0) return null;
+
+            string model = ReadString(root, "modelID") ?? ReadString(root, "model") ?? "unknown";
+            if (model == "unknown" && root.TryGetProperty("model", out var mObj) && mObj.ValueKind == JsonValueKind.Object)
+                model = ReadString(mObj, "modelID") ?? ReadString(mObj, "id") ?? "unknown";
+            double? cost = ReadDouble(root, "cost");
+            var ts = timeCreatedMs > 1_000_000_000_000L
+                ? DateTimeOffset.FromUnixTimeMilliseconds(timeCreatedMs)
+                : DateTimeOffset.FromUnixTimeSeconds(Math.Max(0, timeCreatedMs));
+
+            return new TokenUsageRecord(ts, model, inp, outp, cr, cw, cost, id);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>解析 Antigravity CLI `agy -p /usage` 输出中的配额窗口。</summary>
+    public static List<QuotaWindow> ParseAntigravityUsageText(string output)
+    {
+        var windows = new List<QuotaWindow>();
+        if (string.IsNullOrWhiteSpace(output)) return windows;
+        // 匹配常见行模式，例如 "Claude Sonnet 4.6: 35% used (resets in 4h 20m)" 或 "Gemini 3 Pro  82% remaining"
+        var rx = new Regex(@"(?<name>[A-Za-z0-9\u4e00-\u9fa5 ._\-/]{2,32})[:\s]+(?<pct>\d{1,3}(?:\.\d+)?)%\s*(?<mode>used|remaining|left|已用|剩余)?",
+            RegexOptions.IgnoreCase);
+        int order = 0;
+        foreach (string rawLine in output.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length < 4) continue;
+            var m = rx.Match(line);
+            if (!m.Success) continue;
+            if (!double.TryParse(m.Groups["pct"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                continue;
+            pct = Math.Clamp(pct, 0, 100);
+            string mode = m.Groups["mode"].Value.ToLowerInvariant();
+            double usedPct = mode is "remaining" or "left" or "剩余" ? 100.0 - pct : pct;
+            string name = m.Groups["name"].Value.Trim(' ', '-', '*', '•', ':');
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            windows.Add(new QuotaWindow
+            {
+                Key = $"agy_{order}",
+                Title = name,
+                UsedPercent = usedPct,
+                ValueText = $"{usedPct:0}%",
+                SuffixText = "已用",
+                SortOrder = order++,
+            });
+            if (windows.Count >= 4) break;
+        }
+        return windows;
+    }
+
+    /// <summary>汇总记录为今日 / 7日 / 30日与按模型明细（自动按 DedupKey 去重）。</summary>
+    public static TokenUsageSummary SummarizeRecords(
+        IEnumerable<TokenUsageRecord> records,
+        DateTime localNow,
+        ModelPricingCatalog pricing)
+    {
+        var todayStartLocal = localNow.Date;
+        var weekStartLocal = todayStartLocal.AddDays(-6);
+        var monthStartLocal = todayStartLocal.AddDays(-(MaxAgeDays - 1));
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        long tIn = 0, tOut = 0, tCr = 0, tCw = 0;
+        long wIn = 0, wOut = 0, wCr = 0, wCw = 0;
+        long mTok = 0;
+        double tCost = 0, wCost = 0, mCost = 0;
+        bool any = false;
+
+        var byModel = new Dictionary<string, ModelBucket>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rec in records)
+        {
+            if (!string.IsNullOrEmpty(rec.DedupKey) && !seen.Add(rec.DedupKey))
+                continue;
+
+            var localTime = rec.TimestampUtc.ToLocalTime().DateTime;
+            if (localTime < monthStartLocal) continue;
+
+            any = true;
+            string modelKey = string.IsNullOrWhiteSpace(rec.Model) ? "unknown" : rec.Model.Trim();
+            bool hasPrice = rec.RecordedCostUsd is >= 0;
+            double cost = 0;
+            if (rec.RecordedCostUsd is { } rc && double.IsFinite(rc) && rc >= 0)
+            {
+                cost = rc;
+            }
+            else if (pricing.TryResolve(modelKey, out var mp))
+            {
+                hasPrice = true;
+                cost = mp.EstimateCost(rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, rec.CacheWriteTokens);
+            }
+
+            long total = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens;
+            mTok += total;
+            mCost += cost;
+
+            if (!byModel.TryGetValue(modelKey, out var b))
+            {
+                b = new ModelBucket(modelKey);
+                byModel[modelKey] = b;
+            }
+            b.MonthTokens += total;
+            b.MonthCost += cost;
+            if (hasPrice) b.HasPricing = true;
+
+            if (localTime >= weekStartLocal)
+            {
+                wIn += rec.InputTokens; wOut += rec.OutputTokens;
+                wCr += rec.CacheReadTokens; wCw += rec.CacheWriteTokens;
+                wCost += cost;
+                b.WeekIn += rec.InputTokens; b.WeekOut += rec.OutputTokens;
+                b.WeekCr += rec.CacheReadTokens; b.WeekCw += rec.CacheWriteTokens;
+                b.WeekCost += cost;
+            }
+            if (localTime >= todayStartLocal)
+            {
+                tIn += rec.InputTokens; tOut += rec.OutputTokens;
+                tCr += rec.CacheReadTokens; tCw += rec.CacheWriteTokens;
+                tCost += cost;
+                b.TodayIn += rec.InputTokens; b.TodayOut += rec.OutputTokens;
+                b.TodayCr += rec.CacheReadTokens; b.TodayCw += rec.CacheWriteTokens;
+                b.TodayCost += cost;
+            }
+        }
+
+        if (!any) return TokenUsageSummary.Empty;
+
+        var rows = byModel.Values
+            .OrderByDescending(b => b.WeekTotal)
+            .ThenByDescending(b => b.MonthTokens)
+            .Select(b => new ModelUsageRow(
+                b.Model, b.TodayTotal, b.WeekTotal, b.MonthTokens,
+                b.TodayIn, b.TodayOut, b.TodayCr, b.TodayCw,
+                b.WeekIn, b.WeekOut, b.WeekCr, b.WeekCw,
+                b.TodayCost, b.WeekCost, b.MonthCost, b.HasPricing))
+            .ToArray();
+
+        return new TokenUsageSummary(
+            tIn, tOut, tCr, tCw, tCost,
+            wIn, wOut, wCr, wCw, wCost,
+            mTok, mCost, rows, true);
+    }
+
+    private sealed class ModelBucket(string model)
+    {
+        public string Model { get; } = model;
+        public long TodayIn, TodayOut, TodayCr, TodayCw;
+        public long WeekIn, WeekOut, WeekCr, WeekCw;
+        public long MonthTokens;
+        public double TodayCost, WeekCost, MonthCost;
+        public bool HasPricing;
+        public long TodayTotal => TodayIn + TodayOut + TodayCr + TodayCw;
+        public long WeekTotal => WeekIn + WeekOut + WeekCr + WeekCw;
+    }
+
+    private static long ReadLong(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out var el)) return 0;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long v)) return Math.Max(0, v);
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) && double.IsFinite(d)) return Math.Max(0, (long)d);
+        return 0;
+    }
+
+    private static double? ReadDouble(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) && double.IsFinite(d)) return d;
+        return null;
+    }
+
+    private static string? ReadString(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.String) return null;
+        return el.GetString();
+    }
+
+    private static DateTimeOffset? ReadTimestamp(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            if (DateTimeOffset.TryParse(el.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
+                return dt;
+        }
+        else if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long num) && num > 0)
+        {
+            return num > 1_000_000_000_000L
+                ? DateTimeOffset.FromUnixTimeMilliseconds(num)
+                : DateTimeOffset.FromUnixTimeSeconds(num);
+        }
+        return null;
+    }
+}
+
+/// <summary>按文件 LastWriteTimeUtc + Length 做增量缓存，避免重复解析未改动的历史 JSONL 文件。</summary>
+public sealed class SessionFileCache
+{
+    private readonly Dictionary<string, (DateTime MtimeUtc, long Length, List<TokenUsageRecord> Records)> _cache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
+
+    public List<TokenUsageRecord> ScanDirectory(
+        string rootDir,
+        string searchPattern,
+        Func<IEnumerable<string>, DateTimeOffset, List<TokenUsageRecord>> parser,
+        DateTimeOffset cutoffUtc)
+    {
+        var results = new List<TokenUsageRecord>();
+        if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir))
+            return results;
+
+        var opts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+
+        try
+        {
+            foreach (string path in Directory.EnumerateFiles(rootDir, searchPattern, opts))
+            {
+                FileInfo fi;
+                try { fi = new FileInfo(path); }
+                catch { continue; }
+                if (!fi.Exists || fi.Length == 0 || fi.LastWriteTimeUtc < cutoffUtc.UtcDateTime)
+                    continue;
+
+                List<TokenUsageRecord>? cached = null;
+                lock (_gate)
+                {
+                    if (_cache.TryGetValue(path, out var entry)
+                        && entry.MtimeUtc == fi.LastWriteTimeUtc
+                        && entry.Length == fi.Length)
+                        cached = entry.Records;
+                }
+
+                if (cached is null)
+                {
+                    try
+                    {
+                        // 以 FileShare.ReadWrite 方式只读打开，不阻塞正在写入会话的工具
+                        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var sr = new StreamReader(fs);
+                        var lines = ReadLines(sr);
+                        cached = parser(lines, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero));
+                        lock (_gate) _cache[path] = (fi.LastWriteTimeUtc, fi.Length, cached);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                }
+
+                results.AddRange(cached);
+            }
+        }
+        catch { }
+
+        return results;
+    }
+
+    private static IEnumerable<string> ReadLines(StreamReader sr)
+    {
+        while (sr.ReadLine() is { } line)
+            yield return line;
+    }
+}

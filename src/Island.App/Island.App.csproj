@@ -65,6 +65,7 @@
          .NET 默认按 UTF-8 解码会让中文电源计划名变乱码；.NET 8 不内置 GBK，
          必须引用 CodePagesEncodingProvider 才能 Encoding.GetEncoding(936)。 -->
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
   <!-- CPU/GPU 温度统一通过 LibreHardwareMonitorLib 0.9.6 + 微软签名 PawnIO 驱动读取，

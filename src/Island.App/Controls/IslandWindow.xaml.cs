@@ -27,7 +27,13 @@ public partial class IslandWindow : Window
     private readonly SystemMonitor _monitor;
     private readonly Services.WeatherService _weather = new();
     private readonly Services.MediaService _media = new();
+    private readonly Services.WinSecretStore _aiSecrets = new();
+    private readonly Services.SqliteReadOnlyRunner _aiSqlite = new();
+    private readonly AiQuotaEngine _aiQuota;
+    private int _lastAiQuotaWanted = -1;
     private readonly double[] _audioBars = new double[16];
+    public AiQuotaEngine AiQuota => _aiQuota;
+    public ISecretStore AiSecrets => _aiSecrets;
     public event Action? OpenSettingsRequested;
     private readonly DispatcherTimer _frame;
     // 帧计时：用真实时间差推进弹簧（固定 dt 会让空闲档动画慢 6 倍）
@@ -94,8 +100,11 @@ public partial class IslandWindow : Window
         _settings = settings;
         _monitor = new SystemMonitor(settings.MonitorIntervalMs);
         _monitor.PreferredNicId = settings.PreferredNetwork;   // 恢复手动网卡选择
+        _aiQuota = new AiQuotaEngine(_aiSecrets, _aiSqlite);
 
         InitializeComponent();
+
+        InitAiQuota();
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
@@ -201,6 +210,7 @@ public partial class IslandWindow : Window
 
     private static string PageNameFromIndex(int idx) => idx switch
     {
+        ExpandedPanel.QuotaPageIndex => "quota",
         ExpandedPanel.MediaPageIndex => "media",
         ExpandedPanel.ShelfPageIndex => "clips",
         ExpandedPanel.DevicesPageIndex => "devices",
@@ -210,6 +220,7 @@ public partial class IslandWindow : Window
 
     private static int PageIndexFromName(string? name) => name switch
     {
+        "quota" => ExpandedPanel.QuotaPageIndex,
         "media" => ExpandedPanel.MediaPageIndex,
         "clips" => ExpandedPanel.ShelfPageIndex,
         "devices" => ExpandedPanel.DevicesPageIndex,
@@ -250,7 +261,7 @@ public partial class IslandWindow : Window
             else if (id == HotkeyViewId)
             {
                 if (_focusFade) { _focusFade = false; Opacity = 1.0; }
-                string[] coreViews = { "clock", "combo", "dash", "media", "pet" };
+                string[] coreViews = { "clock", "combo", "dash", "ai", "media", "pet" };
                 int cur = Array.IndexOf(coreViews, _userCompactView);
                 SetCompactView(coreViews[(cur + 1) % coreViews.Length]);
                 handled = true;
@@ -377,6 +388,7 @@ public partial class IslandWindow : Window
         Services.DeviceService.Updated -= OnDevicesUpdated;
         _volume.Changed -= OnVolumeChanged;
         _thermal.Updated -= OnThermalUpdated;
+        _aiQuota.Updated -= OnAiQuotaUpdated;
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }   // 解绑温度回调（服务长驻，不解绑会一直持有已关闭的窗口）
         LostMouseCapture -= OnLostMouseCapture;
         islandCanvas.ToolTipOpening -= OnTempToolTipOpening;
@@ -393,6 +405,7 @@ public partial class IslandWindow : Window
         _thermal.Dispose();
         _media.Dispose();
         _weather.Dispose();
+        _aiQuota.Dispose();
         _settings.CompactView = _userCompactView;
         _settings.Save();
     }
@@ -711,6 +724,68 @@ public partial class IslandWindow : Window
             _lastDevicesWanted = wantDevices ? 1 : 0;
             Services.DeviceService.SetWanted(wantDevices);
         }
+
+        // AI 额度与统计（严格按需省电模式）：仅当展开「额度」页或收起态查看 ai 胶囊时才激活，离开零后台消耗
+        bool wantAiQuota = (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
+            || (!_expanded && compactView == "ai");
+        if (_lastAiQuotaWanted != (wantAiQuota ? 1 : 0))
+        {
+            _lastAiQuotaWanted = wantAiQuota ? 1 : 0;
+            _aiQuota.SetActive(wantAiQuota);
+        }
+    }
+
+    private void InitAiQuota()
+    {
+        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+        if (cols.Count == 0)
+        {
+            cols = AiQuotaEngine.DetectDefaultColumns();
+            _settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(cols);
+        }
+        _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+        _aiQuota.Updated += OnAiQuotaUpdated;
+        expandedPanel.AiQuotaView.RefreshRequested += () => _ = _aiQuota.RefreshAsync(manual: true);
+        SyncAiQuotaDisplayPrefs();
+        OnAiQuotaUpdated(_aiQuota.GetSnapshots());
+    }
+
+    public void ApplyAiQuotaConfig()
+    {
+        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+        _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+        SyncAiQuotaDisplayPrefs();
+        if (_lastAiQuotaWanted == 1)
+            _ = _aiQuota.RefreshAsync(manual: true);
+        else
+            OnAiQuotaUpdated(_aiQuota.GetSnapshots());
+    }
+
+    private void SyncAiQuotaDisplayPrefs()
+    {
+        islandCanvas.AiShowRemaining = _settings.AiQuotaShowRemaining;
+        islandCanvas.AiNestedRings = _settings.AiQuotaNestedRings;
+        islandCanvas.AiRingLetters = _settings.AiQuotaRingLetters;
+        expandedPanel.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
+        islandCanvas.ResetCompactMeasure();
+        islandCanvas.InvalidateVisual();
+        expandedPanel.AiQuotaView.InvalidateVisual();
+    }
+
+    private void OnAiQuotaUpdated(IReadOnlyList<QuotaColumnSnapshot> snaps)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            islandCanvas.AiQuotaSnapshots = snaps;
+            expandedPanel.AiQuotaView.Snapshots = snaps;
+            if (islandCanvas.CompactView == "ai")
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.InvalidateVisual();
+            }
+            if (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
+                expandedPanel.AiQuotaView.InvalidateVisual();
+        });
     }
 
     private static long ComputePluginDirStamp(string dir)
@@ -734,6 +809,9 @@ public partial class IslandWindow : Window
         {
             case ExpandedPanel.MonitorPageIndex:
                 expandedPanel.Monitor.InvalidateVisual();
+                break;
+            case ExpandedPanel.QuotaPageIndex:
+                expandedPanel.AiQuotaView.InvalidateVisual();
                 break;
             case ExpandedPanel.MediaPageIndex:
                 expandedPanel.MediaView.InvalidateVisual();
@@ -1693,10 +1771,12 @@ public partial class IslandWindow : Window
         {
             islandCanvas.Palette = _palette;
             expandedPanel.Monitor.Palette = _palette;
+            expandedPanel.AiQuotaView.Palette = _palette;
             expandedPanel.MediaView.Palette = _palette;
             expandedPanel.DevicesView.Palette = _palette;
             islandCanvas.InvalidateVisual();
             expandedPanel.Monitor.InvalidateVisual();
+            expandedPanel.AiQuotaView.InvalidateVisual();
             expandedPanel.MediaView.InvalidateVisual();
             expandedPanel.DevicesView.InvalidateVisual();
         }

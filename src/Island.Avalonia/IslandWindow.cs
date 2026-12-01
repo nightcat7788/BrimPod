@@ -36,6 +36,7 @@ public sealed class IslandWindow : Window
     private double ExpandHeight => _canvas.Page switch
     {
         "monitor" => 42 + 181 + 12 + 156 + 30 + 34,   // 页签 + 上排(3行×44+间距) + 间距 + 下排 + 状态行 + 边距
+        "quota" => 420,                               // AI 额度与统计页（与 Windows 展开面板高度一致）
         "media" => 42 + 210 + 24,                     // 页签 + 媒体封面与频谱控制区 + 边距
         "clips" => Math.Max(42 + 3 * 30 + 30, 42 + Math.Ceiling(_canvas.Clips.Count / 2.0) * 30 + 30)
                    + (_canvas.StagedFiles.Count > 0 ? Math.Min(3, _canvas.StagedFiles.Count) * 24 + 28 : 0),
@@ -114,6 +115,9 @@ public sealed class IslandWindow : Window
     private readonly ClipboardHistory _clips = new();
     private readonly MacMediaService _media = new();
     private readonly MacFileTray _fileTray = new();
+    private readonly MacSecretStore _aiSecrets = new();
+    private readonly Island.App.Services.SqliteReadOnlyRunner _aiSqlite = new();
+    private readonly AiQuotaEngine _aiQuota;
     private readonly double[] _audioBars = new double[16];
     private const int PetPhaseSec = 10, ComboPhaseSec = 30;
 
@@ -133,6 +137,9 @@ public sealed class IslandWindow : Window
         // 才能让 NSWindow 进入 full-size content view + 逐像素透明（与 iOS 灵动岛同视觉）。
         ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
         ExtendClientAreaTitleBarHeightHint = -1;
+
+        _aiQuota = new AiQuotaEngine(_aiSecrets, _aiSqlite);
+        InitMacAiQuota();
 
         // 弹簧初值按初始视图尺寸直接到位（否则从 550 宽慢慢收缩）
         var s0 = ViewSize(_canvas.View);
@@ -292,6 +299,7 @@ public sealed class IslandWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (_canvas.HandleQuotaPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleMediaPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleMonitorPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleScreenPress(pos0)) { e.Handled = true; return; }
@@ -663,8 +671,8 @@ public sealed class IslandWindow : Window
             _autoCycle = _settings.AutoCycleViews;
             _canvas.Pet.Style = _settings.PetStyle;
             Console.Error.WriteLine($"[startup] view={cv} pinned={_viewPinned} page={_settings.LastPage} cycle={_autoCycle} pet={_canvas.Pet.Style}");
-            if (_settings.LastPage is "monitor" or "media" or "clips" or "screens" or "devices") _canvas.Page = _settings.LastPage;
-            if (cv is "dash" or "combo" or "clock" or "media" or "pet") SetView(cv);
+            if (_settings.LastPage is "monitor" or "quota" or "media" or "clips" or "screens" or "devices") _canvas.Page = _settings.LastPage;
+            if (cv is "dash" or "combo" or "clock" or "ai" or "media" or "pet") SetView(cv);
         }
         catch { /* 读不到用默认 */ }
 
@@ -1021,6 +1029,47 @@ public sealed class IslandWindow : Window
 
         // 媒体控制与律动频谱：展开媒体页或收起媒体胶囊时按需启用
         _media.SetWanted((expanded && page == "media") || (!expanded && view == "media"));
+
+        // AI 额度与统计（严格按需省电模式）：仅当展开「额度」页或收起态查看 ai 胶囊时激活
+        _aiQuota.SetActive((expanded && page == "quota") || (!expanded && view == "ai"));
+    }
+
+    private void InitMacAiQuota()
+    {
+        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+        if (cols.Count == 0)
+        {
+            cols = AiQuotaEngine.DetectDefaultColumns();
+            _settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(cols);
+        }
+        _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+        _aiQuota.Updated += snaps => Dispatcher.UIThread.Post(() =>
+        {
+            _canvas.AiQuotaSnapshots = snaps;
+            if (!_expanded && _canvas.View == "ai") RefreshCollapsedWidth();
+        });
+        _canvas.QuotaRefreshRequested += () => _ = _aiQuota.RefreshAsync(manual: true);
+        SyncMacAiQuotaDisplay();
+        _canvas.AiQuotaSnapshots = _aiQuota.GetSnapshots();
+    }
+
+    private void ApplyMacAiQuotaConfig()
+    {
+        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+        _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+        SyncMacAiQuotaDisplay();
+        if (_aiQuota.IsActive)
+            _ = _aiQuota.RefreshAsync(manual: true);
+        else
+            _canvas.AiQuotaSnapshots = _aiQuota.GetSnapshots();
+    }
+
+    private void SyncMacAiQuotaDisplay()
+    {
+        _canvas.AiShowRemaining = _settings.AiQuotaShowRemaining;
+        _canvas.AiNestedRings = _settings.AiQuotaNestedRings;
+        _canvas.AiRingLetters = _settings.AiQuotaRingLetters;
+        if (!_expanded && _canvas.View == "ai") RefreshCollapsedWidth();
     }
 
     private bool _petHoverOnly;
@@ -1268,6 +1317,7 @@ public sealed class IslandWindow : Window
             // 时钟胶囊：时间 + 日期 + 天气。宽度按实际内容实测，避免固定宽度留大片空白
             // 第五十八轮压缩：combo 高度 44→38（内容实测：22px 环 + 17px 数字，38px 已够用）
             "clock" => (_canvas.MeasureClockWidth(), 46),
+            "ai" => (_canvas.MeasureAiQuotaWidth(), 44),
             "media" => (_canvas.MeasureMediaWidth(), 44),
             "pet" => (110, 44),
             // 信息胶囊：时间 + 4 个表盘 + 3 个温度 + 网速。宽度实测（原来固定 440，加了读数会溢出）
@@ -1285,14 +1335,16 @@ public sealed class IslandWindow : Window
         _canvas.MarkDirty();
     }
 
-    private static readonly string[] Views = { "clock", "combo", "dash", "media", "pet" };
+    private static readonly string[] Views = { "clock", "combo", "dash", "ai", "media", "pet" };
 
     private void OnWheel(object? sender, PointerWheelEventArgs e)
     {
-        // 展开态：剪贴板页用滚轮滚动列表（展开时本来就不切视图，滚轮闲着也是闲着）
+        // 展开态：剪贴板页用滚轮滚动列表，额度页滚轮翻页
         if (_expanded)
         {
             if (_canvas.Page == "clips" && _canvas.ScrollClips(e.Delta.Y * 40))
+                e.Handled = true;
+            else if (_canvas.Page == "quota" && _canvas.ScrollQuotaPage(e.Delta.Y))
                 e.Handled = true;
             return;
         }
@@ -2351,6 +2403,9 @@ public sealed class IslandWindow : Window
                 SetAlwaysOnTop = on => { _alwaysOnTop = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.AlwaysOnTop = on); },
                 SetClickThrough = on => { _clickThrough = on; ApplyClickThrough(); UpdateSetting(s => s.ClickThrough = on); },
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
+                AiQuota = _aiQuota,
+                AiSecrets = _aiSecrets,
+                ApplyAiQuotaConfig = () => { _settings.RequestSave(); ApplyMacAiQuotaConfig(); },
             });
             win.Show(this);
         }
@@ -2378,6 +2433,7 @@ public sealed class IslandWindow : Window
             menu.Items.Add(Item("时间胶囊", () => UserPickedView("clock")));
             menu.Items.Add(Item("信息胶囊", () => UserPickedView("combo")));
             menu.Items.Add(Item("仪表盘", () => UserPickedView("dash")));
+            menu.Items.Add(Item("AI 额度", () => UserPickedView("ai")));
             menu.Items.Add(Item("媒体律动", () => UserPickedView("media")));
             menu.Items.Add(Item("小形象", () => UserPickedView("pet")));
             // Mac 功能开关：显示器控制（内置月光功能，无需另装/另启动）
@@ -2489,7 +2545,7 @@ public sealed class IslandWindow : Window
             // 三种收起视图本来就有，但此前用户无法切换 —— 这里给出入口。
             var styleMenu = new NativeMenu();
             var styleItems = new List<(string Name, string Label, NativeMenuItem Item)>();
-            foreach (var (n, label) in new[] { ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("media", "媒体律动"), ("pet", "小形象") })
+            foreach (var (n, label) in new[] { ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("ai", "AI 额度"), ("media", "媒体律动"), ("pet", "小形象") })
             {
                 var mi = new NativeMenuItem(label) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _canvas.View == n };
                 mi.Click += (_, _) => UserPickedView(n);   // 落盘 + 记录手选
@@ -2740,6 +2796,7 @@ public sealed class IslandWindow : Window
         }
         _autoFollow?.Dispose();
         _weather.Dispose();
+        _aiQuota.Dispose();
         if (_tray is not null)
         {
             _tray.IsVisible = false;

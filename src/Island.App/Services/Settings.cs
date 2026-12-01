@@ -56,6 +56,13 @@ public sealed class Settings : IDisposable
     public bool PetHoverOnly { get; set; } = false;
     public bool CapsuleDefaultV3 { get; set; } = true;
 
+    // AI 开发工具额度与本地统计配置（仅存结构化元数据，严禁明文保存 API 密钥/Cookie/Token）
+    public string AiQuotaColumnsJson { get; set; } = "";
+    public bool AiQuotaShowRemaining { get; set; } = false;
+    public bool AiQuotaNestedRings { get; set; } = true;
+    public bool AiQuotaRingLetters { get; set; } = true;
+    public string AiQuotaCustomPricesJson { get; set; } = "";
+
     /// <summary>当前应用语义化版本号（从程序集 InformationalVersion 读取，避免手写版本号漂移）。</summary>
     public static string AppVersion { get; } = ReadAppVersion();
 
@@ -91,7 +98,7 @@ public sealed class Settings : IDisposable
     public static readonly string[] EdgeValues = { "top", "bottom", "left", "right" };
     public static readonly string[] ExpandModeValues = { "hover", "always", "never" };
     public static readonly string[] CompactViewValues =
-        { "clock", "combo", "dash", "media", "pet", "monitor", "devices", "clipboard", "window" };
+        { "clock", "combo", "dash", "ai", "media", "pet", "monitor", "devices", "clipboard", "window" };
 
     private const int MonitorIntervalMinMs = 250;
     private const int MonitorIntervalMaxMs = 10000;
@@ -273,6 +280,11 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(ClipboardRetention), out string clipRetention)
             && ClipboardHistoryRetentionValues.Contains(clipRetention)) ClipboardRetention = clipRetention;
         if (TryReadField(root, nameof(CapsuleDefaultV3), out bool capV3)) CapsuleDefaultV3 = capV3;
+        if (TryReadField(root, nameof(AiQuotaColumnsJson), out string aiCols)) AiQuotaColumnsJson = aiCols;
+        if (TryReadField(root, nameof(AiQuotaShowRemaining), out bool aiRem)) AiQuotaShowRemaining = aiRem;
+        if (TryReadField(root, nameof(AiQuotaNestedRings), out bool aiNested)) AiQuotaNestedRings = aiNested;
+        if (TryReadField(root, nameof(AiQuotaRingLetters), out bool aiLetters)) AiQuotaRingLetters = aiLetters;
+        if (TryReadField(root, nameof(AiQuotaCustomPricesJson), out string aiPrices)) AiQuotaCustomPricesJson = aiPrices;
 
         // 一次性平滑迁移：对齐悬浮圆角信息胶囊（03:08 [C]% [M]% [G]% [D]% │ [C]° [G]° [B]% │ ↓ ↑），
         // 仅在未手动固定视图时迁移，避免覆盖用户明确锁定的视图选择。

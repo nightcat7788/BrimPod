@@ -25,6 +25,7 @@
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="10.0.2" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
   <!-- 与 Windows 版共享：数据模型 / 配额（纯 .NET 跨平台）/ 弹簧 / Windows 采样器 -->
@@ -37,6 +38,10 @@
     <Compile Include="..\Island.Core\Monitoring\IslandMotion.cs" Link="Merged\IslandMotion.cs" />
     <Compile Include="..\Island.Core\Monitoring\LyricsEngine.cs" Link="Merged\LyricsEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\JsonPluginEngine.cs" Link="Merged\JsonPluginEngine.cs" />
+    <Compile Include="..\Island.Core\Monitoring\AiQuotaModels.cs" Link="Merged\AiQuotaModels.cs" />
+    <Compile Include="..\Island.Core\Monitoring\ModelPricingCatalog.cs" Link="Merged\ModelPricingCatalog.cs" />
+    <Compile Include="..\Island.Core\Monitoring\LocalSessionParsers.cs" Link="Merged\LocalSessionParsers.cs" />
+    <Compile Include="..\Island.Core\Monitoring\AiQuotaEngine.cs" Link="Merged\AiQuotaEngine.cs" />
     <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
     <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
     <!-- 采样层通配符 PDH 查询器（SystemMonitor/GpuUsageReader 依赖它，必须一起链进来，
@@ -50,6 +55,7 @@
     <!-- 天气/设置是纯 .NET（Open-Meteo + JSON），跨平台直接复用 -->
     <Compile Include="..\Island.App\Services\WeatherService.cs" Link="Merged\WeatherService.cs" />
     <Compile Include="..\Island.App\Services\Settings.cs" Link="Merged\Settings.cs" />
+    <Compile Include="..\Island.App\Services\SqliteReadOnlyRunner.cs" Link="Merged\SqliteReadOnlyRunner.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -56,6 +56,7 @@ RunSuite(nameof(ScreenContextTests), () => ScreenContextTests.Run(Check));
 RunSuite(nameof(MotionPhysicsTests), () => MotionPhysicsTests.Run(Check));
 RunSuite(nameof(LyricsEngineTests), () => LyricsEngineTests.Run(Check));
 RunSuite(nameof(JsonPluginEngineTests), () => JsonPluginEngineTests.Run(Check));
+RunSuite(nameof(AiQuotaTests), () => AiQuotaTests.Run(Check));
 
 if (failures.Count > 0)
 {
