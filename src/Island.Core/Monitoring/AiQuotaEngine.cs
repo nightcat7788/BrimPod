@@ -787,27 +787,27 @@ public sealed class AiQuotaEngine : IDisposable
     private async Task<QuotaFetchResult> FetchAntigravityQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
     {
         bool running = IsProcessRunning("Antigravity") || IsProcessRunning("antigravity");
-        if (running && !col.CliProbeEnabled)
+        bool canUseCli = col.OnlineEnabled && (col.CliProbeEnabled || IsAgyInstalled());
+        if (!canUseCli)
         {
-            return new QuotaFetchResult(true, "运行中", "Antigravity 桌面/IDE",
-                new[]
-                {
-                    new QuotaWindow
+            if (running)
+            {
+                return new QuotaFetchResult(true, "运行中", "Antigravity 桌面/IDE",
+                    new[]
                     {
-                        Key = "agy_status",
-                        Title = "桌面版状态",
-                        ValueText = "已连接",
-                        SuffixText = "可开启 CLI 读取配额",
-                        SortOrder = 0,
+                        new QuotaWindow
+                        {
+                            Key = "agy_status",
+                            Title = "桌面版状态",
+                            ValueText = "已连接",
+                            SuffixText = col.OnlineEnabled ? "安装 agy CLI 后自动读取配额" : "已关闭 CLI 配额探测",
+                            SortOrder = 0,
+                        },
                     },
-                },
-                "桌面版运行中（设置可开启 agy CLI 探测）");
-        }
-
-        if (!col.CliProbeEnabled)
-        {
+                    col.OnlineEnabled ? "桌面版运行中（安装 agy CLI 后自动读取）" : "已关闭 CLI 配额探测");
+            }
             return new QuotaFetchResult(false, "", "Antigravity", Array.Empty<QuotaWindow>(),
-                "未运行", "Antigravity 未运行；可在设置中开启「通过 agy CLI 读取」（>=5分钟冷却）");
+                "未运行", "Antigravity 未运行且未检测到 agy CLI");
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -827,6 +827,21 @@ public sealed class AiQuotaEngine : IDisposable
                 "未解析到配额", "agy -p /usage 未返回可识别的额度行");
 
         return new QuotaFetchResult(true, "Antigravity", "agy CLI", windows, "正常");
+    }
+
+    public static bool IsAgyInstalled()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string localBin = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "agy", "bin", "agy.exe");
+            return File.Exists(localBin);
+        }
+        string unixBin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".local", "bin", "agy");
+        return File.Exists(unixBin);
     }
 
     private static string ResolveAgyBinary()

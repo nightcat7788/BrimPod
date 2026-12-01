@@ -35,6 +35,7 @@ public partial class IslandWindow : Window
     public AiQuotaEngine AiQuota => _aiQuota;
     public ISecretStore AiSecrets => _aiSecrets;
     public event Action? OpenSettingsRequested;
+    public event Action<string>? OpenSettingsPageRequested;
     private readonly DispatcherTimer _frame;
     // 帧计时：用真实时间差推进弹簧（固定 dt 会让空闲档动画慢 6 倍）
     private readonly System.Diagnostics.Stopwatch _frameClock = System.Diagnostics.Stopwatch.StartNew();
@@ -118,6 +119,7 @@ public partial class IslandWindow : Window
 
         expandedPanel.CloseRequested += () => SetExpanded(false);   // 顶栏 ✕
         expandedPanel.SettingsRequested += () => OpenSettingsRequested?.Invoke(); // 顶栏 ⚙
+        expandedPanel.AiQuotaSettingsRequested += () => OpenSettingsPageRequested?.Invoke("aiquota"); // 额度页「配置」直达 AI 额度设置
         expandedPanel.PageSelected += idx =>
         {
             _settings.LastPage = PageNameFromIndex(idx);

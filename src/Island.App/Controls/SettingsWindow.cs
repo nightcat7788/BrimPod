@@ -104,7 +104,7 @@ public sealed class SettingsWindow : Window
     private static readonly (string Id, string Glyph, string Label)[] Nav =
         { ("appearance", "◐", "外观"), ("behavior", "⚡", "行为"), ("content", "▦", "内容"), ("aiquota", "◈", "AI 额度"), ("system", "⚙", "系统") };
 
-    public SettingsWindow(Settings settings, Palette palette, Host host)
+    public SettingsWindow(Settings settings, Palette palette, Host host, string initialPage = "appearance")
     {
         _settings = settings;
         _p = palette;
@@ -204,7 +204,7 @@ public sealed class SettingsWindow : Window
         Loaded += (_, _) => ShowSaveError();
 
         Content = shell;
-        ShowPage("appearance");
+        ShowPage(_pages.ContainsKey(initialPage) ? initialPage : "appearance");
         _ready = true;
     }
 
@@ -693,10 +693,11 @@ public sealed class SettingsWindow : Window
             v => { _settings.AiQuotaRingLetters = v; _settings.RequestSave(); _host.ApplyAiQuotaConfig(); }, last: true));
         panel.Children.Add(disp);
 
-        // 2. 列配置列表（配额来源与统计应用解耦）
-        var colsCard = Card("监控列配置（每页并排 4 列，超 4 列支持翻页）");
+        // 2. 列配置列表（折叠行设计：8 个工具一眼全可见，点「编辑」展开该列详情）
+        var colsCard = Card("监控列配置（每页并排 4 列，点「编辑」展开单列配置）");
         var colsHost = new StackPanel();
         var topActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        string? expandedColId = null;
 
         void RebuildColumnsUi()
         {
@@ -709,38 +710,44 @@ public sealed class SettingsWindow : Window
                 int idx = i;
                 var col = columns[idx];
                 var desc = AiToolCatalog.Find(col.QuotaSource);
+                bool isOpen = expandedColId == col.Id;
                 var box = new Border
                 {
                     CornerRadius = new CornerRadius(8),
                     Background = BrushOf(_p.Surface),
-                    BorderBrush = BrushOf(_p.Track),
+                    BorderBrush = BrushOf(isOpen ? _p.Accent : _p.Track),
                     BorderThickness = new Thickness(1),
-                    Padding = new Thickness(10, 8, 10, 8),
-                    Margin = new Thickness(0, 0, 0, 8),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 6),
                 };
                 var sp = new StackPanel();
 
-                // 首行：标题 + 上移/下移/测试/删除
-                var hdr = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                // 首行：标题 + 展开编辑 / 上移 / 下移 / 测试 / 删除
+                var hdr = new DockPanel();
                 var btns = new StackPanel { Orientation = Orientation.Horizontal };
                 DockPanel.SetDock(btns, Dock.Right);
 
+                var statusTb = new TextBlock { FontSize = 10.5, Foreground = BrushOf(_p.TextDim), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+
+                var btnEdit = OutlineButton(isOpen ? "收起 ▴" : "编辑 ▾", _p.Accent);
+                btnEdit.Padding = new Thickness(8, 2, 8, 2);
+                btnEdit.Margin = new Thickness(0, 0, 4, 0);
+                btnEdit.Click += (_, _) => { expandedColId = isOpen ? null : col.Id; RebuildColumnsUi(); };
+
                 var btnUp = OutlineButton("↑", _p.TextDim);
-                btnUp.Padding = new Thickness(7, 2, 7, 2);
-                btnUp.Margin = new Thickness(0, 0, 4, 0);
+                btnUp.Padding = new Thickness(6, 2, 6, 2);
+                btnUp.Margin = new Thickness(0, 0, 3, 0);
                 btnUp.IsEnabled = idx > 0;
                 btnUp.Click += (_, _) => { (columns[idx - 1], columns[idx]) = (columns[idx], columns[idx - 1]); SaveColumns(); RebuildColumnsUi(); };
 
                 var btnDown = OutlineButton("↓", _p.TextDim);
-                btnDown.Padding = new Thickness(7, 2, 7, 2);
+                btnDown.Padding = new Thickness(6, 2, 6, 2);
                 btnDown.Margin = new Thickness(0, 0, 4, 0);
                 btnDown.IsEnabled = idx + 1 < columns.Count;
                 btnDown.Click += (_, _) => { (columns[idx + 1], columns[idx]) = (columns[idx], columns[idx + 1]); SaveColumns(); RebuildColumnsUi(); };
 
-                var statusTb = new TextBlock { FontSize = 10.5, Foreground = BrushOf(_p.TextDim), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
-
-                var btnTest = OutlineButton("测试连接", _p.Accent);
-                btnTest.Padding = new Thickness(8, 2, 8, 2);
+                var btnTest = OutlineButton("测试", _p.Accent);
+                btnTest.Padding = new Thickness(7, 2, 7, 2);
                 btnTest.Margin = new Thickness(0, 0, 4, 0);
                 btnTest.Click += async (_, _) =>
                 {
@@ -754,7 +761,7 @@ public sealed class SettingsWindow : Window
                 };
 
                 var btnDel = OutlineButton("删除", _p.Up);
-                btnDel.Padding = new Thickness(8, 2, 8, 2);
+                btnDel.Padding = new Thickness(7, 2, 7, 2);
                 btnDel.Click += (_, _) =>
                 {
                     _host.AiQuota?.DeleteColumnSecrets(col.Id);
@@ -763,6 +770,7 @@ public sealed class SettingsWindow : Window
                     RebuildColumnsUi();
                 };
 
+                btns.Children.Add(btnEdit);
                 btns.Children.Add(btnUp);
                 btns.Children.Add(btnDown);
                 btns.Children.Add(btnTest);
@@ -775,6 +783,18 @@ public sealed class SettingsWindow : Window
                     Foreground = BrushOf(_p.Text), VerticalAlignment = VerticalAlignment.Center,
                 });
                 sp.Children.Add(hdr);
+
+                if (!isOpen)
+                {
+                    sp.Children.Add(statusTb);
+                    box.Child = sp;
+                    colsHost.Children.Add(box);
+                    continue;
+                }
+
+                // 展开详情区
+                var detailSep = new Border { Height = 1, Background = BrushOf(_p.Track), Margin = new Thickness(0, 6, 0, 6), Opacity = 0.5 };
+                sp.Children.Add(detailSep);
 
                 // 配额来源 / 统计应用
                 var g1 = new Grid { Margin = new Thickness(0, 0, 0, 6) };
@@ -952,28 +972,18 @@ public sealed class SettingsWindow : Window
 
                 if (col.QuotaSource is AiToolCatalog.Claude or AiToolCatalog.Codex)
                 {
-                    var onlineChk = new CheckBox
-                    {
-                        Content = "联网获取账户额度（关闭后仅统计本地会话 Token）",
-                        IsChecked = col.OnlineEnabled, Foreground = BrushOf(_p.TextDim), FontSize = 11,
-                        Margin = new Thickness(0, 2, 0, 2),
-                    };
-                    onlineChk.Checked += (_, _) => { col.OnlineEnabled = true; SaveColumns(); };
-                    onlineChk.Unchecked += (_, _) => { col.OnlineEnabled = false; SaveColumns(); };
-                    sp.Children.Add(onlineChk);
+                    sp.Children.Add(ToggleRow("联网获取账户额度（关闭后仅统计本地会话 Token）", col.OnlineEnabled,
+                        v => { col.OnlineEnabled = v; SaveColumns(); }, last: true));
                 }
 
                 if (col.QuotaSource == AiToolCatalog.Antigravity)
                 {
-                    var cliChk = new CheckBox
-                    {
-                        Content = "允许通过 agy CLI 读取配额（运行 agy -p /usage，冷却 >= 5 分钟）",
-                        IsChecked = col.CliProbeEnabled, Foreground = BrushOf(_p.TextDim), FontSize = 11,
-                        Margin = new Thickness(0, 2, 0, 2),
-                    };
-                    cliChk.Checked += (_, _) => { col.CliProbeEnabled = true; SaveColumns(); };
-                    cliChk.Unchecked += (_, _) => { col.CliProbeEnabled = false; SaveColumns(); };
-                    sp.Children.Add(cliChk);
+                    bool agyFound = AiQuotaEngine.IsAgyInstalled();
+                    string agyLbl = agyFound
+                        ? "通过 agy CLI 读取配额（已检测到本机 agy，冷却 >= 5 分钟）"
+                        : "允许通过 agy CLI 读取配额（需先安装 agy CLI，冷却 >= 5 分钟）";
+                    sp.Children.Add(ToggleRow(agyLbl, col.OnlineEnabled && (col.CliProbeEnabled || agyFound),
+                        v => { col.OnlineEnabled = v; col.CliProbeEnabled = v; SaveColumns(); }, last: true));
                 }
 
                 if (!string.IsNullOrEmpty(desc.Hint))

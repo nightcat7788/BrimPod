@@ -59,6 +59,7 @@ public partial class ExpandedPanel : UserControl
 
     public event Action? CloseRequested;
     public event Action? SettingsRequested;
+    public event Action? AiQuotaSettingsRequested;
     public event Action<int>? PageSelected;
     public event Action<string>? DisplayPreferencesChanged;
 
@@ -95,7 +96,7 @@ public partial class ExpandedPanel : UserControl
         _pageIcons = new[] { icoMonitor, icoQuota, icoMedia, icoShelf, icoDevices, icoControl };
         _pageLabels = new[] { lblMonitor, lblQuota, lblMedia, lblShelf, lblDevices, lblControl };
         _pages = new UIElement[] { monitorPage, aiQuotaPage, mediaPage, pageShelf, pageDevices, pageControl };
-        aiQuotaPage.SettingsRequested += () => SettingsRequested?.Invoke();
+        aiQuotaPage.SettingsRequested += () => AiQuotaSettingsRequested?.Invoke();
         _filterBtns = new[] { fltAll, fltCommon, fltLink, fltCode };
         SelectPage(0);
         SyncFilterButtons("all");

@@ -367,7 +367,12 @@ public sealed class MacSettingsWindow : Window
                 }
 
                 if (col.QuotaSource == AiToolCatalog.Antigravity)
-                    inner.Children.Add(Row("允许 agy CLI 读取(>=5分)", Switch(col.CliProbeEnabled, v => { col.CliProbeEnabled = v; SaveAiCols(); })));
+                {
+                    bool agyFound = AiQuotaEngine.IsAgyInstalled();
+                    inner.Children.Add(Row(
+                        agyFound ? "通过 agy CLI 读取配额(已检测到 agy)" : "允许通过 agy CLI 读取(>=5分)",
+                        Switch(col.OnlineEnabled && (col.CliProbeEnabled || agyFound), v => { col.OnlineEnabled = v; col.CliProbeEnabled = v; SaveAiCols(); })));
+                }
 
                 if (!string.IsNullOrEmpty(statusTb.Text) || true)
                     inner.Children.Add(statusTb);

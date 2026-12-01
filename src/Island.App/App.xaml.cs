@@ -181,7 +181,8 @@ public partial class App : Application
         Step("创建并显示岛体窗口", () =>
         {
             _island = new IslandWindow(_settings);
-            _island.OpenSettingsRequested += ShowSettingsWindow;
+            _island.OpenSettingsRequested += () => ShowSettingsWindow();
+            _island.OpenSettingsPageRequested += page => ShowSettingsWindow(page);
             // 非管理员运行时，监控页温度位显示"需管理员"提示（温度链路需管理员 + PawnIO）
             _island.MonitorTempNeedAdmin = !IsElevated();
             _island.Show();
@@ -374,8 +375,8 @@ public partial class App : Application
         return menu;
     }
 
-    /// <summary>打开设置中心（全部设置项统一入口）。</summary>
-    private void ShowSettingsWindow()
+    /// <summary>打开设置中心（全部设置项统一入口，可选直达指定分页如 "aiquota"）。</summary>
+    private void ShowSettingsWindow(string initialPage = "appearance")
     {
         var palette = ResolvePalette();
         var win = new Island.App.Controls.SettingsWindow(_settings, palette, new Island.App.Controls.SettingsWindow.Host
@@ -408,7 +409,7 @@ public partial class App : Application
             AiSecrets = _island?.AiSecrets,
             ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
             IsElevated = IsElevated(),
-        });
+        }, initialPage);
         win.ShowDialog();
     }
 
