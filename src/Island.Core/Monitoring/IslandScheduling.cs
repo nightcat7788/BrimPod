@@ -9,7 +9,7 @@ public static class IslandScheduling
     /// <summary>
     /// 帧间隔（毫秒）：
     ///   弹簧/临时活动 → 250（此时高刷由 CompositionTarget.Rendering 驱动，计时器只做兜底）；
-    ///   媒体律动播放中 → 33；小形象交互/眨眼 → 33，平静呼吸 → 50；
+    ///   媒体律动播放中 → 33；小形象交互/眨眼/视线跟随 → 33，平静慢呼吸（约 1 像素起伏）→ 100；
     ///   收起时间胶囊 → 250（检测跳秒）；其余静止态 → 500（重绘由数据事件驱动）。
     /// </summary>
     public static int FrameIntervalMs(bool busy, bool mediaFrames, bool petFrames, bool petActive,
@@ -17,7 +17,7 @@ public static class IslandScheduling
     {
         if (busy) return 250;
         if (mediaFrames) return 33;
-        if (petFrames) return petActive ? 33 : 50;
+        if (petFrames) return petActive ? 33 : 100;
         if (!expanded && compactView == "clock") return 250;
         return 500;
     }

@@ -86,11 +86,24 @@ public sealed class PetFace
 
     private static double Now => Environment.TickCount64 / 1000.0;
 
-    /// <summary>当前是否处于高频交互/眨眼/扫视/弹簧运动中；完全静止慢呼吸时宿主可降至 20fps 省电。</summary>
+    private Point _lastLook = new(double.NaN, double.NaN);
+
+    /// <summary>
+    /// 当前是否处于高频交互/眨眼/扫视/弹簧运动中；完全静止慢呼吸时宿主可降至 10fps 省电。
+    /// 视线跟随只在指针**真的在移动**时才算活跃：原来只要指针横向距岛心 ≤420 DIP 就常驻 30fps，
+    /// 在 1536 DIP 宽的屏幕上等于鼠标停在屏幕中间大半区域（哪怕在底部）都满帧重绘。
+    /// 指针静止时视线弹簧很快落定，交给下面的弹簧检查即可。
+    /// </summary>
     public bool IsActiveAnimation(Point look, bool near)
     {
         double now = Now;
-        if (near || Math.Abs(look.X) <= 420 || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
+        bool lookMoved = Math.Abs(look.X - _lastLook.X) > 0.5 || Math.Abs(look.Y - _lastLook.Y) > 0.5;
+        _lastLook = look;
+        bool tracking = lookMoved && Math.Abs(look.X) <= 420;
+        if (near || tracking || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
+            return true;
+        // 高温流汗抖动 / 磁盘晕眩是持续动画，低帧率会明显卡顿
+        if (CpuTemp is >= 85 || DiskActive >= 95)
             return true;
         double dur = 0.16 + 0.18 * Easing.Clamp(_tired.Value, 0, 1);
         if (now >= _blinkAt - 0.06 && now < _blinkAt + dur + 0.06)

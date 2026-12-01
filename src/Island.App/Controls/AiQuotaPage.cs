@@ -17,6 +17,8 @@ namespace Island.App.Controls;
 public sealed class AiQuotaPage : FrameworkElement
 {
     private const int ColumnsPerPage = 4;
+    private static readonly Typeface HintTypeface =
+        new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
 
     public Palette? Palette { get; set; }
     public bool ShowRemaining { get; set; }
@@ -334,8 +336,7 @@ public sealed class AiQuotaPage : FrameworkElement
             string hint = snap.IsLoading ? "正在读取额度…" : (snap.ErrorMessage ?? snap.StatusText);
             if (string.IsNullOrWhiteSpace(hint)) hint = "暂无配额数据";
             var hintFt = new FormattedText(hint, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-                10, RenderKit.BrushOf(snap.RequiresAuth ? pal.Warning : pal.TextDim), ppd)
+                HintTypeface, 10, RenderKit.BrushOf(snap.RequiresAuth ? pal.Warning : pal.TextDim), ppd)
             { MaxTextWidth = innerW, MaxLineCount = 4, Trimming = TextTrimming.CharacterEllipsis };
             dc.DrawText(hintFt, new Point(box.X + pad, y + 6));
         }

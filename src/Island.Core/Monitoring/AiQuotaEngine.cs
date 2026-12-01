@@ -80,8 +80,9 @@ public sealed class AiQuotaEngine : IDisposable
             _ownsHttp = true;
         }
 
-        // 加载上次缓存的 OpenRouter 模型单价表（纯读盘，不发网络请求）
-        Pricing.TryLoadCacheFile(Path.Combine(_cacheDir, "model-prices.json"), out _);
+        // 后台加载上次缓存的 OpenRouter 模型单价表（约 1MB JSON，原来在岛体窗口构造时同步解析，拖慢启动）
+        string pricesPath = Path.Combine(_cacheDir, "model-prices.json");
+        _ = Task.Run(() => Pricing.TryLoadCacheFile(pricesPath, out _));
     }
 
     public IReadOnlyList<QuotaColumnConfig> GetColumns()

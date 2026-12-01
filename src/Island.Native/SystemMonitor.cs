@@ -40,6 +40,9 @@ public sealed class SystemMonitor : IDisposable
 
     private CounterSampleCache? _gpuCache;
     private bool _gpuInit;
+    private long _lastGpuTick;
+    private double _lastGpuUsage;
+    private const long GpuSampleIntervalMs = 2000;
     private bool _freqInit;
     private bool _diskTotalInit;
     private bool _diskChannelsInit;
@@ -569,11 +572,28 @@ public sealed class SystemMonitor : IDisposable
         var mem = ReadMemory();
         var commit = wantProcesses ? ReadCommit() : (used: _current.CommitGB, total: _current.CommitLimitGB);
         ReadNetwork(out double down, out double up);
-        double gpu = 0;
+        double gpu = _lastGpuUsage;
         if (wantGpu)
         {
-            if (!_gpuInit) { _gpuInit = true; _gpuCache = new CounterSampleCache(); }
-            gpu = _gpuCache?.ReadGpuUsage() ?? 0;
+            long nowGpuTick = Environment.TickCount64;
+            if (!_gpuInit)
+            {
+                _gpuInit = true;
+                _gpuCache = new CounterSampleCache();
+                _lastGpuUsage = _gpuCache.ReadGpuUsage();
+                _lastGpuTick = nowGpuTick;
+            }
+            else if (nowGpuTick - _lastGpuTick >= GpuSampleIntervalMs)
+            {
+                // GPU Engine 通配符查询约 600 个实例：节流至 2 秒一轮（与 macOS 版对齐），CPU 开销减半
+                _lastGpuUsage = _gpuCache?.ReadGpuUsage() ?? 0;
+                _lastGpuTick = nowGpuTick;
+            }
+            gpu = _lastGpuUsage;
+        }
+        else
+        {
+            gpu = 0;
         }
         string gpuName = _gpuCache?.Name ?? "";
         var disk = wantDisk ? SampleDisk() : (active: _current.DiskUsagePercent, read: _current.DiskReadSpeed, write: _current.DiskWriteSpeed, ok: true);

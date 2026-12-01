@@ -74,6 +74,7 @@ public partial class IslandWindow : Window
     private int _pluginPolling;
     private readonly ScaleTransform _panelScale = new(1, 1);
     private readonly TranslateTransform _panelOffset = new(0, 0);
+    private BitmapCache? _panelAnimCache;
     private double _lastOpenP = -1;
     private int _lastSecond = -1;
     private int _lastMinute = -1;
@@ -247,7 +248,7 @@ public partial class IslandWindow : Window
     private IntPtr OnWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         // WM_DPICHANGED / WM_DISPLAYCHANGE(0x007E) 会让显示器矩形与缩放失效 → 清缓存再定位
-        if (msg == WM_DPICHANGED) { _dpiScale = 0; _monitorDip = null; PositionOnEdge(); }
+        if (msg == WM_DPICHANGED) { _dpiScale = 0; _monitorDip = null; _panelAnimCache = null; PositionOnEdge(); }
         else if (msg == 0x0219 && wParam.ToInt32() == 0x0007) Services.DeviceService.NotifyDevicesChanged();   // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED：外设插拔立即重扫
         else if (msg == 0x007E) { _monitorDip = null; PositionOnEdge(); }   // DPI 变化后重定位（防级联位置残留）
         else if (msg == WM_SETTINGCHANGE && _settings.Theme == "Auto") ApplyTheme();   // 壁纸/深浅切换跟随
@@ -512,16 +513,25 @@ public partial class IslandWindow : Window
         // （收起态像素面积可降低 86%–96%，大幅压低 wpfgfx 合成 CPU 与分层位图显存/内存占用）
         if (_expanded || _open.Target > 0 || !_open.AtRest || _dragging)
         {
-            if (!_windowExpandedBounds) SyncExpandedWindowBounds();
+            if (!_windowExpandedBounds || RequiredExpandedWidth() > Width + 0.5) SyncExpandedWindowBounds();
         }
         else if (moving)
         {
-            if (!_windowExpandedBounds && (_bodyW.Target + 96 > Width || _bodyH.Target + 72 > Height))
-                SyncExpandedWindowBounds();
+            bool tooSmall = _windowExpandedBounds
+                ? RequiredExpandedWidth() > Width + 0.5
+                : _bodyW.Target + 96 > Width || _bodyH.Target + 72 > Height;
+            if (tooSmall) SyncExpandedWindowBounds();
         }
         else
         {
             SyncCompactWindowBounds();
+        }
+
+        // 展开动画结束后再换上后台新建的面板数据：动画中途整面板重绑会让展开掉帧
+        if (_pendingPanelData is { } pendingPd && _open.AtRest)
+        {
+            _pendingPanelData = null;
+            ApplyPanelData(pendingPd);
         }
 
         // 本体矩形（窗口相对 DIP）注入自绘控件；位置或尺寸跳变（如重定位/Snap）时也强制重绘
@@ -665,6 +675,7 @@ public partial class IslandWindow : Window
             _lastOpenP = openP;
             if (openP <= 0.001)
             {
+                expandedPanel.CacheMode = null;
                 expandedPanel.Opacity = 0;
                 expandedPanel.IsHitTestVisible = false;
                 expandedPanel.Visibility = Visibility.Collapsed;
@@ -675,6 +686,18 @@ public partial class IslandWindow : Window
                 {
                     expandedPanel.Visibility = Visibility.Visible;
                     InvalidateActiveExpandedPage();
+                }
+                // 展开/收起过渡期间用 BitmapCache 复用单帧栅格结果，避免 60fps 逐帧重绘几十个矢量控件；
+                // 动画落定后清空 CacheMode，保持静止文字 100% 锐利且不常驻额外位图显存。
+                bool animatingPanel = openP < 0.995;
+                if (animatingPanel && expandedPanel.CacheMode is null)
+                {
+                    _panelAnimCache ??= new BitmapCache { RenderAtScale = DpiScale, SnapsToDevicePixels = true };
+                    expandedPanel.CacheMode = _panelAnimCache;
+                }
+                else if (!animatingPanel && expandedPanel.CacheMode is not null)
+                {
+                    expandedPanel.CacheMode = null;
                 }
                 expandedPanel.Opacity = MotionCoupling.ContentOpacity(openP);
                 double panelScale = MotionCoupling.ContentScale(openP);
@@ -1489,26 +1512,40 @@ public partial class IslandWindow : Window
             }
             _panelFailed = false;
             var pd = t.Result;
-            // 只有新实例**没拿到数据**时才沿用上一轮的集合（防止换 DataContext 时列表闪空）。
-            // ⚠️ 不能无条件覆盖：pd 的集合是后台刚取好的新数据，
-            //    无条件换成 old 的集合会把新数据整个丢掉 —— 剪贴板/文件中转在首次展开后再也不更新。
-            if (_panelData is { } old)
+            // 已有面板且展开动画还在跑：先挂起，等动画落定再换（见 FrameStepBody）
+            if (expandedPanel.DataContext is not null && !_open.AtRest)
             {
-                if (pd.Clipboard.Count == 0 && old.Clipboard.Count > 0)
-                {
-                    pd.Clipboard = old.Clipboard;
-                    pd.HasClipboard = old.HasClipboard;
-                }
-                if (pd.Files.Count == 0 && old.Files.Count > 0)
-                {
-                    pd.Files = old.Files;
-                    pd.HasFiles = old.HasFiles;
-                }
+                _pendingPanelData = pd;
+                return;
             }
-            _panelData = pd;
-            _panelBuiltAt = DateTime.Now;
-            expandedPanel.DataContext = pd;
+            ApplyPanelData(pd);
         }));
+    }
+
+    /// <summary>后台新建好、等动画结束才挂上去的面板数据。</summary>
+    private PanelData? _pendingPanelData;
+
+    private void ApplyPanelData(PanelData pd)
+    {
+        // 只有新实例**没拿到数据**时才沿用上一轮的集合（防止换 DataContext 时列表闪空）。
+        // ⚠️ 不能无条件覆盖：pd 的集合是后台刚取好的新数据，
+        //    无条件换成 old 的集合会把新数据整个丢掉 —— 剪贴板/文件中转在首次展开后再也不更新。
+        if (_panelData is { } old)
+        {
+            if (pd.Clipboard.Count == 0 && old.Clipboard.Count > 0)
+            {
+                pd.Clipboard = old.Clipboard;
+                pd.HasClipboard = old.HasClipboard;
+            }
+            if (pd.Files.Count == 0 && old.Files.Count > 0)
+            {
+                pd.Files = old.Files;
+                pd.HasFiles = old.HasFiles;
+            }
+        }
+        _panelData = pd;
+        _panelBuiltAt = DateTime.Now;
+        expandedPanel.DataContext = pd;
     }
 
     private PanelData BuildPanelData()
@@ -1629,6 +1666,7 @@ public partial class IslandWindow : Window
     {
         "clock" => (600, 46),   // 时间胶囊：大号时间+秒 │ 日期·星期 │ 矢量天气+温度+城市（对齐 macOS 版）
         "combo" => (1080, _settings.DecorNotch && _settings.Edge == "top" ? 42 : 36),   // 信息胶囊：对齐 Mac 实机 36px 悬浮圆角药丸胶囊
+        "ai" => (520, 44),      // AI 额度嵌套环胶囊
         "media" => (420, 44),   // 媒体律动胶囊：圆角专辑封面 + 歌名歌手 + 封面主色实时音频律动柱
         "monitor" => (520, 44), // 单排高密度读数带
         "dash" => (1020, 46),   // 单排仪表盘：频谱柱 │ 剪贴板 │ 温度 │ 占用环 │ 电池 │ 网速（对齐 macOS 版）
@@ -1828,6 +1866,20 @@ public partial class IslandWindow : Window
     private const double CompactPadX = 48;
     private const double CompactPadY = 36;
 
+    /// <summary>
+    /// 展开 / 动画期间分层窗口所需宽度：只需容纳 max(展开面板, 当前与目标胶囊宽 + 悬停长大) + 阴影边距。
+    /// 原来固定按最宽胶囊 1040 开到 1120×500 DIP —— 200% 缩放下是 2240×1000 物理像素，
+    /// 展开动画每帧都要整窗回读 + UpdateLayeredWindow（约 9MB/帧），核显上明显掉帧。
+    /// 左右停靠的几何关系不同，保持原来的保守宽度。
+    /// </summary>
+    private double RequiredExpandedWidth()
+    {
+        double cap = Math.Max(ExpandW, MaxCollapsedW);
+        if (_settings.Edge is "left" or "right") return cap + WindowMargin * 2;
+        double body = Math.Max(Math.Max(_bodyW.Value, _bodyW.Target), _lastAutoW) + HoverGrowW;
+        return Math.Min(cap, Math.Max(ExpandW, Math.Ceiling(body))) + WindowMargin * 2;
+    }
+
     /// <summary>窗口矩形覆盖最大胶囊宽 + 展开面板（560×420）+ 阴影边距，四边停靠均不裁切圆角。</summary>
     private void PositionOnEdge()
     {
@@ -1841,7 +1893,7 @@ public partial class IslandWindow : Window
 
     private void SyncExpandedWindowBounds()
     {
-        double maxW = Math.Max(ExpandW, MaxCollapsedW) + WindowMargin * 2;
+        double maxW = RequiredExpandedWidth();
         double maxH = ExpandH + WindowMargin * 2;
         var expandRect = ComputeBodyRect(ExpandW, ExpandH);
         GetScreenSizeDip(out double sw, out _, out double ox, out _);
@@ -1985,7 +2037,7 @@ public partial class IslandWindow : Window
 
     private void StepCompactView(int delta)
     {
-        string[] views = { "combo", "clock", "media", "dash", "pet", "monitor", "devices", "clipboard", "window" };
+        string[] views = { "combo", "clock", "media", "dash", "ai", "pet", "monitor", "devices", "clipboard", "window" };
         int i = Array.IndexOf(views, islandCanvas.CompactView);
         if (i < 0) i = 0;
         i = (i + delta + views.Length) % views.Length;

@@ -59,7 +59,7 @@ public sealed class ThermalService : IDisposable
     public event Action<ThermalSnapshot>? Updated;
     public ThermalSnapshot Current => _last;
 
-    /// <summary>展开面板时启用全频采样（2s + 主板 SuperIO）；收起态自动降频至 3s 且跳过主板 LPC 轮询以降低 CPU 占用。</summary>
+    /// <summary>展开面板时启用全频采样（2s + 主板 SuperIO）；收起态自动降频至 5s 且跳过主板 LPC 轮询以降低 CPU 占用。</summary>
     public void SetHighFrequency(bool highFreq)
     {
         lock (_stateGate)
@@ -68,7 +68,7 @@ public sealed class ThermalService : IDisposable
             _highFreq = highFreq;
             if (_timer is not null && _wanted && !_disposed)
             {
-                int period = highFreq ? 2000 : 3000;
+                int period = highFreq ? 2000 : 5000;
                 _timer.Change(highFreq ? 0 : period, period);
             }
         }
@@ -134,7 +134,7 @@ public sealed class ThermalService : IDisposable
             {
                 _idleCloseTimer?.Dispose();
                 _idleCloseTimer = null;
-                int period = _highFreq ? 2000 : 3000;
+                int period = _highFreq ? 2000 : 5000;
                 long elapsed = _lastSampleTick == 0 ? period : Environment.TickCount64 - _lastSampleTick;
                 int due = elapsed >= period ? 0 : (int)(period - elapsed);
                 _timer ??= new System.Threading.Timer(_ => Sample(), null, due, period);

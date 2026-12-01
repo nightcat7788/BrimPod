@@ -33,6 +33,8 @@ public sealed class ModelPricingCatalog
     private readonly Dictionary<string, ModelPrice> _builtin = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ModelPrice> _remote = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ModelPrice> _custom = new(StringComparer.OrdinalIgnoreCase);
+    // 解析结果缓存：同一模型名只做一次归一化 + 最长前缀扫描（原来每条会话记录都要扫约 1500 个单价条目）
+    private readonly Dictionary<string, ModelPrice?> _resolved = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
     private static readonly HashSet<string> TokenOnlyAliases = new(StringComparer.OrdinalIgnoreCase)
@@ -129,6 +131,7 @@ public sealed class ModelPricingCatalog
         lock (_gate)
         {
             _custom.Clear();
+            _resolved.Clear();
             if (string.IsNullOrWhiteSpace(json)) return;
             try
             {
@@ -152,13 +155,13 @@ public sealed class ModelPricingCatalog
     public void SetCustomPrice(string model, ModelPrice price)
     {
         if (string.IsNullOrWhiteSpace(model)) return;
-        lock (_gate) _custom[model.Trim()] = price;
+        lock (_gate) { _custom[model.Trim()] = price; _resolved.Clear(); }
     }
 
     public void RemoveCustomPrice(string model)
     {
         if (string.IsNullOrWhiteSpace(model)) return;
-        lock (_gate) _custom.Remove(model.Trim());
+        lock (_gate) { _custom.Remove(model.Trim()); _resolved.Clear(); }
     }
 
     public IReadOnlyDictionary<string, ModelPrice> GetCustomPricesSnapshot()
@@ -210,6 +213,7 @@ public sealed class ModelPricingCatalog
         {
             _remote.Clear();
             foreach (var (k, v) in parsed) _remote[k] = v;
+            _resolved.Clear();
             LastRemoteSyncUtc = syncedUtc;
         }
         return parsed.Count;
@@ -239,6 +243,22 @@ public sealed class ModelPricingCatalog
         string trimmed = rawModel.Trim();
 
         lock (_gate)
+        {
+            if (_resolved.TryGetValue(trimmed, out var hit))
+            {
+                if (hit is null) return false;
+                price = hit;
+                return true;
+            }
+            bool ok = TryResolveUncached(trimmed, out price);
+            _resolved[trimmed] = ok ? price : null;
+            return ok;
+        }
+    }
+
+    private bool TryResolveUncached(string trimmed, out ModelPrice price)
+    {
+        price = new ModelPrice(0, 0);
         {
             // 1. 用户自定义单价绝对优先（含对别名或带后缀模型单独指定单价）
             if (_custom.TryGetValue(trimmed, out var cp)) { price = cp; return true; }
