@@ -69,7 +69,7 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 │   ├── Island.Native/     Windows PDH / NVMe / powrprof / 进程快照 / 全屏检测底层采样
 │   ├── Island.App/        Windows WPF 主应用（.NET 8）
 │   └── Island.Avalonia/   macOS Avalonia 11 主应用（含显示器控制与原生工具桥接）
-├── tests/Island.Tests/    零依赖单元测试套件（240 项断言）
+├── tests/Island.Tests/    零依赖单元测试套件（242 项断言）
 ├── packaging/             Windows 便携包 / 交叉构建脚本与 macOS .app 打包脚本
 ├── installer/             Windows Inno Setup 安装包脚本（MyIsland.iss）
 ├── tools/                 macOS 原生辅助工具源码、图标生成工具、性能采样脚本 perf-sample.ps1
@@ -86,7 +86,7 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 # 编译完整解决方案（0 警告 0 错误）
 dotnet build Island.sln -c Release
 
-# 运行单元测试（240 项断言）
+# 运行单元测试（242 项断言）
 dotnet run --project tests/Island.Tests -c Release
 
 # 发布 Windows 自包含产物

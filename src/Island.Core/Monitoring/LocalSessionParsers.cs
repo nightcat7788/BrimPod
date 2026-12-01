@@ -313,15 +313,70 @@ public static class LocalSessionParsers
         }
     }
 
-    /// <summary>解析 Antigravity CLI `agy -p /usage` 输出中的配额窗口。</summary>
+    /// <summary>
+    /// 解析 Antigravity CLI `agy -p /usage` 输出中的配额窗口。
+    /// 优先解析真实 4 列 TSV 格式：`ModelGroup \t WindowLabel \t Percent% \t ResetAtIso`，
+    /// 并兼容常规文本行（如 `Gemini 3 Pro: 40% used` / `75% remaining`）。
+    /// </summary>
     public static List<QuotaWindow> ParseAntigravityUsageText(string output)
     {
         var windows = new List<QuotaWindow>();
         if (string.IsNullOrWhiteSpace(output)) return windows;
-        // 匹配常见行模式，例如 "Claude Sonnet 4.6: 35% used (resets in 4h 20m)" 或 "Gemini 3 Pro  82% remaining"
+
+        // 1. 优先解析官方 TSV 输出（4 列：模型组 / 窗口说明 / 百分比 / ISO 重置时间）
+        int tsvIdx = 0;
+        foreach (string rawLine in output.Split('\n'))
+        {
+            string line = rawLine.Trim('\r', '\n');
+            if (!line.Contains('\t')) continue;
+            string[] cols = line.Split('\t');
+            if (cols.Length < 3) continue;
+
+            string group = cols[0].Trim();
+            string label = cols[1].Trim();
+            string pctStr = cols[2].Trim().TrimEnd('%');
+            if (!double.TryParse(pctStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct))
+                continue;
+            pct = Math.Clamp(pct, 0, 100);
+
+            bool isRemaining = label.Contains("remaining", StringComparison.OrdinalIgnoreCase)
+                || label.Contains("left", StringComparison.OrdinalIgnoreCase)
+                || label.Contains("剩余", StringComparison.Ordinal);
+            double usedPct = isRemaining ? Math.Clamp(100.0 - pct, 0, 100) : pct;
+
+            DateTimeOffset? resetAt = null;
+            if (cols.Length >= 4 && DateTimeOffset.TryParse(cols[3].Trim(), CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var dt) && dt.Year > 1971)
+            {
+                resetAt = dt;
+            }
+
+            string shortGroup = group.Contains("Claude", StringComparison.OrdinalIgnoreCase) ? "Claude/GPT"
+                : group.Contains("Gemini", StringComparison.OrdinalIgnoreCase) ? "Gemini"
+                : group;
+            bool is5h = label.Contains("Five Hour", StringComparison.OrdinalIgnoreCase) || label.Contains("5h", StringComparison.OrdinalIgnoreCase);
+            bool isWeek = label.Contains("Weekly", StringComparison.OrdinalIgnoreCase) || label.Contains("Week", StringComparison.OrdinalIgnoreCase);
+            string winTag = is5h ? "5小时" : (isWeek ? "每周" : label);
+            int order = (is5h ? 0 : (isWeek ? 2 : 4)) + (shortGroup == "Gemini" ? 0 : 1);
+
+            windows.Add(new QuotaWindow
+            {
+                Key = $"agy_{tsvIdx++}",
+                Title = $"{shortGroup} · {winTag}",
+                UsedPercent = usedPct,
+                ValueText = $"{usedPct:0}%",
+                SuffixText = "已用",
+                ResetAt = resetAt,
+                SortOrder = order,
+            });
+        }
+        if (windows.Count > 0)
+            return windows.OrderBy(w => w.SortOrder).ToList();
+
+        // 2. 兼容通用文本格式（如 "Gemini 3 Pro: 40% used" / "Claude Sonnet: 75% remaining"）
         var rx = new Regex(@"(?<name>[A-Za-z0-9\u4e00-\u9fa5 ._\-/]{2,32})[:\s]+(?<pct>\d{1,3}(?:\.\d+)?)%\s*(?<mode>used|remaining|left|已用|剩余)?",
             RegexOptions.IgnoreCase);
-        int order = 0;
+        int order2 = 0;
         foreach (string rawLine in output.Split('\n'))
         {
             string line = rawLine.Trim();
@@ -338,12 +393,12 @@ public static class LocalSessionParsers
 
             windows.Add(new QuotaWindow
             {
-                Key = $"agy_{order}",
+                Key = $"agy_{order2}",
                 Title = name,
                 UsedPercent = usedPct,
                 ValueText = $"{usedPct:0}%",
                 SuffixText = "已用",
-                SortOrder = order++,
+                SortOrder = order2++,
             });
             if (windows.Count >= 4) break;
         }

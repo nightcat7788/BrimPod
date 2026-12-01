@@ -724,11 +724,12 @@ public sealed class AiQuotaEngine : IDisposable
 
     private async Task<QuotaFetchResult> FetchOpenCodeQuotaAsync(QuotaColumnConfig col, bool isApiKeyOnly, CancellationToken ct)
     {
-        string? token = _secrets.Get(ApiKeySecretKey(col.Id));
-        if (string.IsNullOrWhiteSpace(token) && !isApiKeyOnly)
-            token = TryReadOpenCodeLocalToken();
+        string? apiKey = _secrets.Get(ApiKeySecretKey(col.Id));
+        OpenCodeLocalCred? localCred = (!isApiKeyOnly && string.IsNullOrWhiteSpace(apiKey))
+            ? TryReadOpenCodeLocalCredential()
+            : null;
 
-        if (string.IsNullOrWhiteSpace(token))
+        if (string.IsNullOrWhiteSpace(apiKey) && localCred is null)
         {
             string msg = isApiKeyOnly
                 ? "请在设置中填写 OpenCode Console API 密钥（oc_sk_ 开头）"
@@ -736,18 +737,51 @@ public sealed class AiQuotaEngine : IDisposable
             return new QuotaFetchResult(false, "", "OpenCode", Array.Empty<QuotaWindow>(), "未登录 Go", msg, RequiresAuth: true);
         }
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, "https://opencode.ai/zen/v1/usage");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
-        if (status == HttpStatusCode.TooManyRequests)
-            return new QuotaFetchResult(false, "", "OpenCode Go", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            return new QuotaFetchResult(false, "", "OpenCode Go", Array.Empty<QuotaWindow>(), "登录已失效", "OpenCode 凭据已过期", RequiresAuth: true);
-        if (status != HttpStatusCode.OK)
-            return new QuotaFetchResult(false, "", "OpenCode Go", Array.Empty<QuotaWindow>(), "未订阅 Go", $"接口返回 HTTP {(int)status}");
+        if (localCred is { IsExpired: true })
+            return new QuotaFetchResult(false, localCred.OrgName, "OpenCode", Array.Empty<QuotaWindow>(),
+                "登录已过期", "OpenCode Console 登录已过期，打开一次 OpenCode 即可自动续期", RequiresAuth: true);
 
-        var windows = ParseGenericWindowsJson(body);
-        return new QuotaFetchResult(true, "OpenCode Go", "OpenCode", windows, windows.Count > 0 ? "正常" : "未订阅 Go");
+        string token = !string.IsNullOrWhiteSpace(apiKey) ? apiKey : localCred!.AccessToken;
+        string planLabel = !string.IsNullOrWhiteSpace(localCred?.OrgName) ? localCred!.OrgName : "OpenCode Go";
+
+        // 优先走 Console OAuth 的 /api/go/status（带 x-org-id）；手动 API Key 走 /zen/go/v1/usage
+        var urls = new List<(string Url, bool SendOrg)>();
+        if (localCred is not null && !string.IsNullOrWhiteSpace(localCred.ServerUrl)
+            && QuotaSecurityGuard.IsAllowedUrl(localCred.ServerUrl))
+        {
+            urls.Add((localCred.ServerUrl.TrimEnd('/') + "/api/go/status", true));
+        }
+        urls.Add(("https://opencode.ai/zen/go/v1/usage", !string.IsNullOrWhiteSpace(localCred?.OrgId)));
+
+        HttpStatusCode lastStatus = 0;
+        foreach (var (url, sendOrg) in urls)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            if (sendOrg && !string.IsNullOrWhiteSpace(localCred?.OrgId))
+                req.Headers.TryAddWithoutValidation("x-org-id", localCred.OrgId);
+
+            var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
+            lastStatus = status;
+            if (status == HttpStatusCode.TooManyRequests)
+                return new QuotaFetchResult(false, planLabel, "OpenCode", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
+            if (status == HttpStatusCode.Unauthorized)
+                return new QuotaFetchResult(false, planLabel, "OpenCode", Array.Empty<QuotaWindow>(), "登录已失效", "OpenCode 凭据已过期", RequiresAuth: true);
+            if (status == HttpStatusCode.Forbidden && body.Contains("EntitlementError", StringComparison.OrdinalIgnoreCase))
+                return new QuotaFetchResult(true, planLabel, "OpenCode Console", Array.Empty<QuotaWindow>(), "未订阅 Go");
+            if (status == HttpStatusCode.OK)
+            {
+                string trimmed = body.Trim();
+                if (string.IsNullOrEmpty(trimmed) || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    return new QuotaFetchResult(true, planLabel, "OpenCode Console", Array.Empty<QuotaWindow>(), "未订阅 Go");
+                var windows = ParseOpenCodeGoUsageJson(trimmed);
+                return new QuotaFetchResult(true, "OpenCode Go", planLabel, windows,
+                    windows.Count > 0 ? "正常" : "未订阅 Go");
+            }
+        }
+
+        return new QuotaFetchResult(false, planLabel, "OpenCode", Array.Empty<QuotaWindow>(),
+            $"HTTP {(int)lastStatus}", $"OpenCode 接口返回 HTTP {(int)lastStatus}");
     }
 
     private async Task<QuotaFetchResult> FetchAntigravityQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
@@ -781,10 +815,11 @@ public sealed class AiQuotaEngine : IDisposable
             return prev;
 
         _lastAgyCliUtc = now;
-        string? output = await RunShortCliAsync("agy", "-p /usage", 15000, ct).ConfigureAwait(false);
+        string agyBin = ResolveAgyBinary();
+        string? output = await RunShortCliAsync(agyBin, "-p /usage", 20000, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(output))
             return new QuotaFetchResult(false, "", "Antigravity CLI", Array.Empty<QuotaWindow>(),
-                "CLI 无响应", "未找到 agy 命令或执行超时");
+                "CLI 无响应", "未找到 agy 命令或执行超时（请确认已安装 agy CLI）");
 
         var windows = LocalSessionParsers.ParseAntigravityUsageText(output);
         if (windows.Count == 0)
@@ -792,6 +827,25 @@ public sealed class AiQuotaEngine : IDisposable
                 "未解析到配额", "agy -p /usage 未返回可识别的额度行");
 
         return new QuotaFetchResult(true, "Antigravity", "agy CLI", windows, "正常");
+    }
+
+    private static string ResolveAgyBinary()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string localBin = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "agy", "bin", "agy.exe");
+            if (File.Exists(localBin)) return localBin;
+        }
+        else
+        {
+            string localBin = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".local", "bin", "agy");
+            if (File.Exists(localBin)) return localBin;
+        }
+        return "agy";
     }
 
     private async Task<QuotaFetchResult> FetchQoderQuotaAsync(QuotaColumnConfig col, bool isCn, CancellationToken ct)
@@ -824,6 +878,16 @@ public sealed class AiQuotaEngine : IDisposable
         string statusPath = Path.Combine(dir, ".qoder-app-status.json");
         if (File.Exists(statusPath))
         {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(statusPath));
+                bool loggedIn = doc.RootElement.TryGetProperty("logged_in", out var li) && li.ValueKind == JsonValueKind.True;
+                string ver = ReadJsonString(doc.RootElement, "version") ?? "";
+                if (loggedIn)
+                    return new QuotaFetchResult(true, string.IsNullOrEmpty(ver) ? "已登录" : $"已登录 · v{ver}", label,
+                        Array.Empty<QuotaWindow>(), "本机已登录（积分接口需桌面版/凭据）");
+            }
+            catch { }
             return new QuotaFetchResult(true, "本地会话", label, Array.Empty<QuotaWindow>(),
                 "已检测到本机 Qoder，统计已就绪");
         }
@@ -1292,17 +1356,59 @@ public sealed class AiQuotaEngine : IDisposable
         return null;
     }
 
-    private string? TryReadOpenCodeLocalToken()
+    private sealed record OpenCodeLocalCred(string AccessToken, string ServerUrl, string OrgId, string OrgName, bool IsExpired);
+
+    private OpenCodeLocalCred? TryReadOpenCodeLocalCredential()
     {
         try
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            // 1. 优先读 opencode.db 的 credential / account 表（OpenCode 2.x CLI & 桌面版共用）
+            string db = ResolveOpenCodeDbPath(home);
+            if (_sqlite is not null && File.Exists(db))
+            {
+                try
+                {
+                    foreach (var row in _sqlite.Query(db,
+                        "SELECT value FROM credential WHERE active = 1 AND integration_id = 'opencode' ORDER BY time_updated DESC LIMIT 3"))
+                    {
+                        string? raw = ToStr(row, "value");
+                        if (string.IsNullOrWhiteSpace(raw)) continue;
+                        using var doc = JsonDocument.Parse(raw);
+                        var root = doc.RootElement;
+                        string? access = ReadJsonString(root, "access") ?? ReadJsonString(root, "key");
+                        if (string.IsNullOrWhiteSpace(access)) continue;
+
+                        bool expired = false;
+                        if (ReadJsonDouble(root, "expires") is > 0 and double exp)
+                        {
+                            long expMs = exp > 1_000_000_000_000 ? (long)exp : (long)exp * 1000L;
+                            expired = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= expMs;
+                        }
+                        string server = "https://opencode.ai/console", orgId = "", orgName = "";
+                        if (root.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object)
+                        {
+                            server = ReadJsonString(meta, "server") ?? server;
+                            orgId = ReadJsonString(meta, "orgID") ?? "";
+                            orgName = ReadJsonString(meta, "orgName") ?? "";
+                        }
+                        return new OpenCodeLocalCred(access, server, orgId, orgName, expired);
+                    }
+                }
+                catch { }
+            }
+
+            // 2. 回落 auth.json（OpenCode 1.x / API 密钥配置）
             string authPath = Path.Combine(home, ".local", "share", "opencode", "auth.json");
             if (File.Exists(authPath))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(authPath));
                 if (doc.RootElement.TryGetProperty("opencode", out var oc) && oc.ValueKind == JsonValueKind.Object)
-                    return ReadJsonString(oc, "key") ?? ReadJsonString(oc, "access");
+                {
+                    string? tok = ReadJsonString(oc, "key") ?? ReadJsonString(oc, "access");
+                    if (!string.IsNullOrWhiteSpace(tok))
+                        return new OpenCodeLocalCred(tok, "https://opencode.ai/console", "", "", false);
+                }
             }
         }
         catch { }
@@ -1329,34 +1435,61 @@ public sealed class AiQuotaEngine : IDisposable
         return null;
     }
 
-    private static List<QuotaWindow> ParseGenericWindowsJson(string body)
+    internal static List<QuotaWindow> ParseOpenCodeGoUsageJson(string body)
     {
         var list = new List<QuotaWindow>();
         try
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return list;
+            if (root.TryGetProperty("usage", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                root = inner;
+
             var pairs = new[]
             {
+                ("rolling5h", "5h", "5 小时", 0),
                 ("five_hour", "5h", "5 小时", 0),
                 ("hourly", "5h", "5 小时", 0),
                 ("daily", "daily", "每日", 1),
                 ("weekly", "weekly", "每周", 2),
                 ("monthly", "monthly", "每月", 3),
             };
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (prop, key, title, order) in pairs)
             {
-                if (!root.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Object) continue;
-                double? pct = ReadJsonDouble(el, "used_percent") ?? ReadJsonDouble(el, "utilization") ?? ReadJsonDouble(el, "percent");
-                if (pct is null) continue;
+                if (!seenKeys.Add(key) && !root.TryGetProperty(prop, out _)) continue;
+                if (!root.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Object)
+                {
+                    seenKeys.Remove(key);
+                    continue;
+                }
+                double? pct = ReadJsonDouble(el, "usagePercent")
+                    ?? ReadJsonDouble(el, "used_percent")
+                    ?? ReadJsonDouble(el, "utilization")
+                    ?? ReadJsonDouble(el, "percent");
+                double? usedUsd = ReadJsonDouble(el, "usageDollars");
+                double? limUsd = ReadJsonDouble(el, "limitDollars");
+                if (pct is null && usedUsd is not null && limUsd is > 0)
+                    pct = Math.Clamp(usedUsd.Value / limUsd.Value * 100.0, 0, 100);
+                if (pct is null) { seenKeys.Remove(key); continue; }
+
+                DateTimeOffset? resetAt = ReadJsonDate(el, "reset_at") ?? ReadJsonDate(el, "resets_at");
+                if (resetAt is null && ReadJsonDouble(el, "resetInSec") is > 0 and double sec)
+                    resetAt = DateTimeOffset.UtcNow.AddSeconds(sec);
+
+                string suffix = (usedUsd is not null && limUsd is > 0)
+                    ? $"${usedUsd.Value:0.00}/${limUsd.Value:0.##}"
+                    : "已用";
+
                 list.Add(new QuotaWindow
                 {
                     Key = key,
                     Title = title,
                     UsedPercent = Math.Clamp(pct.Value, 0, 100),
                     ValueText = $"{Math.Clamp(pct.Value, 0, 100):0}%",
-                    SuffixText = "已用",
-                    ResetAt = ReadJsonDate(el, "reset_at") ?? ReadJsonDate(el, "resets_at"),
+                    SuffixText = suffix,
+                    ResetAt = resetAt,
                     SortOrder = order,
                 });
             }

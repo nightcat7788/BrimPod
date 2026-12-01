@@ -279,7 +279,7 @@ public sealed partial class IslandCanvas
         double quotaBottom = box.Bottom - bottomSectionH;
         if (snap.Windows.Count > 0)
         {
-            int maxWin = Math.Min(3, snap.Windows.Count);
+            int maxWin = Math.Min(4, snap.Windows.Count);
             double rowH = Math.Min(42, Math.Max(40, quotaBottom - y) / maxWin);
             for (int i = 0; i < maxWin; i++)
             {

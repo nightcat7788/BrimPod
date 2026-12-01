@@ -181,10 +181,22 @@ internal static class AiQuotaTests
         check("AiQuota: OpenCode message 解析并保留原始 cost",
             ocRec is not null && ocRec.InputTokens == 500 && ocRec.OutputTokens == 300 && Math.Abs((ocRec.RecordedCostUsd ?? 0) - 0.042) < 1e-6);
 
-        // Antigravity CLI 文本解析
+        // Antigravity CLI 文本解析（通用文本 + 真实 4 列 TSV）
         var agyWins = LocalSessionParsers.ParseAntigravityUsageText("Gemini 3 Pro: 40% used\nClaude Sonnet: 75% remaining");
         check("AiQuota: Antigravity CLI 文本解析（区分 used 与 remaining）",
             agyWins.Count == 2 && agyWins[0].UsedPercent == 40 && agyWins[1].UsedPercent == 25);
+
+        string agyTsv =
+            "Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-08T08:53:45Z\n" +
+            "Gemini Models\tFive Hour Limit Remaining\t97%\t2026-12-01T13:53:45Z\n" +
+            "Claude and GPT models\tWeekly Limit Remaining\t13%\t2026-12-02T08:11:51Z\n" +
+            "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z";
+        var agyTsvWins = LocalSessionParsers.ParseAntigravityUsageText(agyTsv);
+        check("AiQuota: Antigravity CLI 真实 TSV 解析（转已用比例 + 重置时间 + 过滤 1970 占位时间）",
+            agyTsvWins.Count == 4
+            && agyTsvWins[0].Title == "Gemini · 5小时" && agyTsvWins[0].UsedPercent == 3 && agyTsvWins[0].ResetAt is not null
+            && agyTsvWins[1].Title == "Claude/GPT · 5小时" && agyTsvWins[1].UsedPercent == 0 && agyTsvWins[1].ResetAt is null
+            && agyTsvWins[3].Title == "Claude/GPT · 每周" && agyTsvWins[3].UsedPercent == 87 && agyTsvWins[3].ResetAt is not null);
     }
 
     private static void TestDeduplicator(Action<string, bool> check)
@@ -219,6 +231,12 @@ internal static class AiQuotaTests
         var zw = AiQuotaEngine.ParseZCodeOrGlmQuota(zcBody);
         check("AiQuota: ZCode/GLM 配额 JSON 解析",
             zw.Count == 2 && zw[0].Title == "5 小时" && zw[0].UsedPercent == 62);
+
+        string ocGoBody = """{"rolling5h":{"usageDollars":2.34,"limitDollars":12.0,"usagePercent":19.5,"resetInSec":7200},"weekly":{"usagePercent":29.7,"resetInSec":345600},"monthly":{"usagePercent":25.0,"resetInSec":1414800}}""";
+        var ocw = AiQuotaEngine.ParseOpenCodeGoUsageJson(ocGoBody);
+        check("AiQuota: OpenCode Go 5h/周/月配额 JSON 解析",
+            ocw.Count == 3 && ocw[0].Key == "5h" && Math.Abs((ocw[0].UsedPercent ?? 0) - 19.5) < 0.01 && ocw[0].ResetAt is not null
+            && ocw[1].Key == "weekly" && ocw[2].Key == "monthly");
 
         // 测试引擎按需模式 + 429 退避 + 失败保留旧快照
         var memSecrets = new InMemorySecretStore();

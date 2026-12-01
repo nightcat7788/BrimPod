@@ -285,7 +285,7 @@ public sealed class AiQuotaPage : FrameworkElement
         double quotaBottomLimit = box.Bottom - bottomSectionH;
         if (snap.Windows.Count > 0)
         {
-            int maxWin = Math.Min(3, snap.Windows.Count);
+            int maxWin = Math.Min(4, snap.Windows.Count);
             double avail = Math.Max(40, quotaBottomLimit - y);
             double rowH = Math.Min(42, avail / maxWin);
             for (int i = 0; i < maxWin; i++)
