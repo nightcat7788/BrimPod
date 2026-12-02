@@ -35,17 +35,30 @@ public sealed class MediaPage : FrameworkElement
     private bool _draggingSeek;
     private double _dragSeekSec;
 
+    private double _cachedPpd;
+    private Rect _cachedCoverRect;
+    private RectangleGeometry? _cachedCoverClip;
+
     private double Ppd
     {
         get
         {
+            if (_cachedPpd > 0) return _cachedPpd;
             try
             {
                 double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                return double.IsFinite(v) && v > 0 ? v : 1.0;
+                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
             }
-            catch { return 1.0; }
+            catch { }
+            return 1.0;
         }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
     }
 
     public MediaPage()
@@ -151,7 +164,14 @@ public sealed class MediaPage : FrameworkElement
             RenderKit.SafeRect(leftX - 3, coverY - 3, coverSize + 6, coverSize + 6), 20, 20);
         if (m?.Cover is not null)
         {
-            dc.PushClip(new RectangleGeometry(coverBox, 16, 16));
+            if (_cachedCoverClip is null || _cachedCoverRect != coverBox)
+            {
+                _cachedCoverRect = coverBox;
+                var clip = new RectangleGeometry(coverBox, 16, 16);
+                clip.Freeze();
+                _cachedCoverClip = clip;
+            }
+            dc.PushClip(_cachedCoverClip);
             dc.DrawImage(m.Cover, coverBox);
             dc.Pop();
             dc.DrawRoundedRectangle(null, RenderKit.PenOf(pal.Rim, 1, 0.55), coverBox, 16, 16);

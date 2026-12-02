@@ -40,7 +40,28 @@ public sealed class MonitorPage : FrameworkElement
     /// <summary>非管理员运行时为 true：温度位显示"需管理员"提示而不是"—"。</summary>
     public bool TempNeedAdmin { get; set; }
 
-    private double Ppd => VisualTreeHelper.GetDpi(this).PixelsPerDip;
+    private double _cachedPpd;
+    private double Ppd
+    {
+        get
+        {
+            if (_cachedPpd > 0) return _cachedPpd;
+            try
+            {
+                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
+            }
+            catch { }
+            return 1.0;
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
+    }
 
     private static readonly Color CpuC = Color.FromRgb(0x2E, 0x9B, 0xFF);
     private static readonly Color MemC = Color.FromRgb(0x4F, 0xE3, 0xD7);

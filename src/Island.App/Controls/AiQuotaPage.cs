@@ -40,17 +40,27 @@ public sealed class AiQuotaPage : FrameworkElement
     private readonly Rect[] _rangeBtnRects = new Rect[3];
     private readonly List<(Rect Box, string ColumnId, string Tooltip)> _cardRects = new();
 
+    private double _cachedPpd;
     private double Ppd
     {
         get
         {
+            if (_cachedPpd > 0) return _cachedPpd;
             try
             {
                 double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                return double.IsFinite(v) && v > 0 ? v : 1.0;
+                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
             }
-            catch { return 1.0; }
+            catch { }
+            return 1.0;
         }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
     }
 
     public AiQuotaPage()
@@ -477,14 +487,16 @@ public sealed class AiQuotaPage : FrameworkElement
         return rect;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Color?> _hexColorCache = new(StringComparer.OrdinalIgnoreCase);
+
     internal static Color ParseHexColor(string? hex, Color fallback)
     {
         if (string.IsNullOrWhiteSpace(hex)) return fallback;
-        try
+        var parsed = _hexColorCache.GetOrAdd(hex, static h =>
         {
-            if (ColorConverter.ConvertFromString(hex) is Color c) return c;
-        }
-        catch { }
-        return fallback;
+            try { return ColorConverter.ConvertFromString(h) is Color c ? c : null; }
+            catch { return null; }
+        });
+        return parsed ?? fallback;
     }
 }

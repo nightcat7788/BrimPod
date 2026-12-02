@@ -8,7 +8,6 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using Island.App.Services;
 using Island.App.Themes;
@@ -61,6 +60,9 @@ public sealed class SettingsWindow : Window
     private readonly Host _host;
     private bool _ready;
     private ControlTemplate? _comboTemplate;
+    private ControlTemplate? _ghostBtnTemplate;
+    private ControlTemplate? _primaryBtnTemplate;
+    private readonly Grid _pageHost;
 
     // 保存失败提示条（标题栏下方）：写盘失败时把原因摆到用户眼前，不再"照常关窗"
     private readonly Border _statusBar;
@@ -122,19 +124,25 @@ public sealed class SettingsWindow : Window
         FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
         FontSize = 13;
 
+        // 外壳改用双层半透明描边营造悬浮层次，去掉整窗 DropShadowEffect：
+        // 在 200% DPI（1520×1240 物理像素）AllowsTransparency 窗口上，父级 DropShadowEffect 会强制整树软件模糊重绘，
+        // 导致打开设置窗及每次悬停/切页/开关动画均明显掉帧。
+        var shadowHalo = new Border
+        {
+            CornerRadius = new CornerRadius(15),
+            Background = Brushes.Transparent,
+            BorderBrush = WithOpacity(Colors.Black, 0.34),
+            BorderThickness = new Thickness(2),
+            Margin = new Thickness(8),
+        };
         var shell = new Border
         {
             CornerRadius = new CornerRadius(14),
             Background = BrushOf(_p.Surface),
             BorderBrush = BrushOf(_p.Track),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(10),   // 留出阴影空间
-            Effect = new DropShadowEffect
-            {
-                Color = Colors.Black, Opacity = 0.45, BlurRadius = 24,
-                ShadowDepth = 4, Direction = 270,
-            },
         };
+        shadowHalo.Child = shell;
         var shellGrid = new Grid();
         shellGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });              // 标题栏
         shellGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });              // 提示条
@@ -174,20 +182,10 @@ public sealed class SettingsWindow : Window
             navPanel.Children.Add(BuildNavItem(id, glyph, label));
         main.Children.Add(navPanel);
 
-        // 分页容器
-        var pageHost = new Grid { Margin = new Thickness(2, 0, 10, 4) };
-        _pages["appearance"] = WrapScroll(BuildAppearancePage());
-        _pages["behavior"] = WrapScroll(BuildBehaviorPage());
-        _pages["content"] = WrapScroll(BuildContentPage());
-        _pages["aiquota"] = WrapScroll(BuildAiQuotaPage());
-        _pages["system"] = WrapScroll(BuildSystemPage());
-        foreach (var pg in _pages.Values)
-        {
-            pg.Visibility = Visibility.Collapsed;
-            pageHost.Children.Add(pg);
-        }
-        Grid.SetColumn(pageHost, 1);
-        main.Children.Add(pageHost);
+        // 分页容器：按需懒构建各分页，打开设置窗时只构建当前目标页，避免同步触发系统页 schtasks / 网卡枚举 / DPAPI 扫描
+        _pageHost = new Grid { Margin = new Thickness(2, 0, 10, 4) };
+        Grid.SetColumn(_pageHost, 1);
+        main.Children.Add(_pageHost);
 
         Grid.SetRow(main, 2);
         shellGrid.Children.Add(main);
@@ -203,8 +201,8 @@ public sealed class SettingsWindow : Window
         // 打开窗口时把"上一次写盘失败"摆出来（可能是本次会话早先的失败）
         Loaded += (_, _) => ShowSaveError();
 
-        Content = shell;
-        ShowPage(_pages.ContainsKey(initialPage) ? initialPage : "appearance");
+        Content = shadowHalo;
+        ShowPage(_navItems.ContainsKey(initialPage) ? initialPage : "appearance");
         _ready = true;
     }
 
@@ -327,9 +325,38 @@ public sealed class SettingsWindow : Window
         return item;
     }
 
+    private UIElement EnsurePageBuilt(string id)
+    {
+        if (_pages.TryGetValue(id, out var existing)) return existing;
+        bool prevReady = _ready;
+        _ready = false;
+        UIElement page;
+        try
+        {
+            page = WrapScroll(id switch
+            {
+                "behavior" => BuildBehaviorPage(),
+                "content" => BuildContentPage(),
+                "aiquota" => BuildAiQuotaPage(),
+                "system" => BuildSystemPage(),
+                _ => BuildAppearancePage(),
+            });
+        }
+        finally
+        {
+            _ready = prevReady;
+        }
+        page.Visibility = Visibility.Collapsed;
+        _pages[id] = page;
+        _pageHost.Children.Add(page);
+        return page;
+    }
+
     private void ShowPage(string id)
     {
+        if (!_navItems.ContainsKey(id)) id = "appearance";
         _currentPage = id;
+        EnsurePageBuilt(id);
         foreach (var (pid, page) in _pages)
             page.Visibility = pid == id ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (pid, item) in _navItems)
@@ -1185,17 +1212,25 @@ public sealed class SettingsWindow : Window
 
         void RefreshPawnIo()
         {
-            var st = PawnIoDetector.Probe();
-            bool ok = st.IsInstalled && !st.IsDisabled;
-            statusDot.Background = BrushOf(ok ? (_host.IsElevated ? _p.Accent : _p.Warning) : _p.Warning);
-            statusLabel.Foreground = BrushOf(ok && _host.IsElevated ? _p.Text : _p.Warning);
-            statusLabel.Text = ok
-                ? (_host.IsElevated ? $"{st.Summary} · 管理员权限正常" : $"{st.Summary}（需以管理员重启后读取温度）")
-                : st.Summary;
-            downloadBtn.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
-            string hw = _host.GetHardwareSummary();
-            hwSummaryText.Text = hw;
-            hwSummaryText.Visibility = string.IsNullOrWhiteSpace(hw) ? Visibility.Collapsed : Visibility.Visible;
+            bool elevated = _host.IsElevated;
+            _ = System.Threading.Tasks.Task.Run(() => (PawnIoDetector.Probe(), _host.GetHardwareSummary()))
+                .ContinueWith(t =>
+                {
+                    if (t.Status != System.Threading.Tasks.TaskStatus.RanToCompletion) return;
+                    var (st, hw) = t.Result;
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                    {
+                        bool ok = st.IsInstalled && !st.IsDisabled;
+                        statusDot.Background = BrushOf(ok ? (elevated ? _p.Accent : _p.Warning) : _p.Warning);
+                        statusLabel.Foreground = BrushOf(ok && elevated ? _p.Text : _p.Warning);
+                        statusLabel.Text = ok
+                            ? (elevated ? $"{st.Summary} · 管理员权限正常" : $"{st.Summary}（需以管理员重启后读取温度）")
+                            : st.Summary;
+                        downloadBtn.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
+                        hwSummaryText.Text = hw;
+                        hwSummaryText.Visibility = string.IsNullOrWhiteSpace(hw) ? Visibility.Collapsed : Visibility.Visible;
+                    }));
+                });
         }
 
         refreshBtn.Click += (_, _) => RefreshPawnIo();
@@ -1400,8 +1435,6 @@ public sealed class SettingsWindow : Window
         pBorder.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         pBorder.SetValue(Border.PaddingProperty, new Thickness(3, 4, 3, 4));
         pBorder.SetValue(Border.MarginProperty, new Thickness(0, 4, 0, 0));
-        pBorder.SetValue(Border.EffectProperty, new DropShadowEffect
-        { Color = Colors.Black, Opacity = 0.4, BlurRadius = 16, ShadowDepth = 3 });
         pBorder.SetBinding(FrameworkElement.MinWidthProperty, new Binding("ActualWidth")
             { RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent) });
         var sv = new FrameworkElementFactory(typeof(ScrollViewer));
@@ -1454,7 +1487,7 @@ public sealed class SettingsWindow : Window
             BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,
         };
-        b.Template = RoundButtonTemplate(ghost: true);
+        b.Template = _ghostBtnTemplate ??= RoundButtonTemplate(ghost: true);
         return b;
     }
 
@@ -1473,7 +1506,7 @@ public sealed class SettingsWindow : Window
             FontWeight = FontWeights.SemiBold,
             Cursor = Cursors.Hand,
         };
-        b.Template = RoundButtonTemplate(ghost: false);
+        b.Template = _primaryBtnTemplate ??= RoundButtonTemplate(ghost: false);
         return b;
     }
 
@@ -1528,15 +1561,32 @@ public sealed class SettingsWindow : Window
             Margin = new Thickness(0, 2, 0, 0),
             TextWrapping = TextWrapping.Wrap,
         };
-        var toggle = new ToggleSwitch(_p, StartupService.IsEnabled(_host.IsElevated), "开机自启");
+        bool elevated = _host.IsElevated;
+        var toggle = new ToggleSwitch(_p, false, "开机自启");
+        // 异步探测自启状态（StartupService.IsEnabled 会拉起 schtasks.exe，放后台避免卡死 UI 线程 150–400ms）
+        _ = System.Threading.Tasks.Task.Run(() => StartupService.IsEnabled(elevated))
+            .ContinueWith(t =>
+            {
+                if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => toggle.IsChecked = t.Result));
+            });
         toggle.Changed += v =>
         {
-            string? error = StartupService.SetEnabled(v, _host.IsElevated);
-            if (error is null) { status.Text = ""; }
-            else { status.Text = $"设置失败：{error}"; toggle.IsChecked = !v; }
+            toggle.IsEnabled = false;
+            _ = System.Threading.Tasks.Task.Run(() => StartupService.SetEnabled(v, elevated))
+                .ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    toggle.IsEnabled = true;
+                    string? error = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
+                        ? t.Result
+                        : "设置开机自启失败";
+                    if (error is null) { status.Text = ""; }
+                    else { status.Text = $"设置失败：{error}"; toggle.IsChecked = !v; }
+                })));
         };
         panel.Children.Add(Row(
-            _host.IsElevated ? "开机自启（计划任务 · 管理员权限）" : "开机自启", toggle, last: true));
+            elevated ? "开机自启（计划任务 · 管理员权限）" : "开机自启", toggle, last: true));
         panel.Children.Add(status);
         return panel;
     }
@@ -1545,17 +1595,35 @@ public sealed class SettingsWindow : Window
     private ComboBox NicCombo()
     {
         var cb = DarkCombo();
-        var nics = ControlService.GetNetworkAdapters();
-        int selected = 0;
-        for (int i = 0; i < nics.Count; i++)
-        {
-            cb.Items.Add(new ComboBoxItem { Content = nics[i].Name, Tag = nics[i].Id });
-            if (nics[i].Id == _settings.PreferredNetwork) selected = i;
-        }
-        cb.SelectedIndex = selected;
+        cb.Items.Add(new ComboBoxItem { Content = "自动选择", Tag = "" });
+        cb.SelectedIndex = 0;
+        bool populating = true;
+        string currentPref = _settings.PreferredNetwork;
+        _ = System.Threading.Tasks.Task.Run(ControlService.GetNetworkAdapters)
+            .ContinueWith(t =>
+            {
+                if (t.Status != System.Threading.Tasks.TaskStatus.RanToCompletion) return;
+                var nics = t.Result;
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    populating = true;
+                    try
+                    {
+                        cb.Items.Clear();
+                        int selected = 0;
+                        for (int i = 0; i < nics.Count; i++)
+                        {
+                            cb.Items.Add(new ComboBoxItem { Content = nics[i].Name, Tag = nics[i].Id });
+                            if (nics[i].Id == currentPref) selected = i;
+                        }
+                        if (cb.Items.Count > 0) cb.SelectedIndex = selected;
+                    }
+                    finally { populating = false; }
+                }));
+            });
         cb.SelectionChanged += (_, _) =>
         {
-            if (!_ready || cb.SelectedItem is not ComboBoxItem { Tag: string id }) return;
+            if (!_ready || populating || cb.SelectedItem is not ComboBoxItem { Tag: string id }) return;
             _settings.PreferredNetwork = id;
             _settings.RequestSave();
             _host.SetPreferredNic(id);
@@ -1675,7 +1743,7 @@ public sealed class SettingsWindow : Window
             _focusRing = new Border
             {
                 CornerRadius = new CornerRadius(13),
-                BorderBrush = new SolidColorBrush(_p.Accent),
+                BorderBrush = RenderKit.BrushOf(_p.Accent),
                 BorderThickness = new Thickness(1.5),
                 Margin = new Thickness(-2),
                 Visibility = Visibility.Collapsed,
@@ -1687,11 +1755,11 @@ public sealed class SettingsWindow : Window
                 Width = 16, Height = 16,
                 CornerRadius = new CornerRadius(8),
                 Background = Brushes.White,
+                BorderBrush = RenderKit.Faint(Colors.Black, 0.16),
+                BorderThickness = new Thickness(0.5),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(3, 0, 0, 0),
-                Effect = new DropShadowEffect
-                { Color = Colors.Black, Opacity = 0.3, BlurRadius = 4, ShadowDepth = 1 },
             };
             _knobX = new TranslateTransform();
             knob.RenderTransform = _knobX;
@@ -1734,7 +1802,7 @@ public sealed class SettingsWindow : Window
         private void Set(bool value, bool animate, bool notify)
         {
             _isChecked = value;
-            _pill.Background = new SolidColorBrush(value ? _p.Accent : _p.Track);
+            _pill.Background = RenderKit.BrushOf(value ? _p.Accent : _p.Track);
             double target = value ? 18 : 0;
             if (animate)
             {

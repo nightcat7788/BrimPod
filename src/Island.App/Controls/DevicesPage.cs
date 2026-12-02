@@ -15,17 +15,27 @@ public sealed class DevicesPage : FrameworkElement
 {
     public Palette? Palette { get; set; }
 
+    private double _cachedPpd;
     private double Ppd
     {
         get
         {
+            if (_cachedPpd > 0) return _cachedPpd;
             try
             {
                 double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                return double.IsFinite(v) && v > 0 ? v : 1.0;
+                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
             }
-            catch { return 1.0; }
+            catch { }
+            return 1.0;
         }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
     }
 
     private static Color LevelColor(DeviceInfo d, Palette pal)
@@ -84,12 +94,11 @@ public sealed class DevicesPage : FrameworkElement
             double cx = x0 + colW * i + colW / 2;
             double y = topY;
 
-            // 1. 大电量环（充电中但固件未回报具体百分比时以完整绿环示意，不伪造 0%）
+            // 1. 大电量环（复用 RenderKit.Ring 冻结几何缓存，零每帧 StreamGeometry 分配）
             const double ringR = 30, stroke = 5;
             double ringCy = y + ringR;
             double share = d.Percent >= 0 ? d.Percent / 100.0 : (d.Charging ? 1.0 : 0.05);
-            dc.DrawEllipse(null, RenderKit.PenOf(pal.Track, stroke, 0.85), new Point(cx, ringCy), ringR, ringR);
-            dc.DrawGeometry(null, RenderKit.PenOf(color, stroke), Arc(cx, ringCy, ringR, share));
+            RenderKit.Ring(dc, new Point(cx, ringCy), ringR * 2 + stroke, stroke, Math.Max(0.02, share), pal.Track, color);
 
             // 2. 环内纯白极简矢量设备剪影（与 devices.png 视觉对齐）
             DrawDeviceSilhouette(dc, d.Kind, d.Name, new Point(cx, ringCy), pal.Text, pal.Surface);
@@ -216,22 +225,5 @@ public sealed class DevicesPage : FrameworkElement
                 dc.DrawRoundedRectangle(fill, null, RenderKit.SafeRect(c.X - 6.8, c.Y - 2.8, 11.5, 5.6), 1.2, 1.2);
                 break;
         }
-    }
-
-    private static StreamGeometry Arc(double cx, double cy, double radius, double fraction)
-    {
-        fraction = Easing.Clamp(fraction, 0.02, 1);
-        var geo = new StreamGeometry();
-        using (var ctx = geo.Open())
-        {
-            double start = -Math.PI / 2;
-            double end = start + fraction * 2 * Math.PI;
-            var p0 = new Point(cx + radius * Math.Cos(start), cy + radius * Math.Sin(start));
-            var p1 = new Point(cx + radius * Math.Cos(end), cy + radius * Math.Sin(end));
-            ctx.BeginFigure(p0, false, false);
-            ctx.ArcTo(p1, new Size(radius, radius), 0, fraction > 0.5, SweepDirection.Clockwise, true, false);
-        }
-        geo.Freeze();
-        return geo;
     }
 }

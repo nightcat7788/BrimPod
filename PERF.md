@@ -14,6 +14,28 @@ powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.
 - 基线版本用 `git worktree` 检出旧提交单独 publish，两边都从 publish 目录直接运行。
 - 默认设置开了「小形象 ⇄ 信息胶囊」自动轮换（pet 30 秒 / combo 15 秒），所以单个 10 秒窗口的波动很大（大约 25–240 ms/s）。**看多轮均值，不看单个窗口。**
 
+## 2026-12-02 · 1.3.1 切页、设置中心与高频渲染优化（对比 dff1d07）
+
+测试环境：14 逻辑核、200% DPI（3072×1920）、同一份用户 `settings.json`，用独立 WPF 计时探针实测展开面板 6 页签切换及设置中心打开/切页（`ui` = UI 线程同步耗时，`toIdle` = 渲染落定至 `ApplicationIdle` 耗时）：
+
+| 交互操作 | 优化前（`dff1d07`） | 优化后（`1.3.1`） | 变化 |
+|---|---|---|---|
+| 切到「额度」页（`SelectPage Quota`） | 1,391 ms | **30 ms** | **−97.8%（46×）** |
+| 切到「剪贴板」页（`SelectPage Shelf`） | 73 ms | **15 ms** | **−79.5%** |
+| 切到「控制」页（`SelectPage Control`） | 66 ms（5 + 61） | **28 ms**（3 + 25） | **−57.6%** |
+| `new SettingsWindow(appearance)` | 166 ms | **34 ms** | **−79.5%（5×）** |
+| `SettingsWindow.Show()`（含落定） | 289 ms（246 + 43） | **95 ms**（94 + 1） | **−67.1%（3×）** |
+| 打开设置中心总耗时 | 455 ms | **129 ms** | **−71.6%（3.5×）** |
+
+### 改动清单（全部保留）
+
+| 改动 | 说明 |
+|---|---|
+| `AiQuotaEngine.RefreshAsync` 整体转入 `Task.Run` 并并发调用各配额源 | 修复此前 `SetActive(true)` 在 UI 线程同步执行 SQLite / 进程枚举 / 文件读取导致切「额度」页卡死 1.39 秒的问题 |
+| `SettingsWindow` 去掉整窗与 20+ 开关的 `DropShadowEffect`、5 个分页按需懒构建、缓存按钮模板并冻结开关画刷 | 消除 1520×1240 物理像素整树软件模糊重绘；系统页 `StartupService`（`schtasks`）、`NicCombo`、`PawnIoDetector` 全部异步化 |
+| `RenderKit.AppIcon` 改为非阻塞后台加载；`RenderKit.Ring/Dial` 复用冻结 `TranslateTransform` 缓存 | 消除监控页进程榜 UI 线程 `SHGetFileInfo` 磁盘阻塞与每帧 `TranslateTransform` 分配 |
+| `MonitorPage` / `AiQuotaPage` / `DevicesPage` / `MediaPage` 缓存 DPI；`MediaPage` 缓存封面裁切几何；`DevicesPage` 复用 `RenderKit.Ring`；`PetFace` 30fps 视线跟踪限定在岛体附近 | 降低收起待机与媒体/设备页持续重绘的 GC 与合成开销 |
+
 ## 2026-12-01 · 1.3.0 冷启动与首次展开可点击延迟优化（对比 500f9cd）
 
 测试环境：14 逻辑核、200% DPI（3072×1920）、同一份用户 `settings.json`，用独立 WPF 计时探针逐阶段测量 `App` 启动、UI 线程 `DispatcherPriority.Input` 阻塞、展开可点击耗时及二次展开过冲停顿：

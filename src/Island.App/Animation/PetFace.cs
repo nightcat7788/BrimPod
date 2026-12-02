@@ -99,7 +99,8 @@ public sealed class PetFace
         double now = Now;
         bool lookMoved = Math.Abs(look.X - _lastLook.X) > 0.5 || Math.Abs(look.Y - _lastLook.Y) > 0.5;
         _lastLook = look;
-        bool tracking = lookMoved && Math.Abs(look.X) <= 420;
+        // 仅当指针在上半屏岛体附近实际移动时才切 30fps 视线跟随；在屏幕下半区日常办公保持 10fps 平静省电
+        bool tracking = lookMoved && Math.Abs(look.X) <= 360 && Math.Abs(look.Y) <= 320;
         if (near || tracking || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
             return true;
         // 高温流汗抖动 / 磁盘晕眩是持续动画，低帧率会明显卡顿

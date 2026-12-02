@@ -57,6 +57,20 @@ internal static class RenderKit
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, double Size, bool Strong, uint Color, double Ppd, int WidthInt), FormattedText> _trimmedTexts = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _ringGeos = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _dialArcGeos = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int X2, int Y2), TranslateTransform> _translates = new();
+
+    /// <summary>冻结位移变换缓存（按 0.5 DIP 量化，避免 Ring / Dial 每帧分配新 DependencyObject）。</summary>
+    private static TranslateTransform TranslateOf(double x, double y)
+    {
+        int x2 = (int)Math.Round(Fin(x) * 2);
+        int y2 = (int)Math.Round(Fin(y) * 2);
+        var k = (x2, y2);
+        if (_translates.TryGetValue(k, out var t)) return t;
+        if (_translates.Count > 256) _translates.Clear();
+        t = new TranslateTransform(x2 * 0.5, y2 * 0.5);
+        t.Freeze();
+        return _translates[k] = t;
+    }
 
     private static uint Key(Color c) => (uint)((c.A << 24) | (c.R << 16) | (c.G << 8) | c.B);
 
@@ -147,7 +161,7 @@ internal static class RenderKit
             int r10 = (int)Math.Round(radius * 10);
             int pct = Math.Clamp((int)Math.Round(f * 100), 1, 100);
             var geo = GetRingGeo(r10, pct);
-            dc.PushTransform(new TranslateTransform(center.X, center.Y));
+            dc.PushTransform(TranslateOf(center.X, center.Y));
             dc.DrawGeometry(null, PenOf(arc, safeTh), geo);
             dc.Pop();
         }
@@ -232,7 +246,7 @@ internal static class RenderKit
         int r10 = (int)Math.Round(r * 10);
         int pct = Math.Clamp((int)Math.Round(f * 100), 1, 100);
         var geo = GetDialArcGeo(r10, pct);
-        dc.PushTransform(new TranslateTransform(c.X, c.Y));
+        dc.PushTransform(TranslateOf(c.X, c.Y));
         dc.DrawGeometry(null, PenOf(color, th), geo);
         dc.Pop();
     }
@@ -434,14 +448,25 @@ internal static class RenderKit
         if (closed) ctx.LineTo(new Point(p[^1].X, bottom), false, false);
     }
 
-    // ---------- 应用图标（SHGetFileInfo 小图标 + 缓存；进程榜用） ----------
+    // ---------- 应用图标（SHGetFileInfo 小图标 + 异步后台加载 + 缓存；进程榜零 UI 磁盘阻塞） ----------
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> _icons = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _iconLoading = new();
 
     public static ImageSource? AppIcon(string? path)
     {
         if (string.IsNullOrEmpty(path)) return null;
-        if (_icons.Count > 96) _icons.Clear();
-        return _icons.GetOrAdd(path, LoadIcon);
+        if (_icons.TryGetValue(path, out var cached)) return cached;
+        if (_icons.Count > 128) _icons.Clear();
+        if (_iconLoading.TryAdd(path, 0))
+        {
+            string p = path;
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { _icons[p] = LoadIcon(p); }
+                finally { _iconLoading.TryRemove(p, out _); }
+            });
+        }
+        return null;
     }
 
     /// <summary>修剪瞬态文本排版与进程图标缓存（保留体积极小的画刷/画笔热缓存），供内存清理与定期瘦身调用。</summary>
@@ -450,6 +475,7 @@ internal static class RenderKit
         _texts.Clear();
         _trimmedTexts.Clear();
         _icons.Clear();
+        if (_translates.Count > 128) _translates.Clear();
         if (_ringGeos.Count > 256) _ringGeos.Clear();
         if (_dialArcGeos.Count > 128) _dialArcGeos.Clear();
         if (_wallpaperAccents.Count > 8) _wallpaperAccents.Clear();

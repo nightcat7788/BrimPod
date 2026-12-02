@@ -2,6 +2,17 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.3.1]
+
+### 性能与流畅度（Windows 专项优化）
+- **冷启动与首帧秒开**：`VolumeService` 延迟创建 CoreAudio COM 枚举器并将首次端点/麦克风读取迁至线程池；`TrayIcon` 改用轻量 `HwndSource` 替代隐藏 WPF 窗口并与右键菜单延后至 `Background`；`ClipboardService.Attach` 历史恢复转后台；收起态启动一步原子 `SetWindowPos` 定位紧凑窗口。实测 `OnLoaded` 由 `288–305 ms` 降至 **`28 ms`（−90.5%）**，冷启动首帧呈现 `858–1826 ms → 582 ms`。
+- **展开即点与零过冲卡顿**：展开可点击阈值由 `openP > 0.9` 降为 `_expanded && openP > 0.50`，首次展开可点击延迟 `354–974 ms → 132 ms`；`RequiredExpandedWidth` 预留 `28px` 弹簧过冲余量，彻底消除展开末端反复 `SetWindowPos` 引发的 `82ms + 52ms` 渲染停顿；新增 `WakeAnimation()` 即时唤醒高刷渲染且与低频 `_frame` 互斥；后台数据推送降至 `Background` 优先级不抢占鼠标输入；开启 `ConcurrentGarbageCollection=true` 消除 Gen2 全停顿。
+- **切页与「额度」页 46× 提速**：`AiQuotaEngine.RefreshAsync` 完整移入线程池并并发拉取各配额源，消除切换到「额度」页时 SQLite / 进程枚举 / 凭据读取阻塞 UI 线程的问题，实测切换「额度」页由 **`1,391 ms` 降至 `30 ms`（−97.8%）**，剪贴板页 `73 → 15 ms`，控制页 `66 → 28 ms`。
+- **设置中心 3.5× 提速**：移除整窗及 20+ 开关的软件光栅化 `DropShadowEffect`，改用双层轻量描边；5 个设置分页改为按需懒构建；系统页开机自启（`schtasks`）、网卡枚举与 PawnIO 探测全部异步化。实测打开设置中心总耗时由 **`455 ms` 降至 `129 ms`（−71.6%）**。
+- **日常待机与高频绘制零分配**：`RenderKit.AppIcon` 图标提取改为后台异步缓存（零 UI 磁盘阻塞）；`RenderKit.Ring/Dial` 复用冻结 `TranslateTransform`；各监控/媒体/设备/额度页缓存 DPI 与封面裁切几何；小形象 30fps 视线追踪限定在岛体附近区域；待机 CPU 均值降至 `59.2 ms/s`（较 1.3.0 初版 **−55.8%**）；退出时 `ThermalService.Dispose` 不再在 UI 线程死等 LHM 锁（`2747 → 46 ms`）。
+
+详细前后实测数据与回退记录见 [PERF.md](PERF.md)。
+
 ## [1.3.0]
 
 ### 新功能：AI 开发工具额度与本地用量监控（Windows & macOS 双端同步上线）

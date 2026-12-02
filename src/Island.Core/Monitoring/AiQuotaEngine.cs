@@ -76,7 +76,7 @@ public sealed class AiQuotaEngine : IDisposable
         else
         {
             _http = new HttpClient { Timeout = HttpTimeout };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.3.0");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.3.1");
             _ownsHttp = true;
         }
 
@@ -154,13 +154,16 @@ public sealed class AiQuotaEngine : IDisposable
                 trigger = true;
         }
         if (trigger)
-            _ = RefreshAsync(manual: false);
+            _ = Task.Run(() => RefreshAsync(manual: false));
     }
 
     public bool IsActive { get { lock (_gate) return _active; } }
 
     /// <summary>手动或按需触发一次刷新。manual=true 时跳过 3 分钟总冷却，但仍严格遵守 429 退避。</summary>
-    public async Task RefreshAsync(bool manual = true, CancellationToken ct = default)
+    public Task RefreshAsync(bool manual = true, CancellationToken ct = default)
+        => Task.Run(() => RefreshCoreAsync(manual, ct), ct);
+
+    private async Task RefreshCoreAsync(bool manual, CancellationToken ct)
     {
         if (Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0)
             return;
@@ -203,7 +206,7 @@ public sealed class AiQuotaEngine : IDisposable
                 app => Task.Run(() => ReadLocalStatsSafe(app), ct),
                 StringComparer.OrdinalIgnoreCase);
 
-            // 2. 去重并发拉取各唯一 QuotaSource 的额度
+            // 2. 去重并发拉取各唯一 QuotaSource 的额度（显式 Task.Run 并发，避免同步文件/SQLite/进程枚举串行卡住）
             var quotaGroups = cols
                 .Where(c => !string.IsNullOrWhiteSpace(c.QuotaSource) && c.QuotaSource != AiToolCatalog.None)
                 .GroupBy(QuotaDeduplicator.QuotaFetchKey, StringComparer.OrdinalIgnoreCase)
@@ -211,7 +214,7 @@ public sealed class AiQuotaEngine : IDisposable
 
             var quotaTasks = quotaGroups.ToDictionary(
                 g => g.Key,
-                g => FetchQuotaWithBackoffAsync(g.First(), g.Key, ct),
+                g => Task.Run(() => FetchQuotaWithBackoffAsync(g.First(), g.Key, ct), ct),
                 StringComparer.OrdinalIgnoreCase);
 
             await Task.WhenAll(statsTasks.Values.Cast<Task>().Concat(quotaTasks.Values)).ConfigureAwait(false);
