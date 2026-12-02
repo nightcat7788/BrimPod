@@ -339,8 +339,10 @@ public partial class App : Application
         var cycleItem = new System.Windows.Controls.MenuItem { Header = "自动轮换（小形象 ⇄ 信息胶囊）" };
         cycleItem.Click += (_, _) =>
         {
-            bool next = !_settings.PetAutoCycle;
+            bool effective = _settings.PetAutoCycle && !_settings.PetHoverOnly;
+            bool next = !effective;
             _settings.PetAutoCycle = next;
+            if (next) _settings.PetHoverOnly = false;
             _settings.RequestSave();
             _island?.SetPetAutoCycle(next);
         };
@@ -385,7 +387,7 @@ public partial class App : Application
             string cur = _island?.CurrentCompactView ?? _settings.CompactView;
             foreach (var (id, item) in viewEntries)
                 item.IsChecked = cur == id;
-            cycleItem.IsChecked = _settings.PetAutoCycle;
+            cycleItem.IsChecked = _settings.PetAutoCycle && !_settings.PetHoverOnly;
             notchItem.IsChecked = _settings.DecorNotch;
             lettersItem.IsChecked = _settings.DecorLetters;
             heroItem.IsChecked = _settings.ComboNumericHero;
@@ -404,6 +406,7 @@ public partial class App : Application
             SetExpandMode = m => _island?.SetExpandMode(m),
             SetCompactView = v => _island?.SetCompactView(v),
             SetPetStyle = s => _island?.SetPetStyle(s),
+            SetPetColor = c => _island?.SetPetColor(c),
             SetPetAutoCycle = on => _island?.SetPetAutoCycle(on),
             SetPetHoverOnly = on => _island?.SetPetHoverOnly(on),
             SetPetPhaseSeconds = sec => _island?.SetPetPhaseSeconds(sec),

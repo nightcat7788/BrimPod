@@ -30,6 +30,7 @@ public sealed class SettingsWindow : Window
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetCompactView = _ => { };
         public Action<string> SetPetStyle = _ => { };
+        public Action<string> SetPetColor = _ => { };
         public Action<bool> SetPetAutoCycle = _ => { };
         public Action<bool> SetPetHoverOnly = _ => { };
         public Action<int> SetPetPhaseSeconds = _ => { };
@@ -99,6 +100,12 @@ public sealed class SettingsWindow : Window
     {
         ("classic", "经典双眼"), ("mono", "独眼"), ("cat", "猫咪"), ("robot", "机器人"),
         ("pixel", "像素"), ("alien", "外星人"), ("ghost", "小幽灵"), ("frog", "小青蛙"),
+    };
+    private static readonly (string Id, string Label)[] PetColors =
+    {
+        ("vivid", "多彩默认（款式专属）"), ("accent", "跟随主题色"), ("sakura", "樱花粉"),
+        ("ice", "冰晶蓝"), ("mint", "薄荷绿"), ("amber", "琥珀金"),
+        ("violet", "霓虹紫"), ("coral", "珊瑚橙"), ("white", "极简纯白"),
     };
     private static readonly string[] Cities =
         { "北京", "上海", "广州", "深圳", "杭州", "成都", "重庆", "西安", "武汉", "南京", "苏州", "厦门", "长沙", "青岛" };
@@ -479,6 +486,7 @@ public sealed class SettingsWindow : Window
         _settings.ExpandMode = "hover";
         _settings.CompactView = "combo";
         _settings.PetStyle = "classic";
+        _settings.PetColor = "vivid";
         _settings.City = "";
         _settings.ClickThrough = false;
         _settings.IndicatorOnMaximize = true;
@@ -509,6 +517,7 @@ public sealed class SettingsWindow : Window
         _host.SetExpandMode("hover");
         _host.SetCompactView("clock");
         _host.SetPetStyle("classic");
+        _host.SetPetColor("vivid");
         _host.SetPetAutoCycle(true);
         _host.SetPetHoverOnly(false);
         _host.SetPetPhaseSeconds(10);
@@ -540,6 +549,7 @@ public sealed class SettingsWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         void Cell(int row, int col, string label, UIElement control)
         {
@@ -569,6 +579,8 @@ public sealed class SettingsWindow : Window
             v => { _settings.CompactView = v; _settings.RequestSave(); _host.SetCompactView(v); }));
         Cell(1, 1, "小形象款式", Combo(PetStyles, _settings.PetStyle,
             v => { _settings.PetStyle = v; _settings.RequestSave(); _host.SetPetStyle(v); }));
+        Cell(2, 0, "小形象配色", Combo(PetColors, _settings.PetColor,
+            v => { _settings.PetColor = v; _settings.RequestSave(); _host.SetPetColor(v); }));
 
         var card = Card("外观设置");
         card.Add(grid);
@@ -599,10 +611,35 @@ public sealed class SettingsWindow : Window
             v => { _settings.IndicatorOnMaximize = v; _settings.RequestSave(); }));
         behavior.Add(ToggleRow("全屏游戏/视频时自动隐藏", _settings.HideFullscreen,
             v => { _settings.HideFullscreen = v; _settings.RequestSave(); }));
-        behavior.Add(ToggleRow("长期小形象（鼠标悬停展开信息）", _settings.PetHoverOnly,
-            v => { _settings.PetHoverOnly = v; _settings.RequestSave(); _host.SetPetHoverOnly(v); }));
-        behavior.Add(ToggleRow("小形象 ⇄ 信息胶囊 自动轮换", _settings.PetAutoCycle,
-            v => { _settings.PetAutoCycle = v; _settings.RequestSave(); _host.SetPetAutoCycle(v); }));
+        // 「长期小形象」与「自动轮换」互斥：任一打开时自动关闭另一项，避免旧配置下两者同时勾选却不切换的困惑
+        const string hoverLabel = "长期小形象（鼠标悬停展开信息，与自动轮换互斥）";
+        const string cycleLabel = "小形象 ⇄ 信息胶囊 自动轮换";
+        var hoverToggle = new ToggleSwitch(_p, _settings.PetHoverOnly, hoverLabel);
+        var cycleToggle = new ToggleSwitch(_p, _settings.PetAutoCycle && !_settings.PetHoverOnly, cycleLabel);
+        hoverToggle.Changed += v =>
+        {
+            _settings.PetHoverOnly = v;
+            if (v)
+            {
+                _settings.PetAutoCycle = false;
+                cycleToggle.IsChecked = false;
+            }
+            _settings.RequestSave();
+            _host.SetPetHoverOnly(v);
+        };
+        cycleToggle.Changed += v =>
+        {
+            _settings.PetAutoCycle = v;
+            if (v)
+            {
+                _settings.PetHoverOnly = false;
+                hoverToggle.IsChecked = false;
+            }
+            _settings.RequestSave();
+            _host.SetPetAutoCycle(v);
+        };
+        behavior.Add(Row(hoverLabel, hoverToggle));
+        behavior.Add(Row(cycleLabel, cycleToggle));
         behavior.Add(Row("小形象展示时长", Combo(
             new[] { ("5", "5 秒"), ("10", "10 秒（默认）"), ("15", "15 秒"), ("20", "20 秒"), ("30", "30 秒"), ("60", "60 秒"), ("120", "120 秒") },
             _settings.PetPhaseSeconds.ToString(),

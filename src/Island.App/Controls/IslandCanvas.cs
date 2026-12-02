@@ -436,6 +436,7 @@ public sealed class IslandCanvas : FrameworkElement
         {
             case "pet":
                 _pet.SurfaceColor = pal.Surface;
+                _pet.AccentColor = pal.Accent;
                 // 按胶囊高度自适应缩放小形象（30–32px 精致迷你胶囊对应 ~0.68–0.72 比例，避免猫耳/天线顶边裁切）
                 double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
                 double petCy = cy + (DecorNotch && Edge == "top" ? 1.2 : 0.6);

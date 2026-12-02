@@ -302,6 +302,7 @@ public partial class IslandWindow : Window
         // 1. 先恢复外观与视图状态（纯内存属性，不触发多次窗口重排与页面重复加载）
         if (_settings.ClickThrough) SetClickThrough(true);   // 恢复上次的穿透状态
         islandCanvas.Pet.Style = _settings.PetStyle;
+        islandCanvas.Pet.ColorTheme = _settings.PetColor;
         islandCanvas.DecorNotch = _settings.DecorNotch;
         islandCanvas.DecorLetters = _settings.DecorLetters;
         islandCanvas.ComboNumericHero = _settings.ComboNumericHero;
@@ -2196,14 +2197,37 @@ public partial class IslandWindow : Window
     public void SetPetAutoCycle(bool on)
     {
         _settings.PetAutoCycle = on;
-        if (!on && !_settings.PetHoverOnly && islandCanvas.CompactView != _userCompactView)
+        // 开启「小形象 ⇄ 信息胶囊 自动轮换」时，自动关闭互斥的「长期小形象」，避免开关冲突导致永远不轮换
+        if (on && _settings.PetHoverOnly)
+        {
+            _settings.PetHoverOnly = false;
+            SyncPointerTrackState();
+        }
+        if (on && islandCanvas.CompactView is not ("pet" or "combo"))
+        {
+            _userCompactView = "combo";
+            _settings.CompactView = "combo";
+            islandCanvas.ResetCompactMeasure();
+            islandCanvas.CompactView = "combo";
+            if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
+            if (!_expanded)
+            {
+                var s = CurrentCollapsedSize();
+                _lastAutoW = s.Width;
+                _bodyW.To(s.Width); _bodyH.To(s.Height);
+                WakeAnimation();
+            }
+        }
+        else if (!on && !_settings.PetHoverOnly && islandCanvas.CompactView != _userCompactView)
         {
             islandCanvas.ResetCompactMeasure();
             islandCanvas.CompactView = _userCompactView;
             if (!_expanded)
             {
                 var s = CurrentCollapsedSize();
+                _lastAutoW = s.Width;
                 _bodyW.To(s.Width); _bodyH.To(s.Height);
+                WakeAnimation();
             }
         }
         StartPetCycle();
@@ -2214,6 +2238,8 @@ public partial class IslandWindow : Window
         _settings.PetHoverOnly = on;
         if (on)
         {
+            // 开启「长期小形象」与「自动轮换」互斥：同步关闭自动轮换，避免界面显示互相矛盾
+            _settings.PetAutoCycle = false;
             _cycleTimer.Stop();
             _lockedClosed = false;
             if (_expanded && _settings.ExpandMode == "always")
@@ -2230,6 +2256,7 @@ public partial class IslandWindow : Window
                     var s = CurrentCollapsedSize();
                     _lastAutoW = s.Width;
                     _bodyW.To(s.Width); _bodyH.To(s.Height);
+                    WakeAnimation();
                 }
             }
         }
@@ -2244,6 +2271,7 @@ public partial class IslandWindow : Window
                     var s = CurrentCollapsedSize();
                     _lastAutoW = s.Width;
                     _bodyW.To(s.Width); _bodyH.To(s.Height);
+                    WakeAnimation();
                 }
             }
             StartPetCycle();
@@ -2427,6 +2455,7 @@ public partial class IslandWindow : Window
             var s = CurrentCollapsedSize();
             _lastAutoW = s.Width;
             _bodyW.To(s.Width); _bodyH.To(s.Height);
+            WakeAnimation();
         }
         islandCanvas.InvalidateVisual();
     }
@@ -2451,6 +2480,7 @@ public partial class IslandWindow : Window
             var s = CurrentCollapsedSize();
             _lastAutoW = s.Width;
             _bodyW.To(s.Width); _bodyH.To(s.Height);
+            WakeAnimation();
         }
         islandCanvas.InvalidateVisual();
     }
@@ -2459,6 +2489,11 @@ public partial class IslandWindow : Window
     public void SetCompactView(string view)
     {
         _userCompactView = view;
+        if (view != "pet" && _settings.PetHoverOnly)
+        {
+            _settings.PetHoverOnly = false;
+            SyncPointerTrackState();
+        }
         islandCanvas.ResetCompactMeasure();
         islandCanvas.CompactView = view;
         if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
@@ -2476,13 +2511,25 @@ public partial class IslandWindow : Window
         StartPetCycle();
     }
 
-    /// <summary>切小形象款式（菜单入口）：classic / mono / cat / robot。</summary>
+    /// <summary>切小形象款式（菜单入口）：classic / mono / cat / robot / pixel / alien / ghost / frog。</summary>
     public void SetPetStyle(string style)
     {
         _settings.PetStyle = style;
         _settings.Save();
         islandCanvas.Pet.Style = style;
         islandCanvas.Pet.React("surprise");   // 换款式给个小反应作反馈
+        WakeAnimation();
+        islandCanvas.InvalidateVisual();
+    }
+
+    /// <summary>切小形象配色：vivid（多彩默认）/ accent / sakura / ice / mint / amber / violet / coral / white。</summary>
+    public void SetPetColor(string color)
+    {
+        _settings.PetColor = color;
+        _settings.RequestSave();
+        islandCanvas.Pet.ColorTheme = color;
+        islandCanvas.Pet.React("surprise");
+        WakeAnimation();
         islandCanvas.InvalidateVisual();
     }
 

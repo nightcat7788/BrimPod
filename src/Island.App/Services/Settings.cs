@@ -25,6 +25,8 @@ public sealed class Settings : IDisposable
     public bool AlwaysOnTop { get; set; } = true;
     public bool HideFullscreen { get; set; } = true;
     public string PetStyle { get; set; } = "classic";
+    /// <summary>小形象配色主题：vivid（多彩默认，每款专属配色）/ accent（跟随主题色）/ sakura / ice / mint / amber / violet / coral / white。</summary>
+    public string PetColor { get; set; } = "vivid";
     /// <summary>向后兼容别名：与 <see cref="AutoCycleViews"/> 共享同一份收起态自动轮换状态。</summary>
     [JsonIgnore]
     public bool PetAutoCycle { get => AutoCycleViews; set => AutoCycleViews = value; }
@@ -93,6 +95,9 @@ public sealed class Settings : IDisposable
     public static readonly string[] PetStyleValues =
         { "classic", "mono", "cat", "robot", "pixel", "alien", "ghost", "frog" };
 
+    public static readonly string[] PetColorValues =
+        { "vivid", "accent", "sakura", "ice", "mint", "amber", "violet", "coral", "white" };
+
     public static readonly string[] ClipboardHistoryRetentionValues = { "session", "1d", "7d", "30d" };
 
     public static readonly string[] EdgeValues = { "top", "bottom", "left", "right" };
@@ -118,6 +123,7 @@ public sealed class Settings : IDisposable
         if (!EdgeValues.Contains(Edge)) Edge = "top";
         if (!ExpandModeValues.Contains(ExpandMode)) ExpandMode = "hover";
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
+        if (!PetColorValues.Contains(PetColor)) PetColor = "vivid";
     }
 
     private static readonly TimeSpan SaveDebounce = TimeSpan.FromMilliseconds(400);
