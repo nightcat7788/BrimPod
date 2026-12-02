@@ -74,16 +74,23 @@ public static class ClipboardService
 
     public static void Attach(IntPtr hwnd, string retention = "session")
     {
-        SetRetention(retention, loadIfPersisted: true);
-        if (_source is not null) return;
-        _hwnd = hwnd;
-        if (!AddClipboardFormatListener(hwnd)) return;
-        var src = HwndSource.FromHwnd(hwnd);
-        if (src is null) return;
-        _source = src;
-        _hook = WndProc;
-        src.AddHook(_hook);
-        lock (_gate) _detached = false;
+        if (_source is null)
+        {
+            _hwnd = hwnd;
+            if (AddClipboardFormatListener(hwnd))
+            {
+                var src = HwndSource.FromHwnd(hwnd);
+                if (src is not null)
+                {
+                    _source = src;
+                    _hook = WndProc;
+                    src.AddHook(_hook);
+                    lock (_gate) _detached = false;
+                }
+            }
+        }
+        // 历史恢复与旧文件清理放后台线程，避免启动期 OnLoaded 在 UI 线程同步读/解析 clipboard-history.json
+        _ = System.Threading.Tasks.Task.Run(() => SetRetention(retention, loadIfPersisted: true));
     }
 
     public static void Detach()

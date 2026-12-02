@@ -10,7 +10,7 @@ namespace Island.App.Services;
 public sealed class VolumeService : IDisposable
 {
     private readonly object _gate = new();
-    private readonly MMDeviceEnumerator _enumerator = new();
+    private MMDeviceEnumerator? _enumerator;
     private MMDevice? _device;
     private AudioEndpointVolume? _endpointVolume;
     private string? _deviceId;
@@ -18,6 +18,8 @@ public sealed class VolumeService : IDisposable
     private (float vol, bool mute)? _last;
     private volatile bool _micInUse;
     private bool _disposed;
+
+    private MMDeviceEnumerator EnsureEnumeratorLocked() => _enumerator ??= new MMDeviceEnumerator();
 
     public void SetVolume(float v)
     {
@@ -110,10 +112,11 @@ public sealed class VolumeService : IDisposable
 
     private MMDevice? GetDefaultCaptureLocked()
     {
-        try { return _enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia); }
+        var enumerator = EnsureEnumeratorLocked();
+        try { return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia); }
         catch
         {
-            try { return _enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications); }
+            try { return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications); }
             catch { return null; }
         }
     }
@@ -122,11 +125,12 @@ public sealed class VolumeService : IDisposable
     {
         try
         {
-            using var currentDefault = _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            var enumerator = EnsureEnumeratorLocked();
+            using var currentDefault = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
             if (_device is null || !string.Equals(_deviceId, currentDefault.ID, StringComparison.Ordinal))
             {
                 ResetDeviceLocked();
-                _device = _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                _device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                 _deviceId = _device.ID;
                 _endpointVolume = _device.AudioEndpointVolume;
                 _endpointVolume.OnVolumeNotification += OnEndpointVolumeNotification;
@@ -173,18 +177,10 @@ public sealed class VolumeService : IDisposable
         lock (_gate)
         {
             if (_disposed || _timer is not null) return;
-            try
-            {
-                var d = EnsureRenderDeviceLocked();
-                if (d is not null)
-                    _last = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
-                _micInUse = ReadMicInUseLocked();
-            }
-            catch { ResetDeviceLocked(); }
-
-            // 音量变化主通道已走事件驱动（OnVolumeNotification 0ms 响应）；
-            // 后台 3s 低频巡检仅负责默认设备热插拔检测与麦克风占用状态更新（较原 500ms 轮询降频 6 倍）。
-            _timer = new System.Threading.Timer(_ => PollTick(), null, 3000, 3000);
+            // COM MMDeviceEnumerator 创建、端点订阅与麦克风占用初读全部交由线程池首帧立即执行（dueTime=0），
+            // 避免在启动期 UI 线程同步阻塞 CoreAudio RPC（实测可省 ~110ms）。
+            // 音量变化主通道走事件驱动（OnVolumeNotification 0ms 响应）；后台 3s 巡检仅做热插拔与麦克风状态刷新。
+            _timer = new System.Threading.Timer(_ => PollTick(), null, 0, 3000);
         }
     }
 
@@ -223,7 +219,8 @@ public sealed class VolumeService : IDisposable
             _timer?.Dispose();
             _timer = null;
             ResetDeviceLocked();
-            try { _enumerator.Dispose(); } catch { }
+            try { _enumerator?.Dispose(); } catch { }
+            _enumerator = null;
         }
     }
 }

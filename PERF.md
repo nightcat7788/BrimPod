@@ -14,6 +14,37 @@ powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.
 - 基线版本用 `git worktree` 检出旧提交单独 publish，两边都从 publish 目录直接运行。
 - 默认设置开了「小形象 ⇄ 信息胶囊」自动轮换（pet 30 秒 / combo 15 秒），所以单个 10 秒窗口的波动很大（大约 25–240 ms/s）。**看多轮均值，不看单个窗口。**
 
+## 2026-12-01 · 1.3.0 冷启动与首次展开可点击延迟优化（对比 500f9cd）
+
+测试环境：14 逻辑核、200% DPI（3072×1920）、同一份用户 `settings.json`，用独立 WPF 计时探针逐阶段测量 `App` 启动、UI 线程 `DispatcherPriority.Input` 阻塞、展开可点击耗时及二次展开过冲停顿：
+
+| 指标 | 优化前（`500f9cd`） | 优化后 | 变化 |
+|---|---|---|---|
+| `new IslandWindow(settings)` | 408 ms | **236 ms** | **−42.2%** |
+| `OnLoaded`（`SourceInitialized → Loaded`） | 288 – 305 ms | **28 ms** | **−90.5%** |
+| 启动到首帧呈现（`ContentRendered`） | 858 – 1826 ms | **582 ms** | **−32% ～ −68%** |
+| 首次展开 → 面板可点击 | 354 – 974 ms | **132 ms** | **−63% ～ −86%** |
+| 展开过渡期最大输入阻塞 | 129 ms + 82 ms（过冲） | **0 ms**（仅落定后偶发 24 ms） | **−81% ～ −100%** |
+| 二次展开末端过冲停顿（`openP ≈ 1.003`） | 100 ms（52 + 34 ms） | **0 ms** | **彻底消除** |
+| 退出时 `ThermalService.Dispose()` | 2747 ms（后台 LHM 持锁） | **46 ms** | **−98.3%** |
+
+### 改动清单（保留）
+
+| 改动 | 说明 |
+|---|---|
+| `VolumeService` 延迟创建 `MMDeviceEnumerator` 并将首次端点订阅/麦克风初读迁至线程池 | 消除启动期 UI 线程同步 CoreAudio COM 阻塞（实测省 ~112 ms） |
+| `TrayIcon` 改用轻量 `HwndSource` 替代隐藏 WPF `Window`，与右键菜单一并延后至 `DispatcherPriority.Background` | 岛体首帧呈现与首次点击不再被托盘创建及 20+ `MenuItem` 构造挡住 |
+| `ClipboardService.Attach` 仅同步挂监听，历史加载转 `Task.Run`；`OnLoaded` 心跳日志转后台；非紧急预热（设备/天气/面板数据/模板）延后 600ms | `OnLoaded` 从 ~300 ms 降至 28 ms |
+| 收起态启动直接用单次原子 Win32 `SetWindowPos`（`SetWindowBoundsDip`）定位紧凑窗口 | 消除启动期先扩 `1120×500` 再缩回的 12 次分层表面重排，并替代 4 次顺序属性写 |
+| `RequiredExpandedWidth()` 预留 `28px` 弹簧过冲余量 | 消除 `_bodyW` 阻尼 0.82 过冲 560→574px 时每帧触发 `SetWindowPos` 重建分层表面引起的 82ms+52ms 卡顿 |
+| 新增 `WakeAnimation()` 并在 `CompositionTarget.Rendering` 活跃时暂停 `_frame`；`_frame` 与后台数据回调降至 `DispatcherPriority.Background` | 避免待机 500ms 档下展开要干等低频 tick、避免动画期间每帧双跑 `FrameStep()`，并保证鼠标点击（`Input` 优先级）恒优于后台数据刷新 |
+| 展开可点击阈值由 `openP > 0.9` 调整为 `_expanded && openP > 0.50`，展开态左键不再被 `islandCanvas` 捕获拖拽 | 面板半开约 130 ms 即响应点击，收起瞬间立刻禁点 |
+| 开启 `ConcurrentGarbageCollection=true`；`ExpandedPanel.SelectPage(Control)` 隐藏态不跑 WMI/`powercfg`；画刷全冻结；`ThermalService.Dispose` 不在 UI 线程死等 LHM 锁 | 消除启动/展开 Gen2 全停顿与退出卡死 |
+
+### 被回退的改动
+
+- **移除 `500f9cd` 中对 `expandedPanel` 临时挂/卸 `BitmapCache` 的做法**：实测 `openP > 0.001` 首次挂 `BitmapCache` 会触发 90–126 ms UI 渲染停顿，`openP >= 0.995` 卸缓存时又在用户刚要点按钮的瞬间触发 52–72 ms 二次重绘停顿；去掉后配合 `RequiredExpandedWidth` 过冲余量与空闲模板预热，展开过渡输入阻塞降为 0 ms。
+
 ## 2026-12-01 · 1.3.0 流畅度与采样二次优化（对比 7644d41）
 
 测试环境：14 逻辑核、200% DPI（3072×1920）、非管理员运行、同一份用户 `settings.json`（`PetHoverOnly=True`、`LastPage=quota`），预热 25 秒后采 6 个 8 秒窗口（`tools\perf-sample.ps1`）：

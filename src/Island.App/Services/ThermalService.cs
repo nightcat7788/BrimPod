@@ -221,6 +221,18 @@ public sealed class ThermalService : IDisposable
                 }
                 catch { }
             }
+            if (_computer is not null)
+            {
+                lock (_stateGate)
+                {
+                    if (_disposed)
+                    {
+                        try { _computer.Close(); } catch { }
+                        _computer = null;
+                        return false;
+                    }
+                }
+            }
             return true;
         }
         catch
@@ -665,10 +677,26 @@ public sealed class ThermalService : IDisposable
             _idleCloseTimer?.Dispose();
             _idleCloseTimer = null;
         }
-        lock (_gate)
+        // 若后台 LHM Open() 正在持锁，不在 UI 线程死等数秒；立即放行并交给后台收尾关闭
+        if (System.Threading.Monitor.TryEnter(_gate, 50))
         {
-            try { _computer?.Close(); } catch { }
-            _computer = null;
+            try
+            {
+                try { _computer?.Close(); } catch { }
+                _computer = null;
+            }
+            finally { System.Threading.Monitor.Exit(_gate); }
+        }
+        else
+        {
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                lock (_gate)
+                {
+                    try { _computer?.Close(); } catch { }
+                    _computer = null;
+                }
+            });
         }
     }
 }

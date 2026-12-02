@@ -109,6 +109,13 @@ public partial class ExpandedPanel : UserControl
             {
                 TickClock();
                 if (!_clock.IsEnabled) _clock.Start();
+                if (CurrentPageIndex == ControlPageIndex)
+                {
+                    RefreshDisplayCards();
+                    RefreshPowerPlans();
+                    if (DataContext is PanelData pd)
+                        btnMic.Content = pd.MicMuted ? "已静音" : "麦克风";
+                }
             }
             else if (_clock.IsEnabled)
             {
@@ -166,9 +173,16 @@ public partial class ExpandedPanel : UserControl
         foreach (var b in _filterBtns)
         {
             bool on = (b.Tag as string) == active;
-            b.Background = on && accent is not null
-                ? new SolidColorBrush(accent.Color) { Opacity = 0.25 }
-                : Brushes.Transparent;
+            if (on && accent is not null)
+            {
+                var bg = new SolidColorBrush(accent.Color) { Opacity = 0.25 };
+                bg.Freeze();
+                b.Background = bg;
+            }
+            else
+            {
+                b.Background = Brushes.Transparent;
+            }
             b.Foreground = on ? fg : dim;
             b.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
         }
@@ -953,7 +967,8 @@ public partial class ExpandedPanel : UserControl
         if (idx == ShelfPageIndex && DataContext is PanelData shelfPd)
             shelfPd.ForceRefreshShelf();
 
-        if (idx == ControlPageIndex)
+        // 仅在面板实际可见时触发显示器 DDC/CI 与电源计划后台枚举，避免启动收起态空跑 WMI / powercfg
+        if (idx == ControlPageIndex && IsVisible)
         {
             RefreshDisplayCards();
             RefreshPowerPlans();
@@ -961,15 +976,25 @@ public partial class ExpandedPanel : UserControl
                 btnMic.Content = pd.MicMuted ? "已静音" : "麦克风";
         }
 
+        RefreshTabStyles();
+    }
+
+    /// <summary>仅刷新页签高亮画刷（供主题资源更新调用，不重复触发页面数据加载）。</summary>
+    public void RefreshTabStyles()
+    {
         var accent = TryFindResource("Accent") as SolidColorBrush;
         var fg = TryFindResource("Fg") as Brush ?? Brushes.White;
         var dim = TryFindResource("FgDim") as Brush ?? Brushes.Gray;
+        SolidColorBrush? activeBg = null;
+        if (accent is not null)
+        {
+            activeBg = new SolidColorBrush(accent.Color) { Opacity = 0.22 };
+            activeBg.Freeze();
+        }
         for (int i = 0; i < _pageBtns.Length; i++)
         {
-            bool on = i == idx;
-            _pageBtns[i].Background = on && accent is not null
-                ? new SolidColorBrush(accent.Color) { Opacity = 0.22 }
-                : Brushes.Transparent;
+            bool on = i == CurrentPageIndex;
+            _pageBtns[i].Background = on && activeBg is not null ? activeBg : Brushes.Transparent;
             _pageIcons[i].Stroke = on && accent is not null ? accent : dim;
             _pageLabels[i].Foreground = on ? fg : dim;
             _pageLabels[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;

@@ -12,7 +12,7 @@ namespace Island.App.Services;
 /// </summary>
 public sealed class TrayIcon : IDisposable
 {
-    private readonly Window _messageWindow;
+    private readonly HwndSource _hwndSource;
     private readonly IntPtr _hwnd;
     private readonly string _toolTip;
     private readonly int _id = 1;
@@ -31,15 +31,19 @@ public sealed class TrayIcon : IDisposable
     public TrayIcon(string toolTip)
     {
         _toolTip = toolTip;
-        _messageWindow = new Window { Width = 0, Height = 0, ShowInTaskbar = false, WindowStyle = WindowStyle.None };
-        var helper = new WindowInteropHelper(_messageWindow);
-        helper.EnsureHandle();
-        _hwnd = helper.Handle;
+        // 直接创建轻量隐藏顶层 Win32 HwndSource（不构造完整 WPF Window 视觉树，既省启动耗时又能接收 TaskbarCreated 广播）
+        var p = new HwndSourceParameters("MyIsland.TraySink")
+        {
+            Width = 0,
+            Height = 0,
+            WindowStyle = 0,
+            ExtendedWindowStyle = unchecked((int)Island.Native.NativeMethods.WS_EX_TOOLWINDOW),
+        };
+        _hwndSource = new HwndSource(p);
+        _hwnd = _hwndSource.Handle;
 
         _taskbarCreatedMsg = Island.Native.NativeMethods.RegisterWindowMessage("TaskbarCreated");
-
-        var hSource = HwndSource.FromHwnd(_hwnd);
-        hSource?.AddHook(WndProc);
+        _hwndSource.AddHook(WndProc);
 
         _ownedIcon = LoadBrandIcon() ?? IntPtr.Zero;
         _iconHandle = _ownedIcon != IntPtr.Zero ? _ownedIcon : LoadDefaultIcon();
@@ -128,7 +132,12 @@ public sealed class TrayIcon : IDisposable
             DestroyIcon(_ownedIcon);
             _ownedIcon = IntPtr.Zero;
         }
-        try { _messageWindow.Close(); } catch { }
+        try
+        {
+            _hwndSource.RemoveHook(WndProc);
+            _hwndSource.Dispose();
+        }
+        catch { }
     }
 
     private const int NIM_ADD = 0, NIM_DELETE = 2;

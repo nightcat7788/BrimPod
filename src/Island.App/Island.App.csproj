@@ -27,12 +27,11 @@
     <Compile Remove="obj\**;bin\**" />
   </ItemGroup>
 
-  <!-- 常驻应用的 GC 调优（参考 BrimDeck 的同名注释）：
-       岛体长期挂在桌面顶层，大部分时间不动，不需要后台并发回收线程；
-       把最年轻代的回收预算压到 4MB——静止时分配的读数、天气、播放器对象很快填满这个额度，
-       而它们都算在工作集里；这一代的回收不到 1 毫秒。 -->
+  <!-- 常驻应用的 GC 调优：
+       开启并发后台回收（ConcurrentGarbageCollection=true），避免启动/首次展开的 Gen2 GC 全停顿卡死 UI 线程；
+       同时保留 ConserveMemory=9 / RetainVM=false / Gen0MaxBudget=4MB 压低常驻工作集。 -->
   <PropertyGroup>
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />

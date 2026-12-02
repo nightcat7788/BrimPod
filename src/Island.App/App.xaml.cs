@@ -190,25 +190,43 @@ public partial class App : Application
             if (_relaunchPending) { _relaunchPending = false; ShowIslandFromRelaunch(); }
         });
 
-        // 托盘图标：岛体窗口失败时也要有，否则用户没有任何入口退出
-        Step("设置托盘图标", () =>
-        {
-            _tray = new TrayIcon($"MyIsland v{Settings.AppVersion} · 桌面灵动岛");
-            _tray.LeftClicked += () => _island?.ToggleExpand();
-            _tray.RightClicked += OpenTrayMenu;
-        });
-
-        // 右键菜单：托盘右键与岛体右键共用一份
-        Step("右键菜单", () =>
-        {
-            _menu = BuildContextMenu();
-            // 岛体自带右键菜单（窗口内部右键会打开它）；岛体没起来时菜单只挂在托盘上
-            if (_island is { } island) island.ContextMenu = _menu;
-        });
-
-        // 设置中心：先把主题色板解析出来（设置窗口按它上色）
-        // 打开设置中心时仍会按当时的设置重新解析，用户在设置里换了主题才立刻生效
+        // 设置中心：先解析主题色板（纯内存查表，0ms）
         Step("设置中心", () => _palette = ResolvePalette());
+
+        // 托盘图标与右键菜单：岛体已起来时延后到首帧渲染与输入之后初始化（避免 Shell_NotifyIcon / 20+ MenuItem 卡住首次点击）；
+        // 岛体窗口失败时同步兜底创建，确保用户始终有托盘入口可退出或打开设置。
+        if (_island is null)
+        {
+            InitTrayAndMenu();
+        }
+        else
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(InitTrayAndMenu));
+        }
+    }
+
+    private bool _exiting;
+
+    private void InitTrayAndMenu()
+    {
+        if (_exiting) return;
+        if (_tray is null)
+        {
+            Step("设置托盘图标", () =>
+            {
+                _tray = new TrayIcon($"MyIsland v{Settings.AppVersion} · 桌面灵动岛");
+                _tray.LeftClicked += () => _island?.ToggleExpand();
+                _tray.RightClicked += OpenTrayMenu;
+            });
+        }
+        if (_menu is null)
+        {
+            Step("右键菜单", () =>
+            {
+                _menu = BuildContextMenu();
+                if (_island is { } island) island.ContextMenu = _menu;
+            });
+        }
     }
 
     /// <summary>
@@ -578,6 +596,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _exiting = true;
         _relaunchListener?.Unregister(null);
         _relaunchEvent?.Dispose();
         _tray?.Dispose();
