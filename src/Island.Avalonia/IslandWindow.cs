@@ -1362,8 +1362,8 @@ public sealed class IslandWindow : Window
             // 第五十八轮压缩：combo 高度 44→38（内容实测：22px 环 + 17px 数字，38px 已够用）
             "clock" => (_canvas.MeasureClockWidth(), 46),
             "ai" => (_canvas.MeasureAiQuotaWidth(), 44),
-            "media" => (_canvas.MeasureMediaWidth(), 44),
-            "pet" => (110, 44),
+            "media" => (_canvas.MeasureMediaWidth(), 40),
+            "pet" => (82, 32),
             // 信息胶囊：时间 + 4 个表盘 + 3 个温度 + 网速。宽度实测（原来固定 440，加了读数会溢出）
             "combo" => (_canvas.MeasureComboWidth(), 38),
             _ => (_canvas.MeasureDashWidth(), 46),   // dash：核心柱 + 温度 + 占用 + 电池 + 网速（实测宽度）

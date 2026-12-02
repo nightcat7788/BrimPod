@@ -5,6 +5,11 @@
     <UserControl.Resources>
         <SolidColorBrush x:Key="PanelBg" Color="#F21C1C1E"/>
         <SolidColorBrush x:Key="CardBg" Color="#252527"/>
+        <SolidColorBrush x:Key="CardBorder" Color="#553A3A3C"/>
+        <SolidColorBrush x:Key="SubtleBg" Color="#18FFFFFF"/>
+        <SolidColorBrush x:Key="HoverBg" Color="#1EFFFFFF"/>
+        <SolidColorBrush x:Key="PressBg" Color="#30FFFFFF"/>
+        <SolidColorBrush x:Key="ScrollThumb" Color="#4DFFFFFF"/>
         <SolidColorBrush x:Key="Fg" Color="#F2F2F7"/>
         <SolidColorBrush x:Key="FgDim" Color="#A3A3AA"/>
         <SolidColorBrush x:Key="FgTertiary" Color="#8E9AB4"/>
@@ -15,7 +20,7 @@
         <controls:InverseBoolToVis x:Key="InvVis"/>
         <controls:MuteTextConverter x:Key="MuteText"/>
 
-        <!-- BrimDeck 式扁平按钮 -->
+        <!-- 扁平导航/图标按钮（深浅主题自适应悬停态） -->
         <Style x:Key="FlatBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -29,12 +34,170 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="#1FFFFFFF" TargetName="bd"/>
+                                <Setter Property="Background" Value="{DynamicResource HoverBg}" TargetName="bd"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter Property="Background" Value="#33FFFFFF" TargetName="bd"/>
+                                <Setter Property="Background" Value="{DynamicResource PressBg}" TargetName="bd"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 实体微胶囊操作按钮（控制页/剪贴板操作统一视觉语言） -->
+        <Style x:Key="PillBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource SubtleBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}"/>
+            <Setter Property="BorderThickness" Value="0.8"/>
+            <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource HoverBg}" TargetName="bd"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource PressBg}" TargetName="bd"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 现代 iOS/macOS 风格胶囊开关（自动接管面板及动态卡片内全部 CheckBox） -->
+        <Style TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="track" Width="36" Height="20" CornerRadius="10"
+                                Background="{DynamicResource Track}" SnapsToDevicePixels="True">
+                            <Border x:Name="knob" Width="16" Height="16" CornerRadius="8"
+                                    Background="White" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    Margin="2,0,0,0" BorderBrush="#26000000" BorderThickness="0.5"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="track" Property="Background" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="knob" Property="Margin" Value="0,0,2,0"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="track" Property="Opacity" Value="0.92"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 现代 Apple Control Center 风格滑杆（自动接管系统音量及全部显示器 DDC/CI 滑杆） -->
+        <Style TargetType="Slider">
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Background="Transparent">
+                            <Border Height="5" CornerRadius="2.5" Background="{DynamicResource Track}"
+                                    VerticalAlignment="Center" Margin="2,0"/>
+                            <Track x:Name="PART_Track" VerticalAlignment="Center">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="5" CornerRadius="2.5" Background="{DynamicResource Accent}"
+                                                        VerticalAlignment="Center" Margin="2,0,-6,0"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="14" Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="14" Height="14">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="dot" Width="14" Height="14" CornerRadius="7"
+                                                        Background="White" BorderBrush="#33000000" BorderThickness="0.8"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="dot" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                                        <Setter TargetName="dot" Property="BorderThickness" Value="1.4"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 极简 5px 暗/浅自适应滚动条（告别经典灰色粗滚动条） -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="MinWidth" Value="6"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Margin" Value="2,2,0,2"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="thumb" Width="4" CornerRadius="2"
+                                                        Background="{DynamicResource ScrollThumb}"
+                                                        HorizontalAlignment="Right" Opacity="0.55"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="thumb" Property="Opacity" Value="0.9"/>
+                                                        <Setter TargetName="thumb" Property="Width" Value="5"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -42,19 +205,20 @@
     </UserControl.Resources>
 
     <Border Background="Transparent" CornerRadius="22" Padding="2">
-        <Grid Margin="14,9,14,12">
+        <Grid Margin="14,9,14,11">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- 顶栏（对齐 macOS DrawExpanded）：左 矢量图标+中文页签胶囊 ｜ 中右 实时时间 + 设置齿轮 + 收起 -->
-            <Grid Grid.Row="0" Margin="2,0,2,10">
+            <!-- 顶栏：左 矢量图标+中文页签胶囊（支持滚轮快速切页）｜ 右 实时时间 + 设置 + 收起 -->
+            <Grid Grid.Row="0" Margin="0,0,0,9" MouseWheel="OnTabBarWheel">
                 <Border HorizontalAlignment="Left" VerticalAlignment="Center"
-                        Background="{DynamicResource CardBg}" CornerRadius="10" Padding="3,2">
+                        Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}"
+                        BorderThickness="0.8" CornerRadius="10" Padding="3,2">
                     <StackPanel Orientation="Horizontal">
                         <!-- 0: 监控 -->
-                        <Button x:Name="btnMonitor" Tag="0" Click="OnPage" ToolTip="系统监控"
+                        <Button x:Name="btnMonitor" Tag="0" Click="OnPage" ToolTip="系统监控（快捷键 1）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoMonitor" Width="12" Height="12" Stretch="Uniform"
@@ -66,7 +230,7 @@
                             </StackPanel>
                         </Button>
                         <!-- 1: 额度 -->
-                        <Button x:Name="btnQuota" Tag="1" Click="OnPage" ToolTip="AI 工具额度与用量"
+                        <Button x:Name="btnQuota" Tag="1" Click="OnPage" ToolTip="AI 工具额度与用量（快捷键 2）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoQuota" Width="12" Height="12" Stretch="Uniform"
@@ -78,7 +242,7 @@
                             </StackPanel>
                         </Button>
                         <!-- 2: 媒体 -->
-                        <Button x:Name="btnMedia" Tag="2" Click="OnPage" ToolTip="媒体播放"
+                        <Button x:Name="btnMedia" Tag="2" Click="OnPage" ToolTip="媒体播放（快捷键 3）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoMedia" Width="11" Height="11" Stretch="Uniform"
@@ -90,7 +254,7 @@
                             </StackPanel>
                         </Button>
                         <!-- 3: 剪贴板 · 文件 -->
-                        <Button x:Name="btnShelf" Tag="3" Click="OnPage" ToolTip="剪贴板 · 文件中转"
+                        <Button x:Name="btnShelf" Tag="3" Click="OnPage" ToolTip="剪贴板 · 文件中转（快捷键 4）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoShelf" Width="11" Height="11" Stretch="Uniform"
@@ -102,7 +266,7 @@
                             </StackPanel>
                         </Button>
                         <!-- 4: 设备 -->
-                        <Button x:Name="btnDevices" Tag="4" Click="OnPage" ToolTip="设备电量"
+                        <Button x:Name="btnDevices" Tag="4" Click="OnPage" ToolTip="设备电量（快捷键 5）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoDevices" Width="12" Height="10" Stretch="Uniform"
@@ -114,7 +278,7 @@
                             </StackPanel>
                         </Button>
                         <!-- 5: 控制 -->
-                        <Button x:Name="btnControl" Tag="5" Click="OnPage" ToolTip="显示器 · 控制"
+                        <Button x:Name="btnControl" Tag="5" Click="OnPage" ToolTip="显示器 · 控制中心（快捷键 6）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path x:Name="icoControl" Width="11" Height="11" Stretch="Uniform"
@@ -128,19 +292,19 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 右上角：时间 + 设置齿轮 + 收起按钮（与 macOS 展开顶栏一致） -->
+                <!-- 右上角：时间 + 设置齿轮 + 收起按钮 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <TextBlock x:Name="clockText" VerticalAlignment="Center" Margin="0,0,8,0"
                                FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource FgDim}"/>
                     <Button x:Name="btnSettings" Click="OnSettings" ToolTip="打开设置中心"
-                            Width="28" Height="24" Margin="0,0,2,0" Style="{StaticResource FlatBtn}">
+                            Width="28" Height="25" Margin="0,0,2,0" Style="{StaticResource FlatBtn}">
                         <Path Width="13" Height="13" Stretch="Uniform"
                               Stroke="{DynamicResource FgDim}" StrokeThickness="1.4"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Data="M 8,5.2 A 2.8,2.8 0 1 1 7.99,5.2 M 8,1.5 L 8,3 M 8,13 L 8,14.5 M 1.5,8 L 3,8 M 13,8 L 14.5,8 M 3.4,3.4 L 4.5,4.5 M 11.5,11.5 L 12.6,12.6 M 12.6,3.4 L 11.5,4.5 M 4.5,11.5 L 3.4,12.6"/>
                     </Button>
-                    <Button x:Name="btnClose" Click="OnClose" ToolTip="收起"
-                            Width="28" Height="24" Style="{StaticResource FlatBtn}">
+                    <Button x:Name="btnClose" Click="OnClose" ToolTip="收起（Esc）"
+                            Width="28" Height="25" Style="{StaticResource FlatBtn}">
                         <Path Width="10" Height="10" Stretch="Uniform"
                               Stroke="{DynamicResource FgDim}" StrokeThickness="1.5"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -161,307 +325,357 @@
                 <!-- 页2：媒体播放 -->
                 <controls:MediaPage x:Name="mediaPage" Visibility="Collapsed"/>
 
-                <!-- 页2：剪贴板工作台 · 文件中转 -->
-                <Grid x:Name="pageShelf" Visibility="Collapsed" Margin="0,2,0,0">
+                <!-- 页3：剪贴板工作台 · 文件中转（Bento 双卡布局 + 清晰空态引导） -->
+                <Grid x:Name="pageShelf" Visibility="Collapsed" Margin="0,1,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="10"/>
-                        <ColumnDefinition Width="186"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="184"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- 左栏：剪贴板分类筛选栏 + 富卡片列表 -->
-                    <Grid Grid.Column="0">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
+                    <!-- 左栏卡片：剪贴板分类筛选 + 列表 -->
+                    <Border Grid.Column="0" Background="{DynamicResource CardBg}"
+                            BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                            CornerRadius="11" Padding="10,8,8,8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
 
-                        <!-- 顶部分类胶囊 + 导出 / 清空 -->
-                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="导出" Height="22" Padding="8,0" FontSize="10.5"
-                                        Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}"
-                                        ToolTip="导出全部剪贴板条目到下载文件夹" Click="OnClipboardExport"/>
-                                <Button Content="清空" Height="22" Padding="8,0" Margin="2,0,0,0" FontSize="10.5"
-                                        Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}"
-                                        ToolTip="清空非常驻记录" Click="OnClipboardClear"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal">
-                                <Button x:Name="fltAll" Tag="all" Content="全部" Height="22" Padding="8,0" Margin="0,0,3,0"
-                                        FontSize="10.5" Foreground="{DynamicResource Fg}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
-                                <Button x:Name="fltCommon" Tag="common" Content="常用" Height="22" Padding="8,0" Margin="0,0,3,0"
-                                        FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
-                                <Button x:Name="fltLink" Tag="link" Content="链接" Height="22" Padding="8,0" Margin="0,0,3,0"
-                                        FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
-                                <Button x:Name="fltCode" Tag="code" Content="代码" Height="22" Padding="8,0"
-                                        FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
-                            </StackPanel>
-                        </DockPanel>
+                            <!-- 顶部分类胶囊 + 导出 / 清空 -->
+                            <DockPanel Grid.Row="0" Margin="0,0,2,7">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="导出" Height="22" Padding="8,0" FontSize="10"
+                                            Foreground="{DynamicResource FgDim}" Style="{StaticResource PillBtn}"
+                                            ToolTip="导出全部剪贴板条目到下载文件夹" Click="OnClipboardExport"/>
+                                    <Button Content="清空" Height="22" Padding="8,0" Margin="4,0,0,0" FontSize="10"
+                                            Foreground="{DynamicResource FgDim}" Style="{StaticResource PillBtn}"
+                                            ToolTip="清空非常驻记录" Click="OnClipboardClear"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="fltAll" Tag="all" Content="全部" Height="22" Padding="8,0" Margin="0,0,3,0"
+                                            FontSize="10.5" Foreground="{DynamicResource Fg}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
+                                    <Button x:Name="fltCommon" Tag="common" Content="常用" Height="22" Padding="8,0" Margin="0,0,3,0"
+                                            FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
+                                    <Button x:Name="fltLink" Tag="link" Content="链接" Height="22" Padding="8,0" Margin="0,0,3,0"
+                                            FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
+                                    <Button x:Name="fltCode" Tag="code" Content="代码" Height="22" Padding="8,0"
+                                            FontSize="10.5" Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}" Click="OnClipFilter"/>
+                                </StackPanel>
+                            </DockPanel>
 
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                            <ItemsControl ItemsSource="{Binding Clipboard}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Background="{DynamicResource CardBg}" CornerRadius="9" Cursor="Hand"
-                                                Padding="9,6" Margin="0,0,0,5" ToolTip="{Binding ToolTipText}"
-                                                MouseLeftButtonUp="OnClipboardItemClick"
-                                                MouseRightButtonUp="OnClipboardItemRightClick">
-                                            <DockPanel>
-                                                <!-- 右侧：相对时间 + 常驻星标 + 删除 × -->
-                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
-                                                    <TextBlock Text="{Binding LinesBadge}" Visibility="{Binding HasLinesBadge}"
-                                                               FontSize="9" Foreground="{DynamicResource FgTertiary}"
-                                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                                    <TextBlock Text="{Binding RelTime}" FontSize="9"
-                                                               Foreground="{DynamicResource FgTertiary}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                                    <Button Content="{Binding PinGlyph}" Opacity="{Binding PinOpacity}"
-                                                            Width="20" Height="20" FontSize="11" ToolTip="标记/取消常驻（不被自动淘汰）"
-                                                            Foreground="{DynamicResource Accent}" Style="{StaticResource FlatBtn}"
-                                                            Click="OnClipboardPinClick"/>
-                                                    <Button Content="✕" Width="20" Height="20" FontSize="9.5" ToolTip="删除此条记录"
-                                                            Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}"
-                                                            Click="OnClipboardDeleteClick"/>
-                                                </StackPanel>
+                            <Grid Grid.Row="1">
+                                <!-- 空状态引导 -->
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                            Visibility="{Binding HasClipboard, Converter={StaticResource InvVis}}">
+                                    <TextBlock Text="暂无剪贴板记录" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource FgDim}" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="复制文本、链接、代码或截图后会自动收纳于此" FontSize="10"
+                                               Foreground="{DynamicResource FgTertiary}" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                </StackPanel>
 
-                                                <!-- 左侧：分类圆点 + 可选颜色块/图片缩略图 + 文本预览 -->
-                                                <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="{Binding DotBrush}"
-                                                         VerticalAlignment="Center" Margin="0,0,7,0"/>
-                                                <Border DockPanel.Dock="Left" Width="14" Height="14" CornerRadius="3"
-                                                        Background="{Binding ColorSwatch}" Visibility="{Binding HasSwatch}"
-                                                        BorderBrush="#44FFFFFF" BorderThickness="0.8"
-                                                        VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                                <Border DockPanel.Dock="Left" Width="34" Height="22" CornerRadius="4"
-                                                        Visibility="{Binding HasThumb}" ClipToBounds="True"
-                                                        VerticalAlignment="Center" Margin="0,0,7,0">
-                                                    <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasClipboard, Converter={StaticResource BoolVis}}">
+                                    <ItemsControl ItemsSource="{Binding Clipboard}" Margin="0,0,2,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource SubtleBg}"
+                                                        BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.6"
+                                                        CornerRadius="8" Cursor="Hand"
+                                                        Padding="8,6" Margin="0,0,0,5" ToolTip="{Binding ToolTipText}"
+                                                        MouseLeftButtonUp="OnClipboardItemClick"
+                                                        MouseRightButtonUp="OnClipboardItemRightClick">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                            <TextBlock Text="{Binding LinesBadge}" Visibility="{Binding HasLinesBadge}"
+                                                                       FontSize="9" Foreground="{DynamicResource FgTertiary}"
+                                                                       VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                            <TextBlock Text="{Binding RelTime}" FontSize="9"
+                                                                       Foreground="{DynamicResource FgTertiary}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                            <Button Content="{Binding PinGlyph}" Opacity="{Binding PinOpacity}"
+                                                                    Width="20" Height="20" FontSize="11" ToolTip="标记/取消常驻（不被自动淘汰）"
+                                                                    Foreground="{DynamicResource Accent}" Style="{StaticResource FlatBtn}"
+                                                                    Click="OnClipboardPinClick"/>
+                                                            <Button Content="✕" Width="20" Height="20" FontSize="9.5" ToolTip="删除此条记录"
+                                                                    Foreground="{DynamicResource FgDim}" Style="{StaticResource FlatBtn}"
+                                                                    Click="OnClipboardDeleteClick"/>
+                                                        </StackPanel>
+
+                                                        <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="{Binding DotBrush}"
+                                                                 VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                                        <Border DockPanel.Dock="Left" Width="14" Height="14" CornerRadius="3"
+                                                                Background="{Binding ColorSwatch}" Visibility="{Binding HasSwatch}"
+                                                                BorderBrush="#44FFFFFF" BorderThickness="0.8"
+                                                                VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <Border DockPanel.Dock="Left" Width="34" Height="22" CornerRadius="4"
+                                                                Visibility="{Binding HasThumb}" ClipToBounds="True"
+                                                                VerticalAlignment="Center" Margin="0,0,7,0">
+                                                            <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Preview}" FontFamily="{Binding Font}" FontSize="11"
+                                                                   Foreground="{DynamicResource Fg}" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </DockPanel>
                                                 </Border>
-                                                <TextBlock Text="{Binding Preview}" FontFamily="{Binding Font}" FontSize="11"
-                                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                            </DockPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
 
-                        <TextBlock Grid.Row="2" x:Name="shelfHint"
-                                   Text="点击条目写回剪贴板（支持文本与图片）· 星标常驻 · 右键也可置顶"
-                                   Foreground="{DynamicResource FgDim}" FontSize="9.5"
-                                   HorizontalAlignment="Left" Margin="2,4,0,0"/>
-                    </Grid>
+                            <TextBlock Grid.Row="2" x:Name="shelfHint"
+                                       Text="点击条目写回剪贴板 · 星标常驻 · 右键更多操作"
+                                       Foreground="{DynamicResource FgTertiary}" FontSize="9.5"
+                                       HorizontalAlignment="Left" Margin="2,5,0,0"/>
+                        </Grid>
+                    </Border>
 
-                    <!-- 右栏：文件中转 -->
-                    <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <TextBlock Text="文件中转（拖入岛体暂存）" FontSize="10.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Fg}" Margin="2,2,0,2"/>
-                            <TextBlock Text="点击定位 · 按住拖出 · 右键移除" FontSize="9.5"
-                                       Foreground="{DynamicResource FgDim}" Margin="2,0,0,6"/>
-                            <ItemsControl ItemsSource="{Binding Files}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Background="{DynamicResource CardBg}" CornerRadius="9" Cursor="Hand"
-                                                Padding="9,6" Margin="0,0,0,5" ToolTip="{Binding Full}"
-                                                MouseLeftButtonDown="OnFileItemMouseDown"
-                                                MouseMove="OnFileItemMouseMove"
-                                                MouseLeftButtonUp="OnFileItemClick"
-                                                MouseRightButtonUp="OnFileItemRightClick">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Name}" FontSize="11"
-                                                           Foreground="{DynamicResource Fg}" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding Size}" FontSize="9"
-                                                           Foreground="{DynamicResource FgDim}"/>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </ScrollViewer>
+                    <!-- 右栏卡片：文件中转站 -->
+                    <Border Grid.Column="2" Background="{DynamicResource CardBg}"
+                            BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                            CornerRadius="11" Padding="10,8,8,8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Margin="0,0,0,7">
+                                <TextBlock Text="文件中转站" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Fg}"/>
+                                <TextBlock Text="拖入暂存 · 按住拖出 · 右键移除" FontSize="9"
+                                           Foreground="{DynamicResource FgTertiary}" Margin="0,2,0,0"/>
+                            </StackPanel>
+
+                            <Grid Grid.Row="1">
+                                <!-- 虚线空态框 -->
+                                <Border CornerRadius="8" BorderBrush="{DynamicResource CardBorder}"
+                                        BorderThickness="1" Background="{DynamicResource SubtleBg}"
+                                        Visibility="{Binding HasFiles, Converter={StaticResource InvVis}}"
+                                        Padding="10">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock Text="拖放文件到岛体" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource FgDim}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="跨窗口快速暂存与拖出" FontSize="9.5"
+                                                   Foreground="{DynamicResource FgTertiary}" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasFiles, Converter={StaticResource BoolVis}}">
+                                    <ItemsControl ItemsSource="{Binding Files}" Margin="0,0,2,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource SubtleBg}"
+                                                        BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.6"
+                                                        CornerRadius="8" Cursor="Hand"
+                                                        Padding="8,6" Margin="0,0,0,5" ToolTip="{Binding Full}"
+                                                        MouseLeftButtonDown="OnFileItemMouseDown"
+                                                        MouseMove="OnFileItemMouseMove"
+                                                        MouseLeftButtonUp="OnFileItemClick"
+                                                        MouseRightButtonUp="OnFileItemRightClick">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Name}" FontSize="11"
+                                                                   Foreground="{DynamicResource Fg}" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding Size}" FontSize="9"
+                                                                   Foreground="{DynamicResource FgTertiary}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Grid>
+                    </Border>
                 </Grid>
 
-                <!-- 页3：设备电量 -->
+                <!-- 页4：设备电量 -->
                 <ScrollViewer x:Name="pageDevices" Visibility="Collapsed"
-                              VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
-                    <controls:DevicesPage x:Name="devicesPage" Height="330"/>
+                              VerticalScrollBarVisibility="Auto" Margin="0,2,0,0">
+                    <controls:DevicesPage x:Name="devicesPage" Height="318"/>
                 </ScrollViewer>
 
-                <!-- 页4：多显示器无级 DDC/CI 控制 + 系统控制 -->
+                <!-- 页5：控制中心（Apple Control Center 风格 Bento 双列紧凑布局） -->
                 <ScrollViewer x:Name="pageControl" Visibility="Collapsed"
-                              VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
-                    <StackPanel>
-                        <!-- 多显示器控制区（对齐 LunarCN / Mac 版 screens 页：每台屏幕独立亮度/对比度/音量滑杆） -->
+                              VerticalScrollBarVisibility="Auto" Margin="0,1,0,0">
+                    <StackPanel Margin="0,0,2,0">
+                        <!-- 多显示器硬件亮度/对比度控制卡片（动态注入） -->
                         <StackPanel x:Name="displayCardsHost"/>
 
-                        <!-- 系统主音量（滑杆 + 静音 + 麦克风） -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
+                        <!-- 系统主音量（现代滑杆 + 麦克风 / 静音微胶囊） -->
+                        <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}"
+                                BorderThickness="0.85" CornerRadius="11" Padding="12,9" Margin="0,0,0,7">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Left" Text="系统音量" FontSize="12"
-                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center" Width="68"/>
+                                <TextBlock DockPanel.Dock="Left" Text="系统音量" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center" Width="58"/>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button x:Name="btnMic" Width="60" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11" Content="麦克风"
-                                            ToolTip="切换麦克风静音" Click="OnMicToggle" Margin="0,0,6,0"/>
-                                    <Button Width="66" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
+                                    <Button x:Name="btnMic" Height="24" Padding="9,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10.5" Content="麦克风"
+                                            ToolTip="切换麦克风静音" Click="OnMicToggle" Margin="0,0,5,0"/>
+                                    <Button Height="24" Padding="9,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10.5"
                                             Content="{Binding IsMuted, Converter={StaticResource MuteText}}"
                                             Click="OnMuteToggle"/>
                                 </StackPanel>
                                 <Slider Minimum="0" Maximum="1" TickFrequency="0.05"
                                         Value="{Binding VolumeValue, Mode=OneWay}"
                                         ValueChanged="OnVolumeSlider"
-                                        VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        VerticalAlignment="Center" Margin="4,0,10,0"/>
                             </DockPanel>
                         </Border>
 
+                        <!-- Bento 2 列快捷磁贴：WLAN / 蓝牙 / 浅色 / 夜灯 / 穿透 / 内存清理 -->
+                        <Grid Margin="0,0,0,7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="7"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="7"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="7"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- WLAN -->
+                            <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="切换" Height="24" Padding="10,0"
+                                            Style="{StaticResource PillBtn}" FontSize="10.5"
+                                            ToolTip="切换 WLAN 适配器（需管理员确认）"
+                                            Command="{Binding ToggleWlan}" VerticalAlignment="Center"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="WLAN" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock Text="{Binding WlanState}" FontSize="9.5" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding WlanAdapterState}" FontSize="9" Foreground="{DynamicResource FgTertiary}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 蓝牙 -->
+                            <Border Grid.Row="0" Grid.Column="2" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="切换" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                                FontSize="10.5" ToolTip="切换 bthserv 蓝牙服务"
+                                                Command="{Binding ToggleBt}" Margin="0,0,4,0"/>
+                                        <Button Content="设置" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                                FontSize="10.5" Command="{Binding OpenBtSettings}"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="蓝牙" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock Text="{Binding BtState}" FontSize="9.5" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 系统浅色模式 -->
+                            <Border Grid.Row="2" Grid.Column="0" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding IsLightTheme}"
+                                              Checked="OnLightThemeToggle" Unchecked="OnLightThemeToggle"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="系统浅色模式" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock Text="即时切换 Windows 深/浅色" FontSize="9.5" Foreground="{DynamicResource FgTertiary}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 护眼夜灯 -->
+                            <Border Grid.Row="2" Grid.Column="2" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8"
+                                    Visibility="{Binding HasNightLight, Converter={StaticResource BoolVis}}">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding NightLightOn}"
+                                              Checked="OnNightLightToggle" Unchecked="OnNightLightToggle"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="护眼夜灯" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock Text="暖色温护眼，数秒生效" FontSize="9.5" Foreground="{DynamicResource FgTertiary}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 鼠标穿透 -->
+                            <Border Grid.Row="4" Grid.Column="0" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding ClickThrough}"
+                                              Checked="OnClickThroughToggle" Unchecked="OnClickThroughToggle"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="鼠标穿透" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock Text="不拦截点击 · 适合游戏" FontSize="9.5" Foreground="{DynamicResource FgTertiary}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 内存清理 -->
+                            <Border Grid.Row="4" Grid.Column="2" Background="{DynamicResource CardBg}"
+                                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="0.85"
+                                    CornerRadius="11" Padding="11,8">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="清理" Height="24" Padding="10,0"
+                                            Style="{StaticResource PillBtn}" FontSize="10.5"
+                                            Click="OnCleanMemory" VerticalAlignment="Center"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="内存清理" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                                        <TextBlock x:Name="memCleanResult" Text="释放进程空闲工作集" FontSize="9.5"
+                                                   Foreground="{DynamicResource FgTertiary}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </Grid>
+
                         <!-- 电源计划 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
+                        <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}"
+                                BorderThickness="0.85" CornerRadius="11" Padding="12,8" Margin="0,0,0,7">
                             <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="电源计划" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="平衡 / 高性能 / 节能（即时切换）" FontSize="10"
-                                               Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
+                                <TextBlock DockPanel.Dock="Left" Text="电源计划" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                 <WrapPanel DockPanel.Dock="Right" x:Name="powerPlanHost"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </DockPanel>
                         </Border>
 
-                        <!-- WLAN -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
+                        <!-- 电源动作 + 系统设置快捷入口（合一紧凑行） -->
+                        <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}"
+                                BorderThickness="0.85" CornerRadius="11" Padding="12,8" Margin="0,0,0,6">
                             <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="WLAN" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="{Binding WlanState}" FontSize="10" Foreground="{DynamicResource FgDim}"/>
-                                    <TextBlock Text="{Binding WlanAdapterState}" FontSize="10" Foreground="{DynamicResource FgDim}"/>
+                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="锁屏" Height="24" Padding="10,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10.5" Command="{Binding LockCommand}" Margin="0,0,5,0"/>
+                                    <Button Content="睡眠" Height="24" Padding="10,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10.5" Command="{Binding SleepCommand}"/>
                                 </StackPanel>
-                                <Button DockPanel.Dock="Right" Content="切换" Width="52" Height="26"
-                                        Style="{StaticResource FlatBtn}" Foreground="{DynamicResource Fg}" FontSize="11"
-                                        Command="{Binding ToggleWlan}" HorizontalAlignment="Right"/>
-                                <TextBlock Text="（切换需管理员确认）" FontSize="9" Foreground="{DynamicResource FgDim}"
-                                           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 蓝牙 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="蓝牙" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="{Binding BtState}" FontSize="10" Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Content="切换" Width="52" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding ToggleBt}" Margin="0,0,6,0"/>
-                                    <Button Content="设置" Width="52" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding OpenBtSettings}"/>
-                                </StackPanel>
-                                <TextBlock Text="bthserv 服务开关" FontSize="9" Foreground="{DynamicResource FgDim}"
-                                           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 系统浅色模式 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="系统浅色模式" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="切换 Windows 应用深/浅色（即时生效）" FontSize="10"
-                                               Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
-                                <CheckBox DockPanel.Dock="Right" IsChecked="{Binding IsLightTheme}"
-                                          Checked="OnLightThemeToggle" Unchecked="OnLightThemeToggle"
-                                          VerticalAlignment="Center" HorizontalAlignment="Right"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 夜灯 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8"
-                                Visibility="{Binding HasNightLight, Converter={StaticResource BoolVis}}">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="夜灯（夜间模式）" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="暖色温护眼，数秒内生效" FontSize="10"
-                                               Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
-                                <CheckBox DockPanel.Dock="Right" IsChecked="{Binding NightLightOn}"
-                                          Checked="OnNightLightToggle" Unchecked="OnNightLightToggle"
-                                          VerticalAlignment="Center" HorizontalAlignment="Right"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 鼠标穿透 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="鼠标穿透" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock Text="岛体只显示不拦截点击；悬停不展开，适合游戏" FontSize="10"
-                                               Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
-                                <CheckBox DockPanel.Dock="Right" IsChecked="{Binding ClickThrough}"
-                                          Checked="OnClickThroughToggle" Unchecked="OnClickThroughToggle"
-                                          VerticalAlignment="Center" HorizontalAlignment="Right"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 内存清理 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="内存清理" FontSize="12" Foreground="{DynamicResource Fg}"/>
-                                    <TextBlock x:Name="memCleanResult" Text="清空各进程工作集，释放可用内存" FontSize="10"
-                                               Foreground="{DynamicResource FgDim}"/>
-                                </StackPanel>
-                                <Button DockPanel.Dock="Right" Content="立即清理" Width="66" Height="26"
-                                        Style="{StaticResource FlatBtn}" Foreground="{DynamicResource Fg}" FontSize="11"
-                                        Click="OnCleanMemory" HorizontalAlignment="Right"/>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 锁屏 / 睡眠 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <TextBlock DockPanel.Dock="Left" Text="电源" FontSize="12"
-                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center" Width="60"/>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button Content="锁屏" Width="56" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding LockCommand}" Margin="0,0,6,0"/>
-                                    <Button Content="睡眠" Width="56" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding SleepCommand}"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <TextBlock Text="系统：" FontSize="10" Foreground="{DynamicResource FgTertiary}"
+                                               VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <Button Content="网络" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10" Command="{Binding OpenSettingsCommand}" CommandParameter="network" Margin="0,0,4,0"/>
+                                    <Button Content="声音" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10" Command="{Binding OpenSettingsCommand}" CommandParameter="sound" Margin="0,0,4,0"/>
+                                    <Button Content="显示" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10" Command="{Binding OpenSettingsCommand}" CommandParameter="display" Margin="0,0,4,0"/>
+                                    <Button Content="电源" Height="24" Padding="8,0" Style="{StaticResource PillBtn}"
+                                            FontSize="10" Command="{Binding OpenSettingsCommand}" CommandParameter="power"/>
                                 </StackPanel>
                             </DockPanel>
                         </Border>
 
-                        <!-- 系统设置快捷链接 -->
-                        <Border Background="{DynamicResource CardBg}" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <TextBlock DockPanel.Dock="Left" Text="系统设置" FontSize="12"
-                                           Foreground="{DynamicResource Fg}" VerticalAlignment="Center" Width="60"/>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button Content="网络" Width="50" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding OpenSettingsCommand}" CommandParameter="network" Margin="0,0,4,0"/>
-                                    <Button Content="声音" Width="50" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding OpenSettingsCommand}" CommandParameter="sound" Margin="0,0,4,0"/>
-                                    <Button Content="显示" Width="50" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding OpenSettingsCommand}" CommandParameter="display" Margin="0,0,4,0"/>
-                                    <Button Content="电源" Width="50" Height="26" Style="{StaticResource FlatBtn}"
-                                            Foreground="{DynamicResource Fg}" FontSize="11"
-                                            Command="{Binding OpenSettingsCommand}" CommandParameter="power"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-
-                        <TextBlock Text="滚轮切收起视图 · Ctrl+Alt+Space 展开/收起 · Ctrl+Alt+D 切样式 · Ctrl+Alt+S 切页签" FontSize="9.5"
-                                   Foreground="{DynamicResource FgDim}" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                        <TextBlock Text="滚轮切收起视图/顶栏切页 · 1–6 直达页签 · Esc 收起 · Ctrl+Alt+Space 展开" FontSize="9"
+                                   Foreground="{DynamicResource FgTertiary}" HorizontalAlignment="Center" Margin="0,2,0,2"/>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

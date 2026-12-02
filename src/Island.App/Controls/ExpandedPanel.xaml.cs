@@ -154,6 +154,15 @@ public partial class ExpandedPanel : UserControl
 
     public void CycleNextPage() => SelectPage((CurrentPageIndex + 1) % _pages.Length);
 
+    /// <summary>在顶部导航栏滚动滚轮快速切换 6 个页签（不干扰页面内部列表滚动）。</summary>
+    private void OnTabBarWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        int next = (CurrentPageIndex + (e.Delta < 0 ? 1 : -1) + _pages.Length) % _pages.Length;
+        SelectPage(next);
+        PageSelected?.Invoke(next);
+        e.Handled = true;
+    }
+
     // ---------- 剪贴板工作台与文件中转交互 ----------
     private Point _fileDragOrigin;
     private bool _fileDragPending;
@@ -370,13 +379,15 @@ public partial class ExpandedPanel : UserControl
             displayCardsHost.Children.Add(new Border
             {
                 Background = TryFindResource("CardBg") as Brush,
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14, 10, 14, 10),
-                Margin = new Thickness(0, 0, 0, 8),
+                BorderBrush = TryFindResource("CardBorder") as Brush,
+                BorderThickness = new Thickness(0.85),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 7),
                 Child = new TextBlock
                 {
                     Text = "正在检测显示器控制通道（WMI / DDC-CI）…",
-                    FontSize = 11,
+                    FontSize = 10.5,
                     Foreground = TryFindResource("FgDim") as Brush,
                 },
             });
@@ -463,9 +474,11 @@ public partial class ExpandedPanel : UserControl
         return new Border
         {
             Background = TryFindResource("CardBg") as Brush,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14, 10, 14, 10),
-            Margin = new Thickness(0, 0, 0, 8),
+            BorderBrush = TryFindResource("CardBorder") as Brush,
+            BorderThickness = new Thickness(0.85),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(12, 9, 12, 9),
+            Margin = new Thickness(0, 0, 0, 7),
             Child = stack,
         };
     }
@@ -475,13 +488,15 @@ public partial class ExpandedPanel : UserControl
         return new Border
         {
             Background = TryFindResource("CardBg") as Brush,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14, 10, 14, 10),
-            Margin = new Thickness(0, 0, 0, 8),
+            BorderBrush = TryFindResource("CardBorder") as Brush,
+            BorderThickness = new Thickness(0.85),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(12, 9, 12, 9),
+            Margin = new Thickness(0, 0, 0, 7),
             Child = new TextBlock
             {
                 Text = "当前显示器未开放 WMI / DDC-CI 硬件调光接口（外接显示器可在 OSD 菜单中开启 DDC/CI）",
-                FontSize = 10.5,
+                FontSize = 10,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = TryFindResource("FgDim") as Brush,
             },
@@ -762,9 +777,11 @@ public partial class ExpandedPanel : UserControl
         return new Border
         {
             Background = TryFindResource("CardBg") as Brush,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14, 10, 14, 10),
-            Margin = new Thickness(0, 0, 0, 8),
+            BorderBrush = TryFindResource("CardBorder") as Brush,
+            BorderThickness = new Thickness(0.85),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(12, 9, 12, 9),
+            Margin = new Thickness(0, 0, 0, 7),
             Child = stack,
         };
     }
@@ -890,16 +907,21 @@ public partial class ExpandedPanel : UserControl
             var b = new Button
             {
                 Content = name,
-                Height = 26,
-                Padding = new Thickness(10, 0, 10, 0),
-                Margin = new Thickness(4, 2, 0, 2),
-                FontSize = 11,
-                Style = (Style)FindResource("FlatBtn"),
+                Height = 24,
+                Padding = new Thickness(9, 0, 9, 0),
+                Margin = new Thickness(4, 1, 0, 1),
+                FontSize = 10.5,
+                Style = (Style)FindResource("PillBtn"),
                 Foreground = TryFindResource("Fg") as Brush,
                 Tag = id,
             };
             if (idx == active && accent is not null)
-                b.Background = new SolidColorBrush(accent.Color) { Opacity = 0.28 };
+            {
+                var bg = new SolidColorBrush(accent.Color) { Opacity = 0.28 };
+                bg.Freeze();
+                b.Background = bg;
+                b.BorderBrush = accent;
+            }
             b.Click += (_, _) =>
             {
                 if (b.Tag is not string guid) return;

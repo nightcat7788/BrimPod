@@ -265,7 +265,7 @@ public sealed class IslandCanvas : FrameworkElement
 
         double cy = r.Y + r.Height / 2;
         bool notchDrawn = DecorNotch && Edge == "top" && !pal.SquareCorners
-            && DrawTopShoulderNotch(dc, pal, r, earR: Math.Min(11, r.Height * 0.28), botR: Math.Min(18, r.Height * 0.44));
+            && DrawTopShoulderNotch(dc, pal, r, earR: Math.Min(9, r.Height * 0.27), botR: Math.Min(15, r.Height * 0.44));
         if (!notchDrawn)
         {
             double corner = pal.SquareCorners ? Math.Min(3, r.Height / 2) : r.Height / 2;
@@ -436,8 +436,11 @@ public sealed class IslandCanvas : FrameworkElement
         {
             case "pet":
                 _pet.SurfaceColor = pal.Surface;
-                _pet.Draw(dc, cx, cy, 1.0, 1, LookPoint, PointerNear);
-                w = 110;
+                // 按胶囊高度自适应缩放小形象（30–32px 精致迷你胶囊对应 ~0.68–0.72 比例，避免猫耳/天线顶边裁切）
+                double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
+                double petCy = cy + (DecorNotch && Edge == "top" ? 1.2 : 0.6);
+                _pet.Draw(dc, cx, petCy, petScale, 1, LookPoint, PointerNear);
+                w = DecorNotch && Edge == "top" ? 82 : 80;
                 break;
             case "clock":
                 w = DrawClock(dc, pal, r, cy);

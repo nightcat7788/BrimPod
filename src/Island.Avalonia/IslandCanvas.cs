@@ -520,7 +520,8 @@ public sealed partial class IslandCanvas : Control
             // macOS 下 DiskUsagePercent 是卷空间占用百分比而非磁盘实时 I/O 繁忙度，不能传给晕眩动画
             Pet.DiskActive = OperatingSystem.IsMacOS() ? 0 : (Snapshot?.DiskUsagePercent ?? 0);
             Pet.SurfaceColor = pal.Surface;                     // 眼睑遮罩跟随主题
-            Pet.Draw(dc, r.X + r.Width / 2, cy, 1.0, 1, LookPoint, PointerNear);
+            double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
+            Pet.Draw(dc, r.X + r.Width / 2, cy + 0.8, petScale, 1, LookPoint, PointerNear);
         }
         else if (View == "clock") DrawClock(dc, pal, r, cy);
         else if (View == "combo") DrawCombo(dc, pal, r, cy);

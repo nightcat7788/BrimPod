@@ -61,8 +61,8 @@ public partial class IslandWindow : Window
     private readonly Spring _squash = new(1, 240, 0.6, 0.001);
 
     private const double ExpandW = 560, ExpandH = 420;
-    private const int HoverOpenMs = 150;
-    private const int HoverCloseMs = 350;
+    private const int HoverOpenMs = 110;
+    private const int HoverCloseMs = 400;
 
     private bool _expanded;
     private bool _dragging;
@@ -1712,16 +1712,18 @@ public partial class IslandWindow : Window
 
     private (double Width, double Height) CollapsedSize(string view) => view switch
     {
-        "clock" => (600, 46),   // 时间胶囊：大号时间+秒 │ 日期·星期 │ 矢量天气+温度+城市（对齐 macOS 版）
-        "combo" => (1080, _settings.DecorNotch && _settings.Edge == "top" ? 42 : 36),   // 信息胶囊：对齐 Mac 实机 36px 悬浮圆角药丸胶囊
-        "ai" => (520, 44),      // AI 额度嵌套环胶囊
-        "media" => (420, 44),   // 媒体律动胶囊：圆角专辑封面 + 歌名歌手 + 封面主色实时音频律动柱
-        "monitor" => (520, 44), // 单排高密度读数带
-        "dash" => (1020, 46),   // 单排仪表盘：频谱柱 │ 剪贴板 │ 温度 │ 占用环 │ 电池 │ 网速（对齐 macOS 版）
-        "window" => (380, 44),  // 活动窗口
-        "devices" => (360, 46),
-        "clipboard" => (360, 44),
-        _ => (110, 44),
+        "clock" => (600, 42),   // 时间胶囊：大号时间+秒 │ 日期·星期 │ 矢量天气+温度+城市
+        "combo" => (1080, _settings.DecorNotch && _settings.Edge == "top" ? 38 : 36),   // 信息胶囊：精致 36px 悬浮药丸 / 38px 贴顶刘海
+        "ai" => (520, 38),      // AI 额度嵌套环胶囊
+        "media" => (420, 38),   // 媒体律动胶囊：圆角专辑封面 + 歌名歌手 + 封面主色实时音频律动柱
+        "monitor" => (520, 38), // 单排高密度读数带
+        "dash" => (1020, 40),   // 单排仪表盘：频谱柱 │ 剪贴板 │ 温度 │ 占用环 │ 电池 │ 网速
+        "window" => (380, 38),  // 活动窗口
+        "devices" => (360, 38),
+        "clipboard" => (360, 38),
+        // 小形象：精致迷你灵动岛尺寸（原 110×44 偏大遮挡顶部标签栏 → 80×30 悬浮 / 82×32 刘海）
+        _ => (_settings.DecorNotch && _settings.Edge == "top" ? 82 : 80,
+              _settings.DecorNotch && _settings.Edge == "top" ? 32 : 30),
     };
 
     private void UpdateFullscreenHidden()
@@ -1787,10 +1789,11 @@ public partial class IslandWindow : Window
         var view = islandCanvas.CompactView;
         var fix = CollapsedSize(view);
         double direct = islandCanvas.MeasureCompactWidth(view);
+        double minW = view == "pet" ? 72 : 104;
         double w = direct > 0
-            ? Math.Clamp(direct, 110, fix.Width)
+            ? Math.Clamp(direct, minW, fix.Width)
             : islandCanvas.HasMeasuredCompact
-                ? Math.Clamp(islandCanvas.CompactContentWidth, 110, fix.Width)
+                ? Math.Clamp(islandCanvas.CompactContentWidth, minW, fix.Width)
                 : fix.Width;
         return (w, fix.Height);
     }
@@ -1888,6 +1891,11 @@ public partial class IslandWindow : Window
         var res = expandedPanel.Resources;
         res["PanelBg"] = Frozen(_palette.Surface, 0.96);
         res["CardBg"] = Frozen(_palette.SurfaceAlt);
+        res["CardBorder"] = Frozen(_palette.Track, _palette.IsDark ? 0.58 : 0.72);
+        res["SubtleBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.06 : 0.045);
+        res["HoverBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.12 : 0.085);
+        res["PressBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.20 : 0.14);
+        res["ScrollThumb"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.35 : 0.28);
         res["Fg"] = Frozen(_palette.Text);
         res["FgDim"] = Frozen(_palette.TextDim);
         res["FgTertiary"] = Frozen(_palette.TextTertiary);
@@ -2080,10 +2088,33 @@ public partial class IslandWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && _expanded)
+        if (!_expanded) return;
+        if (e.Key == Key.Escape)
         {
             SetExpanded(false);
             e.Handled = true;
+            return;
+        }
+        // 展开态支持数字键 1–6 直达对应页签（不在输入框中时）
+        if (Keyboard.Modifiers == ModifierKeys.None && e.OriginalSource is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            int idx = e.Key switch
+            {
+                Key.D1 => 0,
+                Key.D2 => 1,
+                Key.D3 => 2,
+                Key.D4 => 3,
+                Key.D5 => 4,
+                Key.D6 => 5,
+                _ => -1,
+            };
+            if (idx >= 0)
+            {
+                expandedPanel.SelectPage(idx);
+                _settings.LastPage = PageNameFromIndex(idx);
+                _settings.RequestSave();
+                e.Handled = true;
+            }
         }
     }
 
