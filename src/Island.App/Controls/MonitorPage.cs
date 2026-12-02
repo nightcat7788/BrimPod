@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using Island.App.Services;
 using Island.App.Themes;
@@ -7,11 +8,10 @@ using Island.Core.Monitoring;
 namespace Island.App.Controls;
 
 /// <summary>
-/// 展开面板的系统监控页（参考 BrimDeck MonitorGauges / ftop 布局）：整页自绘，
-/// 读数变化只触发重绘、不重新测量布局；文本/画笔/几何走 RenderKit 缓存。
-/// 布局：CPU 表盘行（大数字 + 频率/温度 + 走势）→ 核心柱 → MEM 表盘行 + 全宽进度条
-///      → GPU 表盘行 → 上下行网速行（带平滑曲线）→ 功耗/风扇 + 流量累计行。
-/// 数据由宿主按快照直接注入（UI 线程），每秒一帧。
+/// 展开面板的系统监控页（Bento 卡片式双栏自绘布局）：
+/// - 左栏三张高内聚圆角卡片：处理器与显卡（CPU 读数+走势+逐核柱+GPU 摘要）/ 内存与磁盘（进度渐变条+逐盘读写与容量）/ 网络与能耗（上下行双曲线+延迟+功耗+矢量电池）；
+/// - 右栏整高卡片：进程榜（CPU/内存胶囊分段开关 + 真实应用图标 + 迷你占比条 + 悬停高亮 + 一键任务管理器 + 底部今日/会话流量盒）。
+/// 读数变化只触发轻量 OnRender，不重建 XAML 视觉树；所有画刷/画笔/文本/渐变均走冻结缓存。
 /// </summary>
 public sealed class MonitorPage : FrameworkElement
 {
@@ -19,25 +19,31 @@ public sealed class MonitorPage : FrameworkElement
     public ThermalSnapshot? Thermal { get; set; }
     public double[]? CpuHistory { get; set; }
     public double[]? NetHistory { get; set; }
-    /// <summary>下行/上行各自的历史（网速行左右两条填充曲线）。</summary>
+    /// <summary>下行/上行各自的历史（网速卡片左右两条填充曲线）。</summary>
     public double[]? DownHistory { get; set; }
     public double[]? UpHistory { get; set; }
     public Palette? Palette { get; set; }
 
-    /// <summary>进程榜排序："cpu"（默认）或 "mem"（BrimDeck 右上角分段开关）。</summary>
+    /// <summary>进程榜排序："cpu"（默认）或 "mem"。</summary>
     public string TopSort { get; private set; } = "cpu";
+
+    // 交互热区与悬停态
     private Rect _sortToggleRect;
     private Rect _taskMgrRect;
+    private readonly List<Rect> _procRowRects = new(6);
+    private bool _hoverSort;
+    private bool _hoverTaskMgr;
+    private int _hoverProcIdx = -1;
 
     // 显示项过滤（null = 全部；宿主由 Settings.MonitorItems 注入）
     public HashSet<string>? Items { get; set; }
     private bool Want(string key) => Items is null || Items.Contains(key);
 
-    // 核心与 GPU 峰值保持游标（对齐 BrimDeck monitor.png 白色短横线峰值指示）
+    // 核心与 GPU 峰值保持游标（柔和衰减短横线）
     private readonly double[] _corePeaks = new double[32];
     private double _gpuPeak;
 
-    /// <summary>非管理员运行时为 true：温度位显示"需管理员"提示而不是"—"。</summary>
+    /// <summary>非管理员运行时为 true：温度位显示轻量「需提权」标签而不是「—」。</summary>
     public bool TempNeedAdmin { get; set; }
 
     private double _cachedPpd;
@@ -63,24 +69,39 @@ public sealed class MonitorPage : FrameworkElement
             _cachedPpd = newDpi.PixelsPerDip;
     }
 
+    // 语义配色（清晰区分各硬件维度，深浅主题分别校准 WCAG 对比度）
     private static readonly Color CpuC = Color.FromRgb(0x2E, 0x9B, 0xFF);
     private static readonly Color MemC = Color.FromRgb(0x4F, 0xE3, 0xD7);
     private static readonly Color GpuC = Color.FromRgb(0xF2, 0x72, 0xA8);
-    private static readonly Color DownC = Color.FromRgb(0x60, 0xC0, 0x78);
-    private static readonly Color UpC = Color.FromRgb(0xD8, 0x90, 0x78);
-    private static readonly Color PowerC = Color.FromRgb(0xE8, 0xC8, 0x8F);
-    private static readonly Color DiskC = Color.FromRgb(0x8F, 0xA8, 0xF0);
+    private static readonly Color DownC = Color.FromRgb(0x30, 0xD1, 0x58);
+    private static readonly Color UpC = Color.FromRgb(0xFF, 0x9F, 0x5A);
+    private static readonly Color PowerC = Color.FromRgb(0xF5, 0xC2, 0x42);
+    private static readonly Color DiskC = Color.FromRgb(0x7C, 0x9E, 0xFF);
 
-    private static string DriveText(DiskStat d)
+    private static Color CpuTint(Palette p) => p.IsDark ? CpuC : Color.FromRgb(0x0B, 0x6E, 0xD6);
+    private static Color MemTint(Palette p) => p.IsDark ? MemC : Color.FromRgb(0x0D, 0x8F, 0x84);
+    private static Color GpuTint(Palette p) => p.IsDark ? GpuC : Color.FromRgb(0xC9, 0x3D, 0x7B);
+    private static Color DownTint(Palette p) => p.IsDark ? DownC : Color.FromRgb(0x16, 0x94, 0x4A);
+    private static Color UpTint(Palette p) => p.IsDark ? UpC : Color.FromRgb(0xD4, 0x5F, 0x1A);
+    private static Color DiskTint(Palette p) => p.IsDark ? DiskC : Color.FromRgb(0x44, 0x65, 0xD8);
+    private static Color PowerTint(Palette p) => p.IsDark ? PowerC : Color.FromRgb(0xC9, 0x88, 0x0A);
+
+    private static string CompactDriveCap(DiskStat d)
     {
-        static string F(double gb) => gb >= 1024 ? $"{gb / 1024:F1} TB" : $"{gb:F0} GB";
-        return $"{d.Name} {F(d.UsedGB)} / {F(d.TotalGB)}";
+        static string F(double gb) => gb >= 1024 ? $"{gb / 1024:F1}T" : $"{gb:F0}G";
+        return $"{F(d.UsedGB)}/{F(d.TotalGB)}";
     }
 
-    /// <summary>温度分级：≤60° 绿 / 60°–90° 黄 / ≥90° 红（复用 RenderKit 单一真源）。</summary>
-    private static Color TempColor(double t, Palette pal) => RenderKit.ThermalColor(t);
+    /// <summary>温度分级：≤60° 绿 / 60°–90° 黄 / ≥90° 红（浅色主题自动加深保证高对比度）。</summary>
+    private static Color TempColor(double t, Palette p)
+    {
+        if (p.IsDark) return RenderKit.ThermalColor(t);
+        return t >= 90 ? Color.FromRgb(0xD6, 0x28, 0x28)
+            : t > 60 ? Color.FromRgb(0xC6, 0x7B, 0x08)
+            : Color.FromRgb(0x15, 0x8F, 0x48);
+    }
 
-    /// <summary>渐变画刷缓存：每帧 new LinearGradientBrush 与文件头"每帧零分配"的设计声明不符。</summary>
+    /// <summary>渐变画刷缓存（冻结，每帧零分配）。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int From, int To), LinearGradientBrush>
         _gradients = new();
 
@@ -94,18 +115,42 @@ public sealed class MonitorPage : FrameworkElement
             return g;
         });
 
-    /// <summary>横向渐变条（BrimDeck 容量条同款：蓝→青渐变，圆头）。</summary>
+    /// <summary>横向圆头渐变进度条。</summary>
     private static void GradientBar(DrawingContext dc, Rect r, double frac, Color from, Color to, Palette pal)
     {
-        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, r, r.Height / 2, r.Height / 2);
+        double rad = r.Height / 2;
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, pal.IsDark ? 0.82 : 0.9), null, r, rad, rad);
         double w = Math.Clamp(frac, 0, 1) * r.Width;
-        if (w < 4) return;
+        if (w < 2) return;
+        double drawW = Math.Max(r.Height, w);
+        if (drawW > r.Width) drawW = r.Width;
         dc.DrawRoundedRectangle(GradientOf(from, to), null,
-            RenderKit.SafeRect(r.X, r.Y, w, r.Height), r.Height / 2, r.Height / 2);
+            RenderKit.SafeRect(r.X, r.Y, drawW, r.Height), rad, rad);
     }
 
-    // 电池读数缓存：DeviceService.Snapshot 每次访问都会 lock + ToList 复制整表，
-    // 监控页每秒重绘 —— 不缓存的话等于每秒复制一次设备表。
+    /// <summary>紧凑微胶囊标签（温度 / 状态 / 盘符）。</summary>
+    private static double DrawMiniPill(DrawingContext dc, double x, double cy, string text, Color tint, double ppd,
+        double bgOpacity = 0.16, double fontSize = 9.5, bool strong = true)
+    {
+        var ft = RenderKit.Text(text, fontSize, tint, strong, ppd);
+        double pw = ft.WidthIncludingTrailingWhitespace + 9;
+        double ph = 15;
+        var rect = RenderKit.SafeRect(x, cy - ph / 2, pw, ph);
+        dc.DrawRoundedRectangle(RenderKit.Faint(tint, bgOpacity), null, rect, 4.5, 4.5);
+        dc.DrawText(ft, new Point(rect.X + (pw - ft.WidthIncludingTrailingWhitespace) / 2, rect.Y + (ph - ft.Height) / 2 - 0.3));
+        return pw;
+    }
+
+    /// <summary>绘制 Bento 卡片容器（圆角背景 + 极细高光边框）。</summary>
+    private static void DrawCard(DrawingContext dc, Rect rect, Palette pal)
+    {
+        double rad = pal.SquareCorners ? 3 : 11;
+        var bg = pal.IsDark ? RenderKit.Faint(pal.SurfaceAlt, 0.92) : RenderKit.BrushOf(pal.SurfaceAlt);
+        var border = RenderKit.PenOf(pal.Track, 0.85, pal.IsDark ? 0.58 : 0.72);
+        dc.DrawRoundedRectangle(bg, border, rect, rad, rad);
+    }
+
+    // 电池读数缓存（避免每帧复制设备表）
     private static DeviceInfo? _batteryCache;
     private static DateTime _batteryAt = DateTime.MinValue;
 
@@ -117,15 +162,18 @@ public sealed class MonitorPage : FrameworkElement
         return _batteryCache;
     }
 
-    /// <summary>分段开关点击（进程榜 CPU/内存）与一键拉起任务管理器。</summary>
-    protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
         var pt = e.GetPosition(this);
         if (_sortToggleRect.Contains(pt))
         {
-            TopSort = TopSort == "cpu" ? "mem" : "cpu";
+            double mid = _sortToggleRect.X + _sortToggleRect.Width / 2;
+            string next = pt.X < mid ? "cpu" : "mem";
+            if (next == TopSort) next = TopSort == "cpu" ? "mem" : "cpu";
+            TopSort = next;
             InvalidateVisual();
+            e.Handled = true;
             return;
         }
         if (_taskMgrRect.Contains(pt))
@@ -138,94 +186,218 @@ public sealed class MonitorPage : FrameworkElement
                 });
             }
             catch { }
+            e.Handled = true;
         }
     }
 
-    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
+    protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         var pt = e.GetPosition(this);
-        Cursor = (_sortToggleRect.Contains(pt) || _taskMgrRect.Contains(pt))
-            ? System.Windows.Input.Cursors.Hand
-            : System.Windows.Input.Cursors.Arrow;
+        bool hSort = _sortToggleRect.Contains(pt);
+        bool hTm = _taskMgrRect.Contains(pt);
+        int hProc = -1;
+        for (int i = 0; i < _procRowRects.Count; i++)
+        {
+            if (_procRowRects[i].Contains(pt)) { hProc = i; break; }
+        }
+        Cursor = (hSort || hTm) ? Cursors.Hand : Cursors.Arrow;
+        if (hSort != _hoverSort || hTm != _hoverTaskMgr || hProc != _hoverProcIdx)
+        {
+            _hoverSort = hSort;
+            _hoverTaskMgr = hTm;
+            _hoverProcIdx = hProc;
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoverSort || _hoverTaskMgr || _hoverProcIdx != -1)
+        {
+            _hoverSort = false;
+            _hoverTaskMgr = false;
+            _hoverProcIdx = -1;
+            Cursor = Cursors.Arrow;
+            InvalidateVisual();
+        }
     }
 
     protected override void OnRender(DrawingContext dc)
     {
         var pal = Palette ?? Palette.Dark;
         double W = ActualWidth, H = ActualHeight;
-        if (W < 100 || H < 80) return;
+        if (W < 140 || H < 100) return;
+
+        // 透明底保障全区域鼠标移动/离开命中
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, H));
+
         var s = Snapshot;
         var th = Thermal;
         double ppd = Ppd;
-        // 左右双栏（BrimDeck 监控页式）：左 62% 读数区，右进程榜
-        double x0 = 6, lw = W * 0.62, w = lw - 12;
-        double y = 2, x;
-        const double dial = 26;
 
-        // ---------- CPU 行：表盘 + 大数字 + 频率/温度 + 右侧走势曲线 ----------
-        if (Want("cpu"))
+        bool showTopProc = Want("topproc") && W >= 320;
+        const double colGap = 8;
+        const double cardGap = 7;
+        double leftW = showTopProc ? Math.Floor(W * 0.595) : W;
+        double rightX = leftW + colGap;
+        double rightW = W - rightX;
+
+        // 动态计算左栏三张卡片高度（按可见开关自适应分配，彻底杜绝溢出或大片空白）
+        bool showCpuCard = Want("cpu") || Want("cores") || Want("gpu");
+        bool showMemCard = Want("mem") || Want("disk");
+        bool showNetCard = Want("net") || Want("power");
+
+        var leftCards = new List<(string Id, double Weight, double MinH)>(3);
+        if (showCpuCard)
         {
-            RenderKit.Dial(dc, new Point(x0 + dial / 2, y + dial / 2), dial, 2.6,
-                s is null ? null : s.CpuUsage / 100, pal.Track, CpuC, pal.Text, "C", ppd);
-            x = x0 + dial + 10;
-            double baseline = Math.Round(y + dial / 2 + 21 * 0.36);
-            var num = RenderKit.Text(s is null ? "—" : $"{Math.Round(s.CpuUsage)}", 21, pal.Text, true, ppd);
-            RenderKit.Baseline(dc, num, x, baseline); x += num.WidthIncludingTrailingWhitespace + 2;
-            var pctU = RenderKit.Text("%", 11, pal.TextDim, ppd: ppd);
-            RenderKit.Baseline(dc, pctU, x, baseline); x += pctU.WidthIncludingTrailingWhitespace + 10;
+            double wCpu = (Want("cpu") ? 1.15 : 0) + (Want("cores") ? 1.05 : 0) + (Want("gpu") ? 0.85 : 0);
+            leftCards.Add(("cpu", Math.Max(1.0, wCpu), Want("cores") ? 104 : 68));
+        }
+        if (showMemCard)
+        {
+            double wMem = (Want("mem") ? 1.05 : 0) + (Want("disk") ? 1.10 : 0);
+            leftCards.Add(("mem", Math.Max(0.9, wMem), 68));
+        }
+        if (showNetCard)
+        {
+            double wNet = (Want("net") ? 1.05 : 0) + (Want("power") ? 0.65 : 0);
+            leftCards.Add(("net", Math.Max(0.8, wNet), 56));
+        }
+
+        if (leftCards.Count > 0)
+        {
+            double totalGap = cardGap * (leftCards.Count - 1);
+            double availH = Math.Max(60, H - totalGap - 2);
+            double sumWeight = 0;
+            foreach (var c in leftCards) sumWeight += c.Weight;
+
+            double y = 1;
+            for (int i = 0; i < leftCards.Count; i++)
+            {
+                var card = leftCards[i];
+                double ch = i == leftCards.Count - 1
+                    ? Math.Max(48, H - 1 - y)
+                    : Math.Max(card.MinH, Math.Floor(availH * (card.Weight / sumWeight)));
+                if (y + ch > H - 1) ch = Math.Max(40, H - 1 - y);
+                var rect = RenderKit.SafeRect(0, y, leftW, ch);
+                DrawCard(dc, rect, pal);
+
+                switch (card.Id)
+                {
+                    case "cpu":
+                        DrawCpuGpuCard(dc, pal, s, th, rect, ppd);
+                        break;
+                    case "mem":
+                        DrawMemDiskCard(dc, pal, s, th, rect, ppd);
+                        break;
+                    case "net":
+                        DrawNetPowerCard(dc, pal, s, th, rect, ppd);
+                        break;
+                }
+                y += ch + cardGap;
+            }
+        }
+
+        if (showTopProc)
+        {
+            var rightRect = RenderKit.SafeRect(rightX, 1, rightW, Math.Max(80, H - 2));
+            DrawCard(dc, rightRect, pal);
+            DrawTopProcessesCard(dc, pal, s, rightRect, ppd);
+        }
+        else
+        {
+            _sortToggleRect = Rect.Empty;
+            _taskMgrRect = Rect.Empty;
+            _procRowRects.Clear();
+        }
+    }
+
+    /// <summary>左栏卡片 1：CPU 读数与实时走势 + 逐核负载柱 + GPU 独立状态条。</summary>
+    private void DrawCpuGpuCard(DrawingContext dc, Palette pal, MonitorSnapshot? s, ThermalSnapshot? th, Rect card, double ppd)
+    {
+        const double padX = 11;
+        double x0 = card.X + padX;
+        double iw = Math.Max(60, card.Width - padX * 2);
+        double y = card.Y + 8;
+
+        bool hasCpu = Want("cpu");
+        bool hasCores = Want("cores") && s?.CoreUsages is { Length: > 0 };
+        bool hasGpu = Want("gpu") && s is not null;
+
+        // 1. CPU 主行：色点 + CPU + 大号占用率 + 主频 + 温度胶囊 ｜ 右侧平滑走势曲线
+        if (hasCpu)
+        {
+            double rowH = 26;
+            double cy = y + rowH / 2;
+            double bl = Math.Round(cy + 6.5);
+
+            // 右侧走势图先定边界，左侧信息严格裁剪在 sparkX 之前，彻底零重叠
+            double sparkW = Math.Clamp(iw * 0.28, 56, 84);
+            double sparkX = card.Right - padX - sparkW;
+            double leftLimit = sparkX - 8;
+
+            // 左侧标签徽章 + 大号数字
+            dc.DrawRoundedRectangle(RenderKit.BrushOf(CpuC), null,
+                RenderKit.SafeRect(x0, cy - 6, 3, 12), 1.5, 1.5);
+            double x = x0 + 7;
+
+            var cpuLbl = RenderKit.Text("CPU", 10.5, pal.TextDim, true, ppd);
+            RenderKit.Baseline(dc, cpuLbl, x, bl - 1);
+            x += cpuLbl.WidthIncludingTrailingWhitespace + 6;
+
+            double cpuVal = s?.CpuUsage ?? 0;
+            Color cpuCol = s is null ? pal.Text : RenderKit.LevelColor(cpuVal, pal.Text, pal);
+            var numFt = RenderKit.Text(s is null ? "—" : $"{Math.Round(cpuVal)}", 19, cpuCol, true, ppd);
+            RenderKit.Baseline(dc, numFt, x, bl);
+            x += numFt.WidthIncludingTrailingWhitespace + 1;
+
+            var pctFt = RenderKit.Text("%", 10, pal.TextDim, true, ppd);
+            RenderKit.Baseline(dc, pctFt, x, bl - 1);
+            x += pctFt.WidthIncludingTrailingWhitespace + 7;
+
             if (s is not null)
             {
-                // 优先显示 LHM 真实核心主频，非提权时回退 PDH 估算频率（对齐 LiteMonitor）
                 double freqGHz = th?.CpuClockGHz is { } realClk && realClk > 0.1 ? realClk : s.CpuFrequencyGHz;
                 if (freqGHz > 0.1)
                 {
-                    var d = RenderKit.Text($"{freqGHz:F2} GHz", 10.5, pal.TextDim, ppd: ppd);
-                    RenderKit.Baseline(dc, d, x, baseline); x += d.WidthIncludingTrailingWhitespace + 8;
+                    var freqFt = RenderKit.Text($"{freqGHz:F2}GHz", 9.5, pal.TextTertiary, false, ppd);
+                    if (x + freqFt.WidthIncludingTrailingWhitespace + 6 <= leftLimit)
+                    {
+                        RenderKit.Baseline(dc, freqFt, x, bl - 1);
+                        x += freqFt.WidthIncludingTrailingWhitespace + 6;
+                    }
                 }
-                double? ct = th?.CpuTemp;
-                var dt = RenderKit.Text(
-                    ct is { } t2 ? $"{t2:F1}°" : TempNeedAdmin ? "需管理员" : "—", 11,
-                    ct is { } t3 ? TempColor(t3, pal) : TempNeedAdmin ? pal.Warning : pal.TextTertiary, true, ppd);
-                RenderKit.Baseline(dc, dt, x, baseline); x += dt.WidthIncludingTrailingWhitespace + 8;
-                if (th?.CpuVoltage is { } cv)
+
+                // 温度胶囊（有温度按分级着彩，非提权时显示紧凑「需提权」标签）
+                if (th?.CpuTemp is { } ct)
                 {
-                    var vt = RenderKit.Text($"{cv:F2}V", 10, pal.TextTertiary, ppd: ppd);
-                    RenderKit.Baseline(dc, vt, x, baseline);
+                    string tStr = $"{Math.Round(ct)}°";
+                    if (x + 30 <= leftLimit)
+                        DrawMiniPill(dc, x, cy, tStr, TempColor(ct, pal), ppd);
+                }
+                else if (TempNeedAdmin && x + 38 <= leftLimit)
+                {
+                    DrawMiniPill(dc, x, cy, "需提权", pal.Warning, ppd, bgOpacity: 0.14, fontSize: 8.5, strong: false);
                 }
             }
-            // 右侧若启用 GPU，在 CPU 行右端并列显示紧凑 GPU 摘要（对齐 BrimDeck monitor.png 顶排布局）
-            double sparkRight = lw - 6;
-            if (Want("gpu") && s is not null)
-            {
-                double gpuPctTop = Math.Max(s.GpuUsage, th?.GpuLoad ?? 0);
-                double gx = lw - 96;
-                sparkRight = gx - 10;
-                RenderKit.Dial(dc, new Point(gx + 9, y + dial / 2), 18, 2.0,
-                    gpuPctTop / 100, pal.Track, GpuC, pal.Text, "G", ppd);
-                var gp = RenderKit.Text($"{Math.Round(gpuPctTop)}%", 12.5, pal.Text, true, ppd);
-                RenderKit.Baseline(dc, gp, gx + 22, baseline - 1);
-                if (th?.GpuTemp is { } gtTop)
-                {
-                    var gtTxt = RenderKit.Text($"{Math.Round(gtTop)}°", 10, TempColor(gtTop, pal), true, ppd);
-                    RenderKit.Baseline(dc, gtTxt, gx + 24 + gp.WidthIncludingTrailingWhitespace + 4, baseline - 1);
-                }
-            }
-            if (sparkRight - lw * 0.48 > 28)
-                RenderKit.DrawSpark(dc, RenderKit.SafeRect(lw * 0.48, y, sparkRight - lw * 0.48, 26), CpuHistory, CpuC, 36);
-            y += 34;
+
+            RenderKit.DrawSpark(dc, RenderKit.SafeRect(sparkX, y + 2, sparkW, rowH - 4), CpuHistory, CpuTint(pal), 36);
+            y += rowH + 6;
         }
 
-        // ---------- 核心柱 + 峰值保持白线 + 右侧 GPU 独立粉红负载块（对齐 BrimDeck monitor.png） ----------
-        var cores = s?.CoreUsages;
-        if (Want("cores") && cores is not null && cores.Length > 0)
+        // 2. 逐核负载柱（最多 16 核，带峰值保持游标线）
+        if (hasCores && s?.CoreUsages is { Length: > 0 } cores)
         {
+            double gpuReserve = hasGpu ? 32 : 8;
+            double bh = Math.Clamp(card.Bottom - y - gpuReserve - 4, 22, 42);
             int n = Math.Min(16, cores.Length);
-            bool showGpuBlock = Want("gpu") && s is not null && w > 220;
-            double gpuBlockW = showGpuBlock ? 54 : 0;
-            double coresAreaW = showGpuBlock ? w - gpuBlockW - 8 : w;
-            double gap = 3.5, bw = Math.Max(4, (coresAreaW - gap * (n - 1)) / n), bh = 34;
-            var peakPen = RenderKit.PenOf(pal.Text, 1.4, 0.72);
+            double gap = n > 12 ? 2.5 : 3.5;
+            double bw = Math.Max(4, (iw - gap * (n - 1)) / n);
+            var peakPen = RenderKit.PenOf(pal.Text, 1.3, 0.72);
+            double rad = Math.Min(3.5, bw / 2);
+
             for (int i = 0; i < n; i++)
             {
                 double v = Math.Clamp(cores[i] / 100.0, 0, 1);
@@ -234,110 +406,153 @@ public sealed class MonitorPage : FrameworkElement
                 double peak = i < _corePeaks.Length ? _corePeaks[i] : v;
 
                 double bx = x0 + i * (bw + gap);
-                dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, RenderKit.SafeRect(bx, y, bw, bh), 3.5, 3.5);
-                double fill = Math.Max(2.5, v * bh);
-                dc.DrawRoundedRectangle(
-                    RenderKit.BrushOf(RenderKit.LevelColor(v * 100, i < n / 2 ? CpuC : MemC, pal)), null,
-                    RenderKit.SafeRect(bx, y + bh - fill, bw, fill), 3.5, 3.5);
+                dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, pal.IsDark ? 0.78 : 0.85), null,
+                    RenderKit.SafeRect(bx, y, bw, bh), rad, rad);
 
-                // 白色峰值保持游标短横线
-                double py = Math.Clamp(y + bh - peak * bh, y + 3, y + bh - 3);
-                if (bw >= 5)
-                    dc.DrawLine(peakPen, new Point(bx + 2, py), new Point(bx + bw - 2, py));
-            }
+                double fill = Math.Max(3, v * bh);
+                Color barCol = RenderKit.LevelColor(v * 100, i < n / 2 ? CpuTint(pal) : MemTint(pal), pal);
+                dc.DrawRoundedRectangle(RenderKit.BrushOf(barCol), null,
+                    RenderKit.SafeRect(bx, y + bh - fill, bw, fill), rad, rad);
 
-            if (showGpuBlock && s is not null)
-            {
-                double gv = Math.Clamp(s.GpuUsage / 100.0, 0, 1);
-                _gpuPeak = Math.Max(gv, _gpuPeak * 0.965 - 0.004);
-                double gx = x0 + w - gpuBlockW;
-                dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null,
-                    RenderKit.SafeRect(gx, y, gpuBlockW, bh), 6, 6);
-                double gfill = Math.Max(4, gv * bh);
-                dc.DrawRoundedRectangle(RenderKit.BrushOf(GpuC), null,
-                    RenderKit.SafeRect(gx, y + bh - gfill, gpuBlockW, gfill), 6, 6);
-                double gpy = Math.Clamp(y + bh - _gpuPeak * bh, y + 4, y + bh - 4);
-                dc.DrawLine(peakPen, new Point(gx + 8, gpy), new Point(gx + gpuBlockW - 8, gpy));
+                if (bw >= 5 && peak > 0.06)
+                {
+                    double py = Math.Clamp(y + bh - peak * bh, y + 2.5, y + bh - 2.5);
+                    dc.DrawLine(peakPen, new Point(bx + 1.5, py), new Point(bx + bw - 1.5, py));
+                }
             }
-            y += 42;
+            y += bh + 6;
         }
 
-        // ---------- MEM 行：表盘 + 用量文本 + 全宽进度条 ----------
-        if (Want("mem"))
+        // 3. GPU 底部独立子行（发丝线隔开 + 百分比 + 温度 + 显存 + 紧凑进度条）
+        if (hasGpu && s is not null && card.Bottom - y >= 22)
         {
-            RenderKit.Dial(dc, new Point(x0 + dial / 2, y + dial / 2), dial, 2.6,
-                s is null ? null : s.MemoryUsagePercent / 100, pal.Track, MemC, pal.Text, "M", ppd);
+            if (hasCpu || hasCores)
+            {
+                dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.55),
+                    new Point(x0, y), new Point(card.Right - padX, y));
+                y += 5;
+            }
+
+            double rowH = Math.Max(18, card.Bottom - y - 5);
+            double cy = y + rowH / 2;
+            double bl = Math.Round(cy + 4.5);
+
+            double gpuPct = Math.Max(s.GpuUsage, th?.GpuLoad ?? 0);
+            _gpuPeak = Math.Max(gpuPct / 100.0, _gpuPeak * 0.965 - 0.004);
+
+            // 右侧预留紧凑 GPU 进度条（与上方 CPU 曲线同宽对齐），永不和左侧读数撞车
+            double barW = Math.Clamp(iw * 0.28, 56, 80);
+            double barX = card.Right - padX - barW;
+            double leftMax = barX - 8;
+
+            dc.DrawRoundedRectangle(RenderKit.BrushOf(GpuTint(pal)), null,
+                RenderKit.SafeRect(x0, cy - 5, 3, 10), 1.5, 1.5);
+            double x = x0 + 7;
+
+            var gLbl = RenderKit.Text("GPU", 10, pal.TextDim, true, ppd);
+            RenderKit.Baseline(dc, gLbl, x, bl);
+            x += gLbl.WidthIncludingTrailingWhitespace + 6;
+
+            var gVal = RenderKit.Text($"{Math.Round(gpuPct)}%", 12.5,
+                RenderKit.LevelColor(gpuPct, pal.Text, pal), true, ppd);
+            RenderKit.Baseline(dc, gVal, x, bl);
+            x += gVal.WidthIncludingTrailingWhitespace + 6;
+
+            if (th?.GpuTemp is { } gt && x + 30 <= leftMax)
+            {
+                x += DrawMiniPill(dc, x, cy, $"{Math.Round(gt)}°", TempColor(gt, pal), ppd) + 6;
+            }
+            if (th?.GpuMemoryUsedGB is { } gmu && x + 46 <= leftMax)
+            {
+                string vram = th.GpuMemoryTotalGB is { } gtot && gtot > 0.5
+                    ? $"显存 {gmu:F1}/{gtot:F0}G" : $"显存 {gmu:F1}G";
+                var vFt = RenderKit.Trimmed(vram, 9.5, pal.TextTertiary, leftMax - x, false, ppd);
+                RenderKit.Baseline(dc, vFt, x, bl);
+                x += vFt.WidthIncludingTrailingWhitespace + 6;
+            }
+            else if (x + 48 <= leftMax)
+            {
+                string gpuTitle = !string.IsNullOrEmpty(th?.GpuHardwareName) ? th.GpuHardwareName : s.GpuName;
+                if (!string.IsNullOrEmpty(gpuTitle))
+                {
+                    var nameFt = RenderKit.Trimmed(gpuTitle, 9.5, pal.TextTertiary, leftMax - x, false, ppd);
+                    RenderKit.Baseline(dc, nameFt, x, bl);
+                }
+            }
+
+            GradientBar(dc, RenderKit.SafeRect(barX, cy - 2.5, barW, 5), gpuPct / 100.0, GpuC, Color.FromRgb(0xC8, 0x6B, 0xFF), pal);
+        }
+    }
+
+    /// <summary>左栏卡片 2：内存用量渐变条 + 磁盘活动读写与容量进度条。</summary>
+    private void DrawMemDiskCard(DrawingContext dc, Palette pal, MonitorSnapshot? s, ThermalSnapshot? th, Rect card, double ppd)
+    {
+        const double padX = 11;
+        double x0 = card.X + padX;
+        double iw = Math.Max(60, card.Width - padX * 2);
+        double y = card.Y + 8;
+
+        bool hasMem = Want("mem");
+        bool hasDisk = Want("disk") && s is not null;
+
+        // 1. 内存区块
+        if (hasMem)
+        {
+            double cy = y + 8;
+            double bl = Math.Round(cy + 4.5);
+
+            dc.DrawRoundedRectangle(RenderKit.BrushOf(MemTint(pal)), null,
+                RenderKit.SafeRect(x0, cy - 5, 3, 10), 1.5, 1.5);
+            double x = x0 + 7;
+
+            var mLbl = RenderKit.Text("内存", 10.5, pal.TextDim, true, ppd);
+            RenderKit.Baseline(dc, mLbl, x, bl);
+            x += mLbl.WidthIncludingTrailingWhitespace + 6;
+
+            double rightEdge = card.Right - padX;
             if (s is not null)
             {
-                x = x0 + dial + 10;
-                double bl = Math.Round(y + dial / 2 + 15 * 0.36);
-                var used = RenderKit.Text($"{s.MemoryUsedGB:F1}", 15, pal.Text, true, ppd);
-                var tot = RenderKit.Text($" / {s.MemoryTotalGB:F0} GB", 11, pal.TextDim, ppd: ppd);
+                var mp = RenderKit.Text($"{Math.Round(s.MemoryUsagePercent)}%", 12.5,
+                    RenderKit.LevelColor(s.MemoryUsagePercent, MemTint(pal), pal), true, ppd);
+                double rightStart = rightEdge - mp.WidthIncludingTrailingWhitespace;
+                RenderKit.Baseline(dc, mp, rightStart, bl);
+
+                var used = RenderKit.Text($"{s.MemoryUsedGB:F1}", 12.5, pal.Text, true, ppd);
+                var tot = RenderKit.Text($"/{s.MemoryTotalGB:F0}GB", 10, pal.TextDim, false, ppd);
                 RenderKit.Baseline(dc, used, x, bl); x += used.WidthIncludingTrailingWhitespace;
-                RenderKit.Baseline(dc, tot, x, bl); x += tot.WidthIncludingTrailingWhitespace + 10;
-                // 提交内存（commit charge，pagefile 口径）
-                if (s.CommitLimitGB > 0.1)
+                RenderKit.Baseline(dc, tot, x, bl); x += tot.WidthIncludingTrailingWhitespace + 8;
+
+                if (s.CommitLimitGB > 0.1 && rightStart - x >= 66)
                 {
                     double cpct = s.CommitGB / s.CommitLimitGB * 100;
-                    var cm = RenderKit.Text($"提交 {s.CommitGB:F0}/{s.CommitLimitGB:F0} GB", 10,
-                        RenderKit.LevelColor(cpct, pal.TextTertiary, pal), ppd: ppd);
+                    var cm = RenderKit.Trimmed($"提交 {s.CommitGB:F0}/{s.CommitLimitGB:F0}G", 9.5,
+                        RenderKit.LevelColor(cpct, pal.TextTertiary, pal), rightStart - x - 6, false, ppd);
                     RenderKit.Baseline(dc, cm, x, bl);
                 }
-                var mp = RenderKit.Text($"{Math.Round(s.MemoryUsagePercent)}%", 11,
-                    RenderKit.LevelColor(s.MemoryUsagePercent, pal.TextDim, pal), true, ppd);
-                RenderKit.Baseline(dc, mp, lw - 6 - mp.WidthIncludingTrailingWhitespace, bl);
             }
-            y += 30;
-            double memFrac = s is null ? 0 : Math.Clamp(s.MemoryUsagePercent / 100, 0, 1);
-            // BrimDeck 同款渐变容量条（蓝→青，圆头，略加粗到 6px）
-            GradientBar(dc, RenderKit.SafeRect(x0, y, w, 6), memFrac, CpuC, MemC, pal);
-            y += 15;
+            else
+            {
+                var wait = RenderKit.Text("—", 12, pal.TextDim, true, ppd);
+                RenderKit.Baseline(dc, wait, x, bl);
+            }
+
+            y += 20;
+            double memFrac = s is null ? 0 : Math.Clamp(s.MemoryUsagePercent / 100.0, 0, 1);
+            GradientBar(dc, RenderKit.SafeRect(x0, y, iw, 5), memFrac, CpuTint(pal), MemTint(pal), pal);
+            y += 11;
         }
 
-        // ---------- GPU 行：表盘 + 读数 + 温度 + 显存 + 频率 + 右侧显卡名 ----------
-        // GPU 行常显（核显空闲时 GpuUsage=0 也保留温度/显存/频率/显卡名，避免整行消失）
-        if (Want("gpu") && s is not null)
+        // 2. 磁盘区块（系统盘配容量条 + 可选副盘紧凑行）
+        if (hasDisk && s is not null && card.Bottom - y >= 24)
         {
-            double gpuPct = Math.Max(s.GpuUsage, th?.GpuLoad ?? 0);
-            RenderKit.Dial(dc, new Point(x0 + dial / 2, y + dial / 2), dial, 2.6,
-                gpuPct / 100, pal.Track, GpuC, pal.Text, "G", ppd);
-            x = x0 + dial + 10;
-            double bl = Math.Round(y + dial / 2 + 15 * 0.36);
-            var gnum = RenderKit.Text($"{Math.Round(gpuPct)}%", 15, pal.Text, true, ppd);
-            RenderKit.Baseline(dc, gnum, x, bl); x += gnum.WidthIncludingTrailingWhitespace + 8;
-            double? gt = th?.GpuTemp;
-            var gtT = RenderKit.Text(
-                gt is { } g2 ? $"{Math.Round(g2)}°" : TempNeedAdmin ? "需管理员" : "—", 11,
-                gt is { } g3 ? TempColor(g3, pal) : TempNeedAdmin ? pal.Warning : pal.TextTertiary, true, ppd);
-            RenderKit.Baseline(dc, gtT, x, bl); x += gtT.WidthIncludingTrailingWhitespace + 8;
-            // 显存（LiteMonitor 同款：D3D 专用/共享）
-            if (th?.GpuMemoryUsedGB is { } gmu)
+            if (hasMem)
             {
-                var gm = RenderKit.Text(
-                    $"显存 {gmu:F1}{(th.GpuMemoryTotalGB is { } gtot ? $"/{gtot:F0}" : "")}G",
-                    10, pal.TextDim, ppd: ppd);
-                RenderKit.Baseline(dc, gm, x, bl); x += gm.WidthIncludingTrailingWhitespace + 8;
+                dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.55),
+                    new Point(x0, y), new Point(card.Right - padX, y));
+                y += 6;
             }
-            // GPU 核心频率（MHz）
-            if (th?.GpuCoreClockMHz is { } gclk && gclk >= 100)
-            {
-                var gc = RenderKit.Text($"{Math.Round(gclk)} MHz", 10, pal.TextTertiary, ppd: ppd);
-                RenderKit.Baseline(dc, gc, x, bl);
-            }
-            string gpuTitle = !string.IsNullOrEmpty(th?.GpuHardwareName) ? th.GpuHardwareName : s.GpuName;
-            if (!string.IsNullOrEmpty(gpuTitle))
-            {
-                var name = RenderKit.Trimmed(gpuTitle, 9.5, pal.TextTertiary, lw * 0.28, false, ppd);
-                RenderKit.Baseline(dc, name, lw - 6 - name.WidthIncludingTrailingWhitespace, bl);
-            }
-            y += 32;
-        }
 
-        // ---------- 硬盘行（每块物理盘一行）：盘符表盘 + 活动时间% + 读/写速度 + 右侧空间 ----------
-        if (Want("disk") && s is not null)
-        {
-            // 优先逐盘实例；计数器实例缺失时回退单行（系统盘/_Total）
-            var rows = new List<DiskStat>();
+            var rows = new List<DiskStat>(2);
             if (s.Disks is { Length: > 0 } dl) rows.AddRange(dl);
             if (rows.Count == 0)
                 rows.Add(new DiskStat
@@ -347,244 +562,361 @@ public sealed class MonitorPage : FrameworkElement
                     UsedGB = s.DriveUsedGB, TotalGB = s.DriveTotalGB,
                 });
 
-            int rowIdx = 0;
-            int maxDiskRows = H < 370 ? 2 : 3;
-            foreach (var d in rows.Take(maxDiskRows))   // 自适应磁盘行数，确保底栏功耗与电池模块恒可见
+            int maxRows = (card.Bottom - y) >= 44 ? 2 : 1;
+            for (int idx = 0; idx < Math.Min(maxRows, rows.Count); idx++)
             {
-                // 表盘字母 = 盘符首字符（C/D/E…），一眼认盘
-                string letter = d.Name.Length > 0 ? d.Name[..1] : "D";
-                RenderKit.Dial(dc, new Point(x0 + dial / 2, y + dial / 2), dial, 2.6,
-                    d.ActivePercent / 100, pal.Track, DiskC, pal.Text, letter, ppd);
-                x = x0 + dial + 10;
-                double bl = Math.Round(y + dial / 2 + 15 * 0.36);
-                var dnum = RenderKit.Text($"{Math.Round(d.ActivePercent)}%", 15,
+                var d = rows[idx];
+                double cy = y + 8;
+                double bl = Math.Round(cy + 4.5);
+                double rightEdge = card.Right - padX;
+
+                // 右侧：容量配额
+                double leftMax = rightEdge;
+                if (d.TotalGB > 0.1)
+                {
+                    var capFt = RenderKit.Text(CompactDriveCap(d), 9.5, pal.TextTertiary, false, ppd);
+                    leftMax = rightEdge - capFt.WidthIncludingTrailingWhitespace - 6;
+                    RenderKit.Baseline(dc, capFt, rightEdge - capFt.WidthIncludingTrailingWhitespace, bl);
+                }
+
+                // 左侧：盘符微胶囊 + 活动% + 读写速度 + SSD 温度
+                string letter = d.Name.Length > 0 ? $"{d.Name[..1]}:" : "D:";
+                double x = x0 + DrawMiniPill(dc, x0, cy, letter, DiskTint(pal), ppd, bgOpacity: 0.18, fontSize: 9.5) + 6;
+
+                var dPct = RenderKit.Text($"{Math.Round(d.ActivePercent)}%", 11.5,
                     RenderKit.LevelColor(d.ActivePercent, pal.Text, pal), true, ppd);
-                RenderKit.Baseline(dc, dnum, x, bl); x += dnum.WidthIncludingTrailingWhitespace + 12;
-                var rw = RenderKit.Text(
-                    $"读 {MonitorSnapshot.FormatSpeed(d.ReadSpeed)}  写 {MonitorSnapshot.FormatSpeed(d.WriteSpeed)}",
-                    10, pal.TextDim, ppd: ppd);
-                RenderKit.Baseline(dc, rw, x, bl);
-                x += rw.WidthIncludingTrailingWhitespace + 10;
-                // SSD 温度（BrimDeck 驱动器行同款：字母后跟温度，分级配色）
-                if (ReferenceEquals(d, rows[0]) && th?.SsdTemp is { } st)
+                RenderKit.Baseline(dc, dPct, x, bl);
+                x += dPct.WidthIncludingTrailingWhitespace + 7;
+
+                if (idx == 0 && th?.SsdTemp is { } st && x + 28 <= leftMax)
                 {
-                    var stT = RenderKit.Text($"{Math.Round(st)}°", 11, TempColor(st, pal), true, ppd);
-                    RenderKit.Baseline(dc, stT, x, bl);
+                    x += DrawMiniPill(dc, x, cy, $"{Math.Round(st)}°", TempColor(st, pal), ppd, fontSize: 9) + 6;
                 }
-                if (d.TotalGB > 0)
+
+                if (leftMax - x >= 44)
                 {
-                    var drv = RenderKit.Text(DriveText(d), 10, pal.TextTertiary, ppd: ppd);
-                    RenderKit.Baseline(dc, drv, lw - 6 - drv.WidthIncludingTrailingWhitespace, bl);
+                    string rwText = $"读 {MonitorSnapshot.FormatSpeed(d.ReadSpeed)}  写 {MonitorSnapshot.FormatSpeed(d.WriteSpeed)}";
+                    var rwFt = RenderKit.Trimmed(rwText, 9.5, pal.TextDim, leftMax - x, false, ppd);
+                    RenderKit.Baseline(dc, rwFt, x, bl);
                 }
-                y += 32;
-                // 系统盘（首行）下方加容量渐变条（BrimDeck 磁盘行同款）
-                if (rowIdx == 0 && d.TotalGB > 0.1)
+
+                y += 18;
+                if (idx == 0 && d.TotalGB > 0.1 && card.Bottom - y >= 6)
                 {
-                    GradientBar(dc, RenderKit.SafeRect(x0 + dial + 10, y - 7, w - dial - 10, 5),
-                        d.UsedGB / d.TotalGB, MemC, DiskC, pal);
-                    y += 8;
+                    GradientBar(dc, RenderKit.SafeRect(x0, y, iw, 4), d.UsedGB / d.TotalGB, MemTint(pal), DiskTint(pal), pal);
+                    y += 7;
                 }
-                rowIdx++;
             }
         }
+    }
 
-        // ---------- 网速行（BrimDeck 同款：左右两条填充曲线，↓ 绿 / ↑ 橙） ----------
-        if (Want("net") && s is not null)
+    /// <summary>左栏卡片 3：下行/上行双曲线 + 功耗 / 延迟 / 开机时长 / 矢量电池。</summary>
+    private void DrawNetPowerCard(DrawingContext dc, Palette pal, MonitorSnapshot? s, ThermalSnapshot? th, Rect card, double ppd)
+    {
+        const double padX = 11;
+        double x0 = card.X + padX;
+        double iw = Math.Max(60, card.Width - padX * 2);
+        double y = card.Y + 8;
+
+        bool hasNet = Want("net") && s is not null;
+        bool hasPower = Want("power");
+
+        // 1. 上下行双曲线（左右等分两列，固定曲线起点零抖动且箭头紧贴数值）
+        if (hasNet && s is not null)
         {
-            double half = (w - 16) / 2;
+            double colW = (iw - 12) / 2;
+            double rowH = hasPower ? Math.Min(30, Math.Max(22, card.Height * 0.48)) : Math.Max(26, card.Height - 16);
+            double bl = Math.Round(y + 11.5);
+            Color dnCol = DownTint(pal);
+            Color upCol = UpTint(pal);
+            const double speedReserve = 56;
+
             // 左：下行
-            var di = RenderKit.Text("↓", 12, DownC, true, ppd);
-            RenderKit.Baseline(dc, di, x0, Math.Round(y + 13));
-            // 定宽：文本宽度变化会让曲线起点跳动
-            var dr = RenderKit.Text(MonitorSnapshot.FormatSpeedFixed(s.DownloadSpeed), 12, pal.Text, true, ppd);
-            RenderKit.Baseline(dc, dr, x0 + 14, Math.Round(y + 13));
-            double sparkX = x0 + 14 + dr.WidthIncludingTrailingWhitespace + 8;
-            if (half - (sparkX - x0) > 30)
-                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sparkX, y + 2, half - (sparkX - x0), 15), DownHistory ?? NetHistory, DownC, 36);
+            var di = RenderKit.Text("↓", 11.5, dnCol, true, ppd);
+            RenderKit.Baseline(dc, di, x0, bl);
+            var dr = RenderKit.Text(MonitorSnapshot.FormatSpeedFixed(s.DownloadSpeed).TrimStart(), 11.5, pal.Text, true, ppd);
+            RenderKit.Baseline(dc, dr, x0 + 11, bl);
+            double sx1 = x0 + Math.Max(speedReserve, 11 + dr.WidthIncludingTrailingWhitespace + 6);
+            double sw1 = x0 + colW - sx1;
+            if (sw1 >= 24)
+                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sx1, y + 1, sw1, rowH - 5), DownHistory ?? NetHistory, dnCol, 36);
+
+            // 中间极淡竖分隔
+            dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.45),
+                new Point(x0 + colW + 6, y + 2), new Point(x0 + colW + 6, y + rowH - 5));
 
             // 右：上行
-            double x2 = x0 + half + 16;
-            var ui = RenderKit.Text("↑", 12, UpC, true, ppd);
-            RenderKit.Baseline(dc, ui, x2, Math.Round(y + 13));
-            var ur = RenderKit.Text(MonitorSnapshot.FormatSpeedFixed(s.UploadSpeed), 12, pal.Text, true, ppd);
-            RenderKit.Baseline(dc, ur, x2 + 14, Math.Round(y + 13));
-            double sparkX2 = x2 + 14 + ur.WidthIncludingTrailingWhitespace + 8;
-            // ping 在右缘，曲线到 ping 为止
-            double rightReserve = 0;
-            if (s.PingMs >= 0)
-            {
-                var pc = s.PingMs <= 50 ? DownC : s.PingMs <= 120 ? pal.Warning : pal.Up;
-                var ping = RenderKit.Text($"ping {s.PingMs}ms", 10, pc, ppd: ppd);
-                RenderKit.Baseline(dc, ping, lw - 6 - ping.WidthIncludingTrailingWhitespace, Math.Round(y + 13));
-                rightReserve = ping.WidthIncludingTrailingWhitespace + 10;
-            }
-            if (x0 + w - rightReserve - sparkX2 > 30)
-                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sparkX2, y + 2, x0 + w - rightReserve - sparkX2, 15), UpHistory ?? NetHistory, UpC, 36);
-            y += 28;
+            double x2 = x0 + colW + 12;
+            var ui = RenderKit.Text("↑", 11.5, upCol, true, ppd);
+            RenderKit.Baseline(dc, ui, x2, bl);
+            var ur = RenderKit.Text(MonitorSnapshot.FormatSpeedFixed(s.UploadSpeed).TrimStart(), 11.5, pal.Text, true, ppd);
+            RenderKit.Baseline(dc, ur, x2 + 11, bl);
+            double sx2 = x2 + Math.Max(speedReserve, 11 + ur.WidthIncludingTrailingWhitespace + 6);
+            double sw2 = card.Right - padX - sx2;
+            if (sw2 >= 24)
+                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sx2, y + 1, sw2, rowH - 5), UpHistory ?? NetHistory, upCol, 36);
+
+            y += rowH + 2;
         }
 
-        // ---------- 功耗/风扇行 + 右侧流量累计 ----------
-        if (Want("power"))
+        // 2. 底部状态条：功耗 + Ping + 风扇/开机 ｜ 右侧精致矢量电池
+        if (hasPower && card.Bottom - y >= 18)
         {
-            double bl = Math.Round(y + 13);
-            var bolt = RenderKit.Text("⚡", 12, PowerC, ppd: ppd);
-            RenderKit.Baseline(dc, bolt, x0, bl);
-            x = x0 + 16;
-            string power = th?.CpuPower is { } p && p > 0.01 ? $"{p:F1} W"
-                : th?.PlatformPower is { } pp && pp > 0.01 ? $"{pp:F1} W"
-                : th?.GpuPower is { } gp && gp > 0.01 ? $"GPU {gp:F1} W" : "—";
-            var pw = RenderKit.Text(power, 12, pal.Text, true, ppd);
-            RenderKit.Baseline(dc, pw, x, bl); x += pw.WidthIncludingTrailingWhitespace + 12;
-            string fan = (th?.CpuFanRpm ?? th?.GpuFanRpm) is { } f && f > 0.01
-                ? $"风扇 {Math.Round(f)} rpm" : "";
-            if (fan.Length > 0)
+            if (hasNet)
             {
-                var ft = RenderKit.Text(fan, 10, pal.TextDim, ppd: ppd);
-                RenderKit.Baseline(dc, ft, x, bl); x += ft.WidthIncludingTrailingWhitespace + 12;
+                dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.55),
+                    new Point(x0, y), new Point(card.Right - padX, y));
+                y += 4;
             }
-            // 主板温度（LiteMonitor HOST 组同款）
-            if (th?.MotherboardTemp is { } mb)
-            {
-                var mbT = RenderKit.Text($"主板 {Math.Round(mb)}°", 10, TempColor(mb, pal), ppd: ppd);
-                RenderKit.Baseline(dc, mbT, x, bl); x += mbT.WidthIncludingTrailingWhitespace + 12;
-            }
-            // 系统已开机时长（对齐 LiteMonitor：已开机 19时 36分）
-            if (s is not null && s.UptimeHours > 0)
-            {
-                var up = RenderKit.Text($"已开机 {MonitorSnapshot.FormatUptime(s.UptimeHours)}", 10, pal.TextDim, ppd: ppd);
-                RenderKit.Baseline(dc, up, x, bl); x += up.WidthIncludingTrailingWhitespace + 10;
-            }
-            // 本机电池模块（对齐 BrimDeck monitor.png 左栏右下角：矢量电池框 + 比例填充条 + 闪电 + 百分比）
+
+            double rowH = Math.Max(16, card.Bottom - y - 5);
+            double cy = y + rowH / 2;
+            double bl = Math.Round(cy + 4);
+            double rightLimit = card.Right - padX;
+            Color pwrCol = PowerTint(pal);
+
+            // 先画右侧矢量电池并锁定右边界，防止左侧文字撞上电池
             var batDev = BatteryDevice();
             double? batPct = batDev?.Percent ?? s?.BatteryPercent;
             bool batCharging = (batDev?.Charging ?? false) || (batDev?.PluggedIn ?? false) || (s?.BatteryCharging ?? false);
             if (batPct is { } bpVal)
             {
                 int pctInt = (int)Math.Round(Math.Clamp(bpVal, 0, 100));
-                Color bc = batCharging ? Color.FromRgb(0x3F, 0xC1, 0x5E)
+                Color bc = batCharging ? DownTint(pal)
                          : pctInt <= 20 ? pal.Up
                          : pctInt <= 40 ? pal.Warning
-                         : Color.FromRgb(0x3F, 0xB8, 0xFF);
-                var pctTxt = RenderKit.Text($"{pctInt}%", 12, pal.Text, true, ppd);
-                double rightEdge = lw - 6;
-                double txtX = rightEdge - pctTxt.WidthIncludingTrailingWhitespace;
+                         : CpuTint(pal);
+                var pctTxt = RenderKit.Text($"{pctInt}%", 11, pal.Text, true, ppd);
+                double txtX = rightLimit - pctTxt.WidthIncludingTrailingWhitespace;
                 RenderKit.Baseline(dc, pctTxt, txtX, bl);
 
-                // 22×11 圆角电池框 + 正极耳 + 内部电量色块
-                double iconW = 22, iconH = 11;
-                double iconX = txtX - 6 - iconW - 2.5;
-                double iconY = bl - 9.5;
-                dc.DrawRoundedRectangle(null, RenderKit.PenOf(bc, 1.3, 0.9),
+                double iconW = 20, iconH = 10;
+                double iconX = txtX - 5 - iconW - 2.5;
+                double iconY = cy - iconH / 2;
+                dc.DrawRoundedRectangle(null, RenderKit.PenOf(bc, 1.25, 0.92),
                     RenderKit.SafeRect(iconX, iconY, iconW, iconH), 2.5, 2.5);
                 dc.DrawRoundedRectangle(RenderKit.BrushOf(bc), null,
-                    RenderKit.SafeRect(iconX + iconW + 1, iconY + 3, 2, 5), 0.8, 0.8);
+                    RenderKit.SafeRect(iconX + iconW + 1, iconY + 2.8, 1.8, 4.4), 0.7, 0.7);
                 double fillW = Math.Max(2, (iconW - 4) * (pctInt / 100.0));
                 dc.DrawRoundedRectangle(RenderKit.BrushOf(bc), null,
                     RenderKit.SafeRect(iconX + 2, iconY + 2, fillW, iconH - 4), 1.2, 1.2);
+
+                double nextLimit = iconX - 6;
                 if (batCharging)
                 {
-                    var bBolt = RenderKit.Text("⚡", 8.5, PowerC, true, ppd);
+                    var bBolt = RenderKit.Text("⚡", 8.5, pwrCol, true, ppd);
                     dc.DrawText(bBolt, new Point(iconX - bBolt.Width - 2, iconY - 1));
+                    nextLimit = iconX - bBolt.Width - 7;
                 }
+                rightLimit = nextLimit;
+            }
+
+            // 左侧状态项（按优先级依次放：功耗 → Ping → 风扇/主板 → 已开机，空间不足自动停止绝不重叠）
+            double x = x0;
+            var bolt = RenderKit.Text("⚡", 10.5, pwrCol, ppd: ppd);
+            RenderKit.Baseline(dc, bolt, x, bl);
+            x += 13;
+
+            string power = th?.CpuPower is { } p && p > 0.01 ? $"{p:F1}W"
+                : th?.PlatformPower is { } pp && pp > 0.01 ? $"{pp:F1}W"
+                : th?.GpuPower is { } gp && gp > 0.01 ? $"{gp:F1}W" : "—";
+            var pw = RenderKit.Text(power, 10.5, pal.Text, true, ppd);
+            RenderKit.Baseline(dc, pw, x, bl);
+            x += pw.WidthIncludingTrailingWhitespace + 8;
+
+            if (s is not null && s.PingMs >= 0 && x + 44 <= rightLimit)
+            {
+                var pc = s.PingMs <= 50 ? DownTint(pal) : s.PingMs <= 120 ? pal.Warning : pal.Up;
+                x += DrawMiniPill(dc, x, cy, $"{s.PingMs}ms", pc, ppd, bgOpacity: 0.14, fontSize: 9) + 7;
+            }
+
+            string? extra = (th?.CpuFanRpm ?? th?.GpuFanRpm) is { } f && f > 0.01
+                ? $"{Math.Round(f)} rpm"
+                : th?.MotherboardTemp is { } mb ? $"主板 {Math.Round(mb)}°" : null;
+            if (extra is not null && rightLimit - x >= 48)
+            {
+                var exFt = RenderKit.Trimmed(extra, 9.5, pal.TextDim, rightLimit - x, false, ppd);
+                RenderKit.Baseline(dc, exFt, x, bl);
+                x += exFt.WidthIncludingTrailingWhitespace + 7;
+            }
+
+            if (s is not null && s.UptimeHours > 0 && rightLimit - x >= 50)
+            {
+                var upFt = RenderKit.Trimmed($"运行 {MonitorSnapshot.FormatUptime(s.UptimeHours)}", 9.5, pal.TextTertiary, rightLimit - x, false, ppd);
+                RenderKit.Baseline(dc, upFt, x, bl);
             }
         }
-
-        if (Want("topproc")) DrawTopProcesses(dc, pal, s, W, H, lw, ppd);
     }
 
-    /// <summary>右栏：进程榜（BrimDeck 同款：CPU/内存分段开关 + 真实应用图标 + 分级配色读数）。</summary>
-    private void DrawTopProcesses(DrawingContext dc, Palette pal, MonitorSnapshot? s,
-        double W, double H, double lw, double ppd)
+    /// <summary>右栏整高卡片：进程榜（CPU/内存胶囊开关 + 真实图标 + 迷你占比条 + 任务管理器 + 底部今日/会话流量盒）。</summary>
+    private void DrawTopProcessesCard(DrawingContext dc, Palette pal, MonitorSnapshot? s, Rect card, double ppd)
     {
-        double rx0 = lw + 14, rw = W - 6 - rx0;
-        if (rw < 110) return;
-        // 分栏发丝线
-        dc.DrawLine(RenderKit.PenOf(pal.Track, 1, 0.7), new Point(lw + 4, 6), new Point(lw + 4, H - 8));
+        const double padX = 10;
+        double x0 = card.X + padX;
+        double iw = Math.Max(80, card.Width - padX * 2);
+        double y = card.Y + 8;
 
-        // ---- 分段开关：CPU | 内存（胶囊两段，选中段主题色浅底） ----
-        const double segW = 74;
-        _sortToggleRect = RenderKit.SafeRect(W - 6 - segW, 4, segW, 20);
-        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, _sortToggleRect, 10, 10);
+        // 1. 卡片顶栏：标题 + CPU|内存 分段胶囊开关
+        double headCy = y + 10;
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Accent), null,
+            RenderKit.SafeRect(x0, headCy - 5.5, 3, 11), 1.5, 1.5);
+        var titleFt = RenderKit.Text("进程榜", 11, pal.Text, true, ppd);
+        dc.DrawText(titleFt, new Point(x0 + 7, headCy - titleFt.Height / 2));
+
+        const double segW = 70, segH = 20;
+        _sortToggleRect = RenderKit.SafeRect(card.Right - padX - segW, y, segW, segH);
+        dc.DrawRoundedRectangle(
+            RenderKit.Faint(pal.Track, _hoverSort ? 1.0 : 0.85), null, _sortToggleRect, 10, 10);
         double halfW = segW / 2;
-        var selRect = RenderKit.SafeRect(_sortToggleRect.X + (TopSort == "cpu" ? 1 : halfW), 5, halfW - 1, 18);
-        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, 0.28), null, selRect, 9, 9);
-        var cpuT = RenderKit.Text("CPU", 9.5, TopSort == "cpu" ? pal.Text : pal.TextTertiary, TopSort == "cpu", ppd);
-        var memT = RenderKit.Text("内存", 9.5, TopSort == "mem" ? pal.Text : pal.TextTertiary, TopSort == "mem", ppd);
-        dc.DrawText(cpuT, new Point(_sortToggleRect.X + halfW / 2 - cpuT.Width / 2, 6 + (18 - cpuT.Height) / 2 + 1));
-        dc.DrawText(memT, new Point(_sortToggleRect.X + halfW + halfW / 2 - memT.Width / 2, 6 + (18 - memT.Height) / 2 + 1));
+        var selRect = RenderKit.SafeRect(_sortToggleRect.X + (TopSort == "cpu" ? 1.5 : halfW), y + 1.5, halfW - 1.5, segH - 3);
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Accent), null, selRect, 8.5, 8.5);
+        Color activeTxt = (pal.Accent.R * 299 + pal.Accent.G * 587 + pal.Accent.B * 114) / 1000 > 155
+            ? Color.FromRgb(0x14, 0x18, 0x20) : Colors.White;
+        var cpuT = RenderKit.Text("CPU", 9, TopSort == "cpu" ? activeTxt : pal.TextDim, true, ppd);
+        var memT = RenderKit.Text("内存", 9, TopSort == "mem" ? activeTxt : pal.TextDim, true, ppd);
+        dc.DrawText(cpuT, new Point(_sortToggleRect.X + halfW / 2 - cpuT.Width / 2, y + (segH - cpuT.Height) / 2 - 0.3));
+        dc.DrawText(memT, new Point(_sortToggleRect.X + halfW + halfW / 2 - memT.Width / 2, y + (segH - memT.Height) / 2 - 0.3));
+        y += segH + 5;
 
-        double ry = 28;
+        // 2. 元信息行：进程/线程数（自动截断不重叠） + 一键任务管理器
         _taskMgrRect = Rect.Empty;
-        // 进程/线程总量 + 右侧一键打开系统任务管理器入口
         if (s is not null && s.ProcessCount > 0)
         {
-            var counts = RenderKit.Text(
-                $"{s.ProcessCount} 进程 · {s.ThreadCount} 线程", 9, pal.TextTertiary, ppd: ppd);
-            RenderKit.Baseline(dc, counts, rx0, Math.Round(ry + 8));
-
             var tmLabel = RenderKit.Text("任务管理器 ›", 9, pal.Accent, true, ppd);
-            double tmX = W - 6 - tmLabel.WidthIncludingTrailingWhitespace;
-            _taskMgrRect = RenderKit.SafeRect(tmX - 4, ry - 2, tmLabel.WidthIncludingTrailingWhitespace + 8, 16);
-            RenderKit.Baseline(dc, tmLabel, tmX, Math.Round(ry + 8));
-            ry += 16;
+            double tmW = tmLabel.WidthIncludingTrailingWhitespace + 8;
+            double tmX = card.Right - padX - tmW + 4;
+            _taskMgrRect = RenderKit.SafeRect(tmX, y - 1, tmW, 15);
+            if (_hoverTaskMgr)
+                dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, 0.16), null, _taskMgrRect, 5, 5);
+            dc.DrawText(tmLabel, new Point(tmX + 4, y + (13 - tmLabel.Height) / 2));
+
+            double cntMaxW = Math.Max(30, tmX - x0 - 4);
+            var counts = RenderKit.Trimmed($"{s.ProcessCount}进程 · {s.ThreadCount}线程", 9, pal.TextTertiary, cntMaxW, false, ppd);
+            dc.DrawText(counts, new Point(x0, y + (13 - counts.Height) / 2));
+            y += 17;
         }
 
+        dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.55), new Point(x0, y), new Point(card.Right - padX, y));
+        y += 6;
+
+        // 3. 底部流量统计盒先留出固定高度，中间空间全部给进程列表（最多 6 条）
+        double footBoxH = s is not null ? 38 : 0;
+        double listBottom = card.Bottom - (footBoxH > 0 ? footBoxH + 10 : 8);
+
+        _procRowRects.Clear();
         var tops = TopSort == "mem" ? s?.TopProcessesByMem : s?.TopProcesses;
         if (tops is null || tops.Length == 0)
         {
-            var wait = RenderKit.Text("采样中…", 9.5, pal.TextTertiary, ppd: ppd);
-            RenderKit.Baseline(dc, wait, rx0, Math.Round(ry + 11));
-            return;
+            var wait = RenderKit.Text("采样中…", 10, pal.TextTertiary, ppd: ppd);
+            dc.DrawText(wait, new Point(x0, y + 8));
         }
-        foreach (var p in tops.Take(5))
+        else
         {
-            double rowCy = ry + 8;
-            // 真实应用图标（SHGetFileInfo 缓存；取不到画首字母圆）
-            var icon = RenderKit.AppIcon(p.ExePath);
-            if (icon is not null)
-            {
-                dc.DrawImage(icon, RenderKit.SafeRect(rx0, rowCy - 7, 14, 14));
-            }
-            else
-            {
-                dc.DrawEllipse(RenderKit.BrushOf(pal.Track), null, new Point(rx0 + 7, rowCy), 7, 7);
-                var ini = RenderKit.Text(p.Name.Length > 0 ? p.Name[..1].ToUpper() : "?", 8, pal.TextDim, true, ppd);
-                dc.DrawText(ini, new Point(rx0 + 7 - ini.Width / 2, rowCy - ini.Height / 2));
-            }
+            int maxShow = Math.Clamp((int)Math.Floor((listBottom - y) / 27.0), 3, 7);
+            int count = Math.Min(maxShow, tops.Length);
+            double rowStep = count > 0 ? Math.Min(34, (listBottom - y) / count) : 28;
 
-            // 主读数（按排序档：CPU% 分级配色 / 内存 MB）
-            string mainText; Color mainColor;
-            if (TopSort == "mem")
+            // 归一化分母（内存按总内存或榜首 1.15 倍，CPU 按 100%）
+            double memRef = s is not null && s.MemoryTotalGB > 0.5
+                ? s.MemoryTotalGB * 1024.0 * 0.35
+                : Math.Max(512.0, tops[0].MemoryMB * 1.15);
+
+            for (int i = 0; i < count; i++)
             {
-                mainText = p.MemoryMB >= 1024 ? $"{p.MemoryMB / 1024:F1} GB" : $"{p.MemoryMB:F0} MB";
-                mainColor = pal.Text;
+                var p = tops[i];
+                var rowRect = RenderKit.SafeRect(x0 - 4, y, iw + 8, Math.Max(22, rowStep - 2));
+                _procRowRects.Add(rowRect);
+
+                if (i == _hoverProcIdx)
+                    dc.DrawRoundedRectangle(RenderKit.Faint(pal.Text, pal.IsDark ? 0.06 : 0.05), null, rowRect, 6, 6);
+
+                double iconY = y + 3;
+                var icon = RenderKit.AppIcon(p.ExePath);
+                if (icon is not null)
+                {
+                    dc.DrawImage(icon, RenderKit.SafeRect(x0, iconY, 14, 14));
+                }
+                else
+                {
+                    Color badgeCol = TopSort == "mem" ? MemTint(pal) : CpuTint(pal);
+                    dc.DrawRoundedRectangle(RenderKit.Faint(badgeCol, 0.22), null,
+                        RenderKit.SafeRect(x0, iconY, 14, 14), 4, 4);
+                    var ini = RenderKit.Text(p.Name.Length > 0 ? p.Name[..1].ToUpperInvariant() : "?", 8.5, badgeCol, true, ppd);
+                    dc.DrawText(ini, new Point(x0 + 7 - ini.Width / 2, iconY + 7 - ini.Height / 2));
+                }
+
+                string mainText;
+                Color mainColor;
+                double barFrac;
+                Color barColor;
+                if (TopSort == "mem")
+                {
+                    mainText = p.MemoryMB >= 1024 ? $"{p.MemoryMB / 1024:F1}G" : $"{p.MemoryMB:F0}M";
+                    mainColor = pal.Text;
+                    barFrac = Math.Clamp(p.MemoryMB / Math.Max(1, memRef), 0.04, 1.0);
+                    barColor = MemTint(pal);
+                }
+                else
+                {
+                    mainText = $"{p.CpuPercent:F1}%";
+                    mainColor = RenderKit.LevelColor(p.CpuPercent, pal.Text, pal);
+                    barFrac = Math.Clamp(p.CpuPercent / 100.0, 0.02, 1.0);
+                    barColor = RenderKit.LevelColor(p.CpuPercent, CpuTint(pal), pal);
+                }
+
+                var mainFt = RenderKit.Text(mainText, 10.5, mainColor, true, ppd);
+                double mainX = card.Right - padX - mainFt.WidthIncludingTrailingWhitespace;
+                dc.DrawText(mainFt, new Point(mainX, iconY + (14 - mainFt.Height) / 2));
+
+                double nameMaxW = Math.Max(28, mainX - (x0 + 19) - 6);
+                var nameFt = RenderKit.Trimmed(p.Name, 10.5, pal.Text, nameMaxW, false, ppd);
+                dc.DrawText(nameFt, new Point(x0 + 19, iconY + (14 - nameFt.Height) / 2));
+
+                // 迷你占比条（紧贴进程名下方，一眼分辨负载权重）
+                double barY = iconY + 16.5;
+                double barTotalW = Math.Max(24, card.Right - padX - (x0 + 19));
+                dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, 0.6), null,
+                    RenderKit.SafeRect(x0 + 19, barY, barTotalW, 2.4), 1.2, 1.2);
+                dc.DrawRoundedRectangle(RenderKit.Faint(barColor, 0.85), null,
+                    RenderKit.SafeRect(x0 + 19, barY, Math.Max(3, barTotalW * barFrac), 2.4), 1.2, 1.2);
+
+                y += rowStep;
             }
-            else
-            {
-                mainText = $"{p.CpuPercent:F1}%";
-                mainColor = RenderKit.LevelColor(p.CpuPercent, pal.Text, pal);
-            }
-            var main = RenderKit.Text(mainText, 11, mainColor, true, ppd);
-            double bl = Math.Round(ry + 15);
-            RenderKit.Baseline(dc, main, W - 6 - main.WidthIncludingTrailingWhitespace, bl);
-            var name = RenderKit.Trimmed(p.Name, 11, pal.Text,
-                rw - 22 - main.WidthIncludingTrailingWhitespace - 8, false, ppd);
-            RenderKit.Baseline(dc, name, rx0 + 20, bl);
-            ry += 23;
         }
 
-        // 右栏底部双行展示持久化今日累计流量与本次会话流量（对齐 LiteMonitor 流量展示，清晰不截断）
+        // 4. 底部内嵌流量盒（今日累计 + 本次会话）
         if (s is not null)
         {
-            double footY = Math.Max(ry + 10, H - 22);
-            var todayTxt = RenderKit.Trimmed(
-                $"今日  ↓ {MonitorSnapshot.FormatBytes(s.TodayDownload)}   ↑ {MonitorSnapshot.FormatBytes(s.TodayUpload)}",
-                9.5, pal.TextDim, rw, true, ppd);
-            var sessTxt = RenderKit.Trimmed(
-                $"会话  ↓ {MonitorSnapshot.FormatBytes(s.SessionDownload)}   ↑ {MonitorSnapshot.FormatBytes(s.SessionUpload)}",
-                9, pal.TextTertiary, rw, false, ppd);
-            RenderKit.Baseline(dc, todayTxt, rx0, footY);
-            RenderKit.Baseline(dc, sessTxt, rx0, footY + 13);
+            var footBox = RenderKit.SafeRect(x0 - 2, card.Bottom - footBoxH - 6, iw + 4, footBoxH);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.58 : 0.72),
+                RenderKit.PenOf(pal.Track, 0.7, 0.45), footBox, 7, 7);
+
+            double fx = footBox.X + 8;
+            double fw = Math.Max(40, footBox.Width - 16);
+            double fy1 = footBox.Y + 5;
+            double fy2 = footBox.Y + 21;
+
+            DrawTrafficLine(dc, pal, "今日", s.TodayDownload, s.TodayUpload, fx, fy1, fw, strong: true, ppd);
+            DrawTrafficLine(dc, pal, "会话", s.SessionDownload, s.SessionUpload, fx, fy2, fw, strong: false, ppd);
         }
+    }
+
+    private static void DrawTrafficLine(DrawingContext dc, Palette pal, string label, double downBytes, double upBytes,
+        double x, double y, double w, bool strong, double ppd)
+    {
+        var lbl = RenderKit.Text(label, 9, strong ? pal.TextDim : pal.TextTertiary, strong, ppd);
+        dc.DrawText(lbl, new Point(x, y));
+
+        double colX = x + lbl.WidthIncludingTrailingWhitespace + 6;
+        double remain = Math.Max(30, w - (colX - x));
+        double half = remain / 2;
+
+        var dTxt = RenderKit.Trimmed($"↓{MonitorSnapshot.FormatBytes(downBytes)}", 9,
+            strong ? DownTint(pal) : pal.TextTertiary, half - 2, strong, ppd);
+        dc.DrawText(dTxt, new Point(colX, y));
+
+        var uTxt = RenderKit.Trimmed($"↑{MonitorSnapshot.FormatBytes(upBytes)}", 9,
+            strong ? UpTint(pal) : pal.TextTertiary, half, strong, ppd);
+        dc.DrawText(uTxt, new Point(colX + half, y));
     }
 }
