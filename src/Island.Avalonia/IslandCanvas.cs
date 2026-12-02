@@ -519,7 +519,8 @@ public sealed partial class IslandCanvas : Control
             Pet.CpuTemp = Snapshot?.CpuTemp;                  // 情境（高温流汗）
             // macOS 下 DiskUsagePercent 是卷空间占用百分比而非磁盘实时 I/O 繁忙度，不能传给晕眩动画
             Pet.DiskActive = OperatingSystem.IsMacOS() ? 0 : (Snapshot?.DiskUsagePercent ?? 0);
-            Pet.SurfaceColor = pal.Surface;                     // 眼睑遮罩跟随主题
+            Pet.SurfaceColor = pal.Surface;                     // 眼睑遮罩与深浅对比度跟随主题
+            Pet.AccentColor = pal.Accent;                       // accent 配色跟随主题强调色
             double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
             Pet.Draw(dc, r.X + r.Width / 2, cy + 0.8, petScale, 1, LookPoint, PointerNear);
         }

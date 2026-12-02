@@ -23,6 +23,7 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetView = _ => { };
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetPetStyle = _ => { };
+        public Action<string> SetPetColor = _ => { };
         public Action<bool> SetAutoCycle = _ => { };
         public Action<bool> SetPetHoverOnly = _ => { };
         public Action<int> SetPetPhaseSeconds = _ => { };
@@ -171,6 +172,7 @@ public sealed class MacSettingsWindow : Window
         appear.Children.Add(Row("面板主题", Combo(Themes, settings.Theme, host.SetTheme)));
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
+        appear.Children.Add(Row("小形象配色", Combo(PetFaceAv.ColorThemes, settings.PetColor, host.SetPetColor)));
         appear.Children.Add(Row("刘海融合造型（顶部凹弧贴边）", Switch(settings.DecorNotch, host.SetDecorNotch)));
         appear.Children.Add(Row("字母标识环 C / M / G / D", Switch(settings.DecorLetters, host.SetDecorLetters)));
         appear.Children.Add(Row("信息胶囊：数字主角大字版", Switch(settings.ComboNumericHero, host.SetComboNumericHero)));
@@ -197,28 +199,50 @@ public sealed class MacSettingsWindow : Window
         CheckBox? autoCycleChk = null;
         CheckBox? petHoverOnlyChk = null;
 
+        bool syncingPet = false;
         void SyncPetControls()
         {
             bool hoverOnly = petHoverOnlyChk?.IsChecked == true;
             bool cycleOn = autoCycleChk?.IsChecked == true;
-            if (autoCycleChk is not null) autoCycleChk.IsEnabled = !hoverOnly;
             petDurCombo.IsEnabled = !hoverOnly && cycleOn;
             infoDurCombo.IsEnabled = !hoverOnly && cycleOn;
         }
 
         petHoverOnlyChk = Switch(settings.PetHoverOnly, on =>
         {
-            host.SetPetHoverOnly(on);
-            SyncPetControls();
+            if (syncingPet) return;
+            syncingPet = true;
+            try
+            {
+                if (on && autoCycleChk is not null && autoCycleChk.IsChecked == true)
+                {
+                    autoCycleChk.IsChecked = false;
+                    host.SetAutoCycle(false);
+                }
+                host.SetPetHoverOnly(on);
+                SyncPetControls();
+            }
+            finally { syncingPet = false; }
         });
-        autoCycleChk = Switch(settings.AutoCycleViews, on =>
+        autoCycleChk = Switch(settings.AutoCycleViews && !settings.PetHoverOnly, on =>
         {
-            host.SetAutoCycle(on);
-            SyncPetControls();
+            if (syncingPet) return;
+            syncingPet = true;
+            try
+            {
+                if (on && petHoverOnlyChk is not null && petHoverOnlyChk.IsChecked == true)
+                {
+                    petHoverOnlyChk.IsChecked = false;
+                    host.SetPetHoverOnly(false);
+                }
+                host.SetAutoCycle(on);
+                SyncPetControls();
+            }
+            finally { syncingPet = false; }
         });
         SyncPetControls();
 
-        behavior.Children.Add(Row("长期小形象（鼠标悬停展开信息）", petHoverOnlyChk));
+        behavior.Children.Add(Row("长期小形象（悬停展开，与自动轮换互斥）", petHoverOnlyChk));
         behavior.Children.Add(Row("自动轮换（小形象 ⇄ 信息胶囊）", autoCycleChk));
         behavior.Children.Add(Row("小形象展示时长", petDurCombo));
         behavior.Children.Add(Row("信息胶囊展示时长", infoDurCombo));

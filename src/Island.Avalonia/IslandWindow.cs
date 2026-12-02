@@ -704,6 +704,7 @@ public sealed class IslandWindow : Window
             _viewPinned = _settings.CompactViewPinned;
             _autoCycle = _settings.AutoCycleViews;
             _canvas.Pet.Style = _settings.PetStyle;
+            _canvas.Pet.ColorTheme = _settings.PetColor;
             Console.Error.WriteLine($"[startup] view={cv} pinned={_viewPinned} page={_settings.LastPage} cycle={_autoCycle} pet={_canvas.Pet.Style}");
             if (_settings.LastPage is "monitor" or "quota" or "media" or "clips" or "screens" or "devices") _canvas.Page = _settings.LastPage;
             if (cv is "dash" or "combo" or "clock" or "ai" or "media" or "pet") SetView(cv);
@@ -1511,6 +1512,7 @@ public sealed class IslandWindow : Window
             _canvas.ComboNumericHero = st.ComboNumericHero;
             _clipRetention = st.ClipboardRetention;
             _canvas.Pet.Style = st.PetStyle;
+            _canvas.Pet.ColorTheme = st.PetColor;
             _autoCycle = st.AutoCycleViews;
             _petHoverOnly = st.PetHoverOnly;
             _petPhaseSec = Math.Clamp(st.PetPhaseSeconds, 3, 300);
@@ -2418,6 +2420,7 @@ public sealed class IslandWindow : Window
                 SetView = UserPickedView,
                 SetExpandMode = m => { _expandMode = m; ApplyExpandMode(); UpdateSetting(s => s.ExpandMode = m); },
                 SetPetStyle = st => { _canvas.Pet.Style = st; _canvas.MarkDirty(); UpdateSetting(s => s.PetStyle = st); },
+                SetPetColor = c => { _canvas.Pet.ColorTheme = c; _canvas.MarkDirty(); UpdateSetting(s => s.PetColor = c); },
                 SetAutoCycle = on =>
                 {
                     _autoCycle = on;

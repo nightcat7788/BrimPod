@@ -63,6 +63,24 @@ public sealed class PetFaceAv
 
     public double Spread { get; set; }
     public string Style { get; set; } = "classic";
+    /// <summary>配色主题：vivid（默认每款专属多彩）/ accent（跟随主题色）/ sakura / ice / mint / amber / violet / coral / white。</summary>
+    public string ColorTheme { get; set; } = "vivid";
+    /// <summary>宿主主题强调色（用于 accent 配色与光晕融合）。</summary>
+    public Color AccentColor { get; set; } = Color.FromRgb(0x0A, 0x84, 0xFF);
+
+    /// <summary>可选的小形象配色主题（与 Windows 版 SettingsWindow 100% 对齐）。</summary>
+    public static readonly (string Id, string Label)[] ColorThemes =
+    {
+        ("vivid", "多彩默认（款式专属）"),
+        ("accent", "跟随主题色"),
+        ("sakura", "樱花粉"),
+        ("ice", "冰晶蓝"),
+        ("mint", "薄荷绿"),
+        ("amber", "琥珀金"),
+        ("violet", "霓虹紫"),
+        ("coral", "珊瑚橙"),
+        ("white", "极简纯白"),
+    };
 
     /// <summary>
     /// 可选的小形象款式（id / 中文名）。菜单、设置项与文档共用这一份，
@@ -225,8 +243,99 @@ public sealed class PetFaceAv
         return 0;
     }
 
+    /// <summary>按当前配色主题与款式解析一套协调的彩色方案（自动适配深浅底面对比度，与 Windows v1.3.3 对齐）。</summary>
+    private (Color Eye, Color Glow, Color Accent, Color Secondary, Color Cheek) ResolveColors(double alpha)
+    {
+        static Color A(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
+        byte aFull = (byte)(255 * alpha);
+        bool lightBg = (0.299 * SurfaceColor.R + 0.587 * SurfaceColor.G + 0.114 * SurfaceColor.B) > 145;
+        byte aGlow = (byte)((lightBg ? 58 : 105) * alpha);
+        var defaultCheek = A(aFull, 255, (byte)(lightBg ? 96 : 114), (byte)(lightBg ? 142 : 158));
+
+        if (lightBg)
+        {
+            if (ColorTheme == "white")
+                return (A(aFull, 38, 48, 72), A(aGlow, 90, 128, 195),
+                        A(aFull, 56, 72, 108), A(aFull, 110, 134, 182), defaultCheek);
+
+            if (ColorTheme == "accent")
+            {
+                var ac = AccentColor;
+                var deep = Color.FromArgb(aFull, (byte)(ac.R * 0.78), (byte)(ac.G * 0.78), (byte)(ac.B * 0.78));
+                return (deep, A(aGlow, ac.R, ac.G, ac.B), A(aFull, ac.R, ac.G, ac.B), deep, defaultCheek);
+            }
+
+            if (ColorTheme != "vivid")
+            {
+                return ColorTheme switch
+                {
+                    "sakura" => (A(aFull, 214, 48, 118), A(aGlow, 245, 98, 158), A(aFull, 232, 74, 140), A(aFull, 196, 36, 104), A(aFull, 242, 86, 138)),
+                    "ice"    => (A(aFull, 12, 128, 204), A(aGlow, 52, 168, 240), A(aFull, 24, 148, 224), A(aFull, 64, 174, 236), defaultCheek),
+                    "mint"   => (A(aFull, 14, 146, 94),  A(aGlow, 42, 192, 132), A(aFull, 24, 168, 108), A(aFull, 56, 192, 136), defaultCheek),
+                    "amber"  => (A(aFull, 196, 108, 12), A(aGlow, 240, 162, 42), A(aFull, 220, 132, 24), A(aFull, 228, 78, 126), defaultCheek),
+                    "violet" => (A(aFull, 118, 62, 222), A(aGlow, 158, 102, 245), A(aFull, 136, 82, 236), A(aFull, 218, 84, 166), defaultCheek),
+                    "coral"  => (A(aFull, 216, 72, 46),  A(aGlow, 245, 116, 84), A(aFull, 232, 92, 62),  A(aFull, 236, 148, 56), defaultCheek),
+                    _        => (A(aFull, 38, 48, 72),   A(aGlow, 80, 140, 220), A(aFull, 52, 126, 218), A(aFull, 228, 86, 136), defaultCheek),
+                };
+            }
+
+            return Style switch
+            {
+                "cat"   => (A(aFull, 62, 44, 34),    A(aGlow, 236, 152, 48), A(aFull, 224, 134, 24), A(aFull, 234, 78, 140), A(aFull, 246, 98, 146)),
+                "robot" => (A(aFull, 10, 140, 196),  A(aGlow, 36, 174, 235), A(aFull, 18, 168, 108), A(aFull, 24, 118, 212), defaultCheek),
+                "alien" => (A(aFull, 20, 158, 84),   A(aGlow, 48, 196, 112), A(aFull, 84, 184, 24),  A(aFull, 22, 156, 208), defaultCheek),
+                "frog"  => (A(aFull, 255, 255, 255), A(aGlow, 52, 184, 86),  A(aFull, 34, 168, 72),  A(aFull, 24, 142, 58),  A(aFull, 244, 98, 132)),
+                "ghost" => (A(aFull, 136, 94, 232),  A(aGlow, 156, 114, 245), A(aFull, 120, 78, 222), A(aFull, 236, 92, 158), A(aFull, 248, 112, 166)),
+                "pixel" => (A(aFull, 10, 142, 198),  A(aGlow, 138, 88, 235), A(aFull, 132, 76, 224), A(aFull, 228, 86, 132), defaultCheek),
+                "mono"  => (A(aFull, 14, 136, 208),  A(aGlow, 54, 164, 238), A(aFull, 28, 148, 222), A(aFull, 92, 184, 238), defaultCheek),
+                _       => (A(aFull, 38, 48, 72),    A(aGlow, 72, 142, 232), A(aFull, 44, 132, 228), A(aFull, 236, 96, 148), defaultCheek),
+            };
+        }
+
+        if (ColorTheme == "white")
+            return (A(aFull, 240, 244, 255), A((byte)(90 * alpha), 120, 180, 255),
+                    A(aFull, 240, 244, 255), A(aFull, 180, 210, 255), defaultCheek);
+
+        if (ColorTheme == "accent")
+        {
+            var ac = AccentColor;
+            var bright = Color.FromArgb(aFull,
+                (byte)Math.Min(255, ac.R + (255 - ac.R) * 0.45),
+                (byte)Math.Min(255, ac.G + (255 - ac.G) * 0.45),
+                (byte)Math.Min(255, ac.B + (255 - ac.B) * 0.45));
+            return (bright, A(aGlow, ac.R, ac.G, ac.B), A(aFull, ac.R, ac.G, ac.B), bright, defaultCheek);
+        }
+
+        if (ColorTheme != "vivid")
+        {
+            return ColorTheme switch
+            {
+                "sakura" => (A(aFull, 255, 222, 236), A(aGlow, 255, 110, 170), A(aFull, 255, 128, 182), A(aFull, 255, 182, 212), A(aFull, 255, 102, 152)),
+                "ice"    => (A(aFull, 165, 232, 255), A(aGlow, 60, 180, 255),  A(aFull, 86, 212, 255),  A(aFull, 195, 242, 255), A(aFull, 255, 130, 175)),
+                "mint"   => (A(aFull, 156, 250, 206), A(aGlow, 52, 224, 148),  A(aFull, 82, 240, 164),  A(aFull, 190, 255, 224), A(aFull, 255, 140, 165)),
+                "amber"  => (A(aFull, 255, 232, 164), A(aGlow, 255, 182, 56),  A(aFull, 255, 194, 78),  A(aFull, 255, 140, 178), A(aFull, 255, 128, 138)),
+                "violet" => (A(aFull, 220, 196, 255), A(aGlow, 172, 114, 255), A(aFull, 188, 138, 255), A(aFull, 255, 150, 212), A(aFull, 255, 120, 185)),
+                "coral"  => (A(aFull, 255, 208, 188), A(aGlow, 255, 126, 92),  A(aFull, 255, 142, 104), A(aFull, 255, 198, 128), A(aFull, 255, 112, 136)),
+                _        => (A(aFull, 240, 244, 255), A(aGlow, 120, 180, 255), A(aFull, 120, 195, 255), A(aFull, 255, 135, 175), defaultCheek),
+            };
+        }
+
+        return Style switch
+        {
+            "cat"   => (A(aFull, 255, 243, 218), A(aGlow, 255, 178, 82),  A(aFull, 255, 188, 92),  A(aFull, 255, 132, 182), A(aFull, 255, 126, 168)),
+            "robot" => (A(aFull, 102, 224, 255), A(aGlow, 48, 188, 255),  A(aFull, 82, 245, 176),  A(aFull, 74, 168, 255),  A(aFull, 255, 130, 168)),
+            "alien" => (A(aFull, 122, 245, 174), A(aGlow, 56, 224, 132),  A(aFull, 154, 255, 112), A(aFull, 110, 230, 255), A(aFull, 255, 138, 166)),
+            "frog"  => (A(aFull, 246, 252, 246), A(aGlow, 72, 218, 108),  A(aFull, 84, 224, 114),  A(aFull, 60, 194, 92),   A(aFull, 255, 132, 158)),
+            "ghost" => (A(aFull, 222, 206, 255), A(aGlow, 168, 126, 255), A(aFull, 198, 164, 255), A(aFull, 255, 146, 196), A(aFull, 255, 132, 182)),
+            "pixel" => (A(aFull, 108, 232, 255), A(aGlow, 156, 112, 255), A(aFull, 188, 142, 255), A(aFull, 255, 142, 168), A(aFull, 255, 124, 168)),
+            "mono"  => (A(aFull, 154, 232, 255), A(aGlow, 68, 176, 255),  A(aFull, 92, 196, 255),  A(aFull, 180, 240, 255), A(aFull, 255, 130, 170)),
+            _       => (A(aFull, 240, 244, 255), A(aGlow, 120, 180, 255), A(aFull, 120, 195, 255), A(aFull, 255, 135, 175), defaultCheek),
+        };
+    }
+
     public void Draw(DrawingContext dc, double cx, double cy, double s, double alpha, Point look, bool near)
     {
+        if (alpha <= 0.01) return;
         double blink = Step(look, near);
         double now = Now;
         string m = CurrentMood(now, _near);
@@ -249,8 +358,7 @@ public sealed class PetFaceAv
         double baseW = 11 * s * scaleX * (1 + breath * 0.006);
         double baseH = 15 * s * scaleY * (1 + breath * 0.012);
         double gap = 15 * s * scaleX;
-        var eyeColor = Color.FromArgb((byte)(255 * alpha), 240, 244, 255);
-        var glow = Color.FromArgb((byte)(90 * alpha), 120, 180, 255);
+        var (eyeColor, glow, petAccent, _, cheekColor) = ResolveColors(alpha);
         var pink = Color.FromArgb((byte)(255 * alpha), 255, 92, 138);
         Point leftC = default, rightC = default;
         int cCount = 0;
@@ -272,14 +380,14 @@ public sealed class PetFaceAv
         // 幽灵：半圆脑袋 + 流动波浪底边，支持漂浮、眨眼与全套表情/情境
         if (Style == "ghost")
         {
-            DrawGhost(dc, faceX, faceY, baseW, baseH, s, alpha, eyeColor, pink, m, blink, _ex.Value, _ey.Value, now);
+            DrawGhost(dc, faceX, faceY, baseW, baseH, s, alpha, eyeColor, cheekColor, pink, m, blink, _ex.Value, _ey.Value, now);
             return;
         }
 
         // 机器人天线（顶灯呼吸闪烁；高温或点击时发散信号波，高温改橙红快闪）
         if (Style == "robot")
         {
-            var antPen = RenderKit.PenOf(eyeColor, 1.3 * s);
+            var antPen = RenderKit.PenOf(petAccent, 1.3 * s);
             double ax = faceX + headParallax;
             double at = faceY - baseH * 0.72;
             double tipY = at - 6.5 * s;
@@ -287,25 +395,25 @@ public sealed class PetFaceAv
             double pulse = m == "hot" ? 0.5 + 0.5 * Math.Sin(now * 10) : 0.65 + 0.35 * Math.Sin(now * 3.2);
             var tipGlow = m == "hot"
                 ? Color.FromArgb((byte)(170 * alpha * pulse), 255, 110, 80)
-                : Color.FromArgb((byte)(130 * alpha * pulse), glow.R, glow.G, glow.B);
-            var tipCore = m == "hot" ? Color.FromArgb((byte)(255 * alpha), 255, 140, 100) : eyeColor;
-            dc.DrawEllipse(RenderKit.BrushOf(tipGlow), null, new Point(ax, tipY), 2.8 * s, 2.8 * s);
-            dc.DrawEllipse(RenderKit.BrushOf(tipCore), null, new Point(ax, tipY), 1.25 * s, 1.25 * s);
+                : Color.FromArgb((byte)(145 * alpha * pulse), petAccent.R, petAccent.G, petAccent.B);
+            var tipCore = m == "hot" ? Color.FromArgb((byte)(255 * alpha), 255, 140, 100) : petAccent;
+            dc.DrawEllipse(RenderKit.BrushOf(tipGlow), null, new Point(ax, tipY), 3.0 * s, 3.0 * s);
+            dc.DrawEllipse(RenderKit.BrushOf(tipCore), null, new Point(ax, tipY), 1.35 * s, 1.35 * s);
             if (now < _surpriseUntil || m == "hot")
             {
                 double waveT = (now * 2.2) % 1.0;
                 double wr = (2.8 + waveT * 5.2) * s;
                 var wColor = m == "hot"
                     ? Color.FromArgb((byte)(170 * alpha * (1 - waveT)), 255, 120, 80)
-                    : Color.FromArgb((byte)(160 * alpha * (1 - waveT)), 140, 200, 255);
+                    : Color.FromArgb((byte)(165 * alpha * (1 - waveT)), petAccent.R, petAccent.G, petAccent.B);
                 dc.DrawEllipse(null, RenderKit.PenOf(wColor, 1.1 * s), new Point(ax, tipY), wr, wr * 0.65);
             }
         }
 
-        // 外星人触角：随视线轻微摆动 + 顶端微光
+        // 外星人触角：随视线轻微摆动 + 顶端荧光微光
         if (Style == "alien")
         {
-            var apen = RenderKit.PenOf(eyeColor, 1.1 * s);
+            var apen = RenderKit.PenOf(petAccent, 1.15 * s);
             double sway = (_ex.Value * 0.9 + Math.Sin(now * 2.4) * 0.45) * s;
             double pulse = 0.7 + 0.3 * Math.Sin(now * 3.6);
             foreach (int sd in TwoSides)
@@ -314,16 +422,16 @@ public sealed class PetFaceAv
                 double ay = faceY - baseH * 0.62;
                 var tip = new Point(ax + sd * 2.2 * s + sway, ay - 4.4 * s);
                 dc.DrawLine(apen, new Point(ax, ay), tip);
-                dc.DrawEllipse(RenderKit.BrushOf(Color.FromArgb((byte)(110 * alpha * pulse), 140, 255, 200)),
-                    null, new Point(tip.X, tip.Y - 0.8 * s), 2.3 * s, 2.3 * s);
-                dc.DrawEllipse(RenderKit.BrushOf(eyeColor), null, new Point(tip.X, tip.Y - 0.8 * s), 1.3 * s, 1.3 * s);
+                dc.DrawEllipse(RenderKit.BrushOf(Color.FromArgb((byte)(135 * alpha * pulse), petAccent.R, petAccent.G, petAccent.B)),
+                    null, new Point(tip.X, tip.Y - 0.8 * s), 2.5 * s, 2.5 * s);
+                dc.DrawEllipse(RenderKit.BrushOf(petAccent), null, new Point(tip.X, tip.Y - 0.8 * s), 1.35 * s, 1.35 * s);
             }
         }
 
-        // 像素风：刘海（保留视差）
+        // 像素风：彩色刘海（保留视差）
         if (Style == "pixel")
         {
-            var brow = RenderKit.BrushOf(Color.FromArgb((byte)(230 * alpha), 240, 244, 255));
+            var brow = RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), petAccent.R, petAccent.G, petAccent.B));
             for (int i = 0; i < 5; i++)
             {
                 double bx = faceX + headParallax - baseW * 0.95 + i * baseW * 0.48;
@@ -478,7 +586,7 @@ public sealed class PetFaceAv
         double bl = Easing.Clamp(_blush.Value, 0, 1);
         if (bl > 0.02 && cCount > 0)
         {
-            var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), 255, 124, 162));
+            var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), cheekColor.R, cheekColor.G, cheekColor.B));
             dc.DrawEllipse(blushBrush, null, new Point(leftC.X - 7.5 * s, leftC.Y + baseH * 0.55), 4.4 * s, 2.4 * s);
             if (cCount > 1)
                 dc.DrawEllipse(blushBrush, null, new Point(rightC.X + 7.5 * s, rightC.Y + baseH * 0.55), 4.4 * s, 2.4 * s);
@@ -618,7 +726,7 @@ public sealed class PetFaceAv
     /// 幽灵款：半圆脑袋 + 三段流动波浪底边 + 悬浮漂浮 + 完整眨眼/表情/情境联动。
     /// </summary>
     private void DrawGhost(DrawingContext dc, double cx, double cy, double baseW, double baseH,
-        double s, double alpha, Color eyeColor, Color pink, string mood, double blink, double ex, double ey, double now)
+        double s, double alpha, Color eyeColor, Color cheekColor, Color pink, string mood, double blink, double ex, double ey, double now)
     {
         double w = baseW * 2.05, h = baseH * 1.15;
         double floatY = Math.Sin(now * 2.5) * 1.4 * s;
@@ -640,7 +748,7 @@ public sealed class PetFaceAv
             }
             c.EndFigure(true);
         }
-        dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), 240, 244, 255)), null, body);
+        dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), eyeColor.R, eyeColor.G, eyeColor.B)), null, body);
 
         // 两只小圆眼（支持眨眼压扁 + 爱心/晕眩/困倦/眯眼/星星）
         double wide = Easing.Clamp(_wide.Value, -0.3, 1);
@@ -696,7 +804,7 @@ public sealed class PetFaceAv
         double bl = Easing.Clamp(_blush.Value, 0, 1);
         if (bl > 0.02)
         {
-            var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), 255, 124, 162));
+            var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), cheekColor.R, cheekColor.G, cheekColor.B));
             dc.DrawEllipse(blushBrush, null, new Point(cx - baseW * 0.65 + exo, top + h * 0.48 + eyo), 2.8 * s, 1.5 * s);
             dc.DrawEllipse(blushBrush, null, new Point(cx + baseW * 0.65 + exo, top + h * 0.48 + eyo), 2.8 * s, 1.5 * s);
         }
