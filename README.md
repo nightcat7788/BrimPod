@@ -2,7 +2,7 @@
 
 MyIsland 是一款 Windows 与 macOS 双端轻量级灵动岛系统监控与效率工具，以悬浮圆角胶囊实时展示硬件指标、媒体播放与时间，并支持悬停展开面板、多主题切换与灵动小形象互动。
 
-**当前版本：1.3.2** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
+**当前版本：1.3.3** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
 
 Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -31,13 +31,13 @@ Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数�
 
 ## 下载
 
-**最新版本 v1.3.2（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.2>
+**最新版本 v1.3.3（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.3>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `MyIsland-Setup-1.3.2.exe` | Windows (x64) | 免管理员安装包（Inno Setup） |
-| `MyIsland-1.3.2-portable.zip` | Windows (x64) | 便携版，解压即用 |
-| `MyIsland-1.3.2-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
+| `MyIsland-Setup-1.3.3.exe` | Windows (x64) | 免管理员安装包（Inno Setup） |
+| `MyIsland-1.3.3-portable.zip` | Windows (x64) | 便携版，解压即用 |
+| `MyIsland-1.3.3-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
 | `SHA256SUMS.txt` | — | 校验清单，下载后可核对 SHA256 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若系统提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性后再启动即可：

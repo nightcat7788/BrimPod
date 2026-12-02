@@ -123,6 +123,7 @@ public sealed class Settings : IDisposable
         if (!EdgeValues.Contains(Edge)) Edge = "top";
         if (!ExpandModeValues.Contains(ExpandMode)) ExpandMode = "hover";
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
+        if (!PetStyleValues.Contains(PetStyle)) PetStyle = "classic";
         if (!PetColorValues.Contains(PetColor)) PetColor = "vivid";
     }
 
@@ -261,6 +262,8 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(HideFullscreen), out bool hideFullscreen)) HideFullscreen = hideFullscreen;
         if (TryReadField(root, nameof(PetStyle), out string petStyle)
             && PetStyleValues.Contains(petStyle)) PetStyle = petStyle;
+        if (TryReadField(root, nameof(PetColor), out string petColor)
+            && PetColorValues.Contains(petColor)) PetColor = petColor;
         if (TryReadField(root, nameof(AutoCycleViews), out bool autoCycle)) AutoCycleViews = autoCycle;
         else if (TryReadField(root, nameof(PetAutoCycle), out bool petAutoCycle)) AutoCycleViews = petAutoCycle;
         if (TryReadField(root, nameof(PetPhaseSeconds), out int petSec)) PetPhaseSeconds = petSec;

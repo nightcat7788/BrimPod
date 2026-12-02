@@ -515,7 +515,7 @@ public sealed class SettingsWindow : Window
         _host.SetTheme("Dark");
         _host.SetEdge("top");
         _host.SetExpandMode("hover");
-        _host.SetCompactView("clock");
+        _host.SetCompactView("combo");
         _host.SetPetStyle("classic");
         _host.SetPetColor("vivid");
         _host.SetPetAutoCycle(true);

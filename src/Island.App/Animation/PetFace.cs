@@ -212,13 +212,57 @@ public sealed class PetFace
         return 0;
     }
 
-    /// <summary>按当前配色主题与款式解析一套协调的彩色方案（眼色/光晕/装饰强调色/副色/腮红）。</summary>
+    /// <summary>按当前配色主题与款式解析一套协调的彩色方案（自动适配深浅底面对比度）。</summary>
     private (Color Eye, Color Glow, Color Accent, Color Secondary, Color Cheek) ResolveColors(double alpha)
     {
         static Color A(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
         byte aFull = (byte)(255 * alpha);
-        byte aGlow = (byte)(105 * alpha);
-        var defaultCheek = A(aFull, 255, 114, 158);
+        bool lightBg = (0.299 * SurfaceColor.R + 0.587 * SurfaceColor.G + 0.114 * SurfaceColor.B) > 145;
+        byte aGlow = (byte)((lightBg ? 58 : 105) * alpha);
+        var defaultCheek = A(aFull, 255, (byte)(lightBg ? 96 : 114), (byte)(lightBg ? 142 : 158));
+
+        if (lightBg)
+        {
+            if (ColorTheme == "white")
+                return (A(aFull, 38, 48, 72), A(aGlow, 90, 128, 195),
+                        A(aFull, 56, 72, 108), A(aFull, 110, 134, 182), defaultCheek);
+
+            if (ColorTheme == "accent")
+            {
+                var ac = AccentColor;
+                var deep = Color.FromArgb(aFull,
+                    (byte)(ac.R * 0.78),
+                    (byte)(ac.G * 0.78),
+                    (byte)(ac.B * 0.78));
+                return (deep, A(aGlow, ac.R, ac.G, ac.B), A(aFull, ac.R, ac.G, ac.B), deep, defaultCheek);
+            }
+
+            if (ColorTheme != "vivid")
+            {
+                return ColorTheme switch
+                {
+                    "sakura" => (A(aFull, 214, 48, 118), A(aGlow, 245, 98, 158), A(aFull, 232, 74, 140), A(aFull, 196, 36, 104), A(aFull, 242, 86, 138)),
+                    "ice"    => (A(aFull, 12, 128, 204), A(aGlow, 52, 168, 240), A(aFull, 24, 148, 224), A(aFull, 64, 174, 236), defaultCheek),
+                    "mint"   => (A(aFull, 14, 146, 94),  A(aGlow, 42, 192, 132), A(aFull, 24, 168, 108), A(aFull, 56, 192, 136), defaultCheek),
+                    "amber"  => (A(aFull, 196, 108, 12), A(aGlow, 240, 162, 42), A(aFull, 220, 132, 24), A(aFull, 228, 78, 126), defaultCheek),
+                    "violet" => (A(aFull, 118, 62, 222), A(aGlow, 158, 102, 245), A(aFull, 136, 82, 236), A(aFull, 218, 84, 166), defaultCheek),
+                    "coral"  => (A(aFull, 216, 72, 46),  A(aGlow, 245, 116, 84), A(aFull, 232, 92, 62),  A(aFull, 236, 148, 56), defaultCheek),
+                    _        => (A(aFull, 38, 48, 72),   A(aGlow, 80, 140, 220), A(aFull, 52, 126, 218), A(aFull, 228, 86, 136), defaultCheek),
+                };
+            }
+
+            return Style switch
+            {
+                "cat"   => (A(aFull, 62, 44, 34),    A(aGlow, 236, 152, 48), A(aFull, 224, 134, 24), A(aFull, 234, 78, 140), A(aFull, 246, 98, 146)),
+                "robot" => (A(aFull, 10, 140, 196),  A(aGlow, 36, 174, 235), A(aFull, 18, 168, 108), A(aFull, 24, 118, 212), defaultCheek),
+                "alien" => (A(aFull, 20, 158, 84),   A(aGlow, 48, 196, 112), A(aFull, 84, 184, 24),  A(aFull, 22, 156, 208), defaultCheek),
+                "frog"  => (A(aFull, 255, 255, 255), A(aGlow, 52, 184, 86),  A(aFull, 34, 168, 72),  A(aFull, 24, 142, 58),  A(aFull, 244, 98, 132)),
+                "ghost" => (A(aFull, 136, 94, 232),  A(aGlow, 156, 114, 245), A(aFull, 120, 78, 222), A(aFull, 236, 92, 158), A(aFull, 248, 112, 166)),
+                "pixel" => (A(aFull, 10, 142, 198),  A(aGlow, 138, 88, 235), A(aFull, 132, 76, 224), A(aFull, 228, 86, 132), defaultCheek),
+                "mono"  => (A(aFull, 14, 136, 208),  A(aGlow, 54, 164, 238), A(aFull, 28, 148, 222), A(aFull, 92, 184, 238), defaultCheek),
+                _       => (A(aFull, 38, 48, 72),    A(aGlow, 72, 142, 232), A(aFull, 44, 132, 228), A(aFull, 236, 96, 148), defaultCheek),
+            };
+        }
 
         if (ColorTheme == "white")
             return (A(aFull, 240, 244, 255), A((byte)(90 * alpha), 120, 180, 255),
@@ -711,7 +755,11 @@ public sealed class PetFace
         double erX = 2.2 * s * (1 + 0.15 * wide) * (1 + 0.2 * blink);
         double erY = Math.Max(0.8 * s, 2.2 * s * (1 + 0.2 * wide) * (1 - 0.85 * blink));
         double exo = ex * 3 * s, eyo = ey * 2.2 * s;
-        var darkInk = Color.FromArgb((byte)(235 * alpha), 40, 46, 62);
+        // 幽灵眼/嘴墨色：根据幽灵身体明度自动选深墨色或纯白，确保浅色主题下深色幽灵也清晰可爱
+        bool darkGhostBody = (0.299 * bodyColor.R + 0.587 * bodyColor.G + 0.114 * bodyColor.B) < 155;
+        var darkInk = darkGhostBody
+            ? Color.FromArgb((byte)(245 * alpha), 255, 255, 255)
+            : Color.FromArgb((byte)(235 * alpha), 40, 46, 62);
         var inkPen = RenderKit.PenOf(darkInk, 1.3 * s);
         Point firstEye = default, lastEye = default;
         int idx = 0;

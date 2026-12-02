@@ -2150,6 +2150,11 @@ public partial class IslandWindow : Window
         if (i < 0) i = 0;
         i = (i + delta + views.Length) % views.Length;
         _userCompactView = views[i];
+        if (_userCompactView != "pet" && _settings.PetHoverOnly)
+        {
+            _settings.PetHoverOnly = false;
+            SyncPointerTrackState();
+        }
         _settings.CompactView = _userCompactView;
         _settings.CompactViewPinned = !_settings.AutoCycleViews;
         _settings.RequestSave();

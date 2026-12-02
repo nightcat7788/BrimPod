@@ -423,7 +423,7 @@ public sealed class IslandCanvas : FrameworkElement
             "dash" => LayoutDash(pal, ppd).CapsuleW,
             "ai" => MeasureAiQuotaWidth(pal, ppd),
             "media" => MeasureMediaWidth(pal, ppd),
-            "pet" => 110,
+            "pet" => DecorNotch && Edge == "top" ? 82 : 80,
             _ => HasMeasuredCompact ? CompactContentWidth : 0,
         };
     }

@@ -233,6 +233,18 @@ internal static class SettingsTests
         var badPet = Settings.Load();
         check("非法的小形象款式退回 classic",
             badPet.PetStyle == "classic");
+        check("小形象配色默认值：vivid 多彩默认",
+            new Settings().PetColor == "vivid");
+        File.WriteAllText(Settings.FilePath, "{ \"PetColor\": \"sakura\" }");
+        var sakuraPet = Settings.Load();
+        sakuraPet.Save();
+        var sakuraRound = Settings.Load();
+        check("小形象配色持久化往返一致",
+            sakuraPet.PetColor == "sakura" && sakuraRound.PetColor == "sakura");
+        File.WriteAllText(Settings.FilePath, "{ \"PetColor\": \"not-a-color\" }");
+        var badPetColor = Settings.Load();
+        check("非法的小形象配色退回 vivid",
+            badPetColor.PetColor == "vivid");
         File.WriteAllText(Settings.FilePath, "{ \"Edge\": \"diagonal\", \"ExpandMode\": \"teleport\", \"CompactView\": \"invalid-view\" }");
         var badEnums = Settings.Load();
         check("非法的边缘/展开方式/收起视图枚举值退回出厂默认",
