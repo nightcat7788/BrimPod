@@ -73,7 +73,20 @@ public sealed class MacSettingsWindow : Window
         (10, "10 秒"), (15, "15 秒"), (20, "20 秒"), (30, "30 秒（默认）"), (45, "45 秒"), (60, "60 秒"), (120, "120 秒"),
     };
 
-    public MacSettingsWindow(Settings settings, Palette pal, Host host)
+    private Border? _aiSectionBorder;
+    private ScrollViewer? _scroller;
+
+    public void ScrollToSection(string? section)
+    {
+        if (string.Equals(section, "ai", StringComparison.OrdinalIgnoreCase) && _aiSectionBorder is not null)
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(
+                () => _aiSectionBorder.BringIntoView(),
+                global::Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+    }
+
+    public MacSettingsWindow(Settings settings, Palette pal, Host host, string? initialSection = null)
     {
         Title = $"MyIsland 设置中心 · v{Settings.AppVersion}";
         Width = 560;
@@ -406,7 +419,8 @@ public sealed class MacSettingsWindow : Window
 
         var stack = new StackPanel { Spacing = 14, Margin = new Thickness(18) };
         stack.Children.Add(Section("外观与时间胶囊", appear));
-        stack.Children.Add(Section("AI 额度与统计", aiPanel));
+        _aiSectionBorder = Section("AI 额度与统计", aiPanel);
+        stack.Children.Add(_aiSectionBorder);
         stack.Children.Add(Section("交互与行为", behavior));
         stack.Children.Add(Section("剪贴板与天气", content));
         stack.Children.Add(Section("全局快捷键与手势", hotkeys));
@@ -420,11 +434,15 @@ public sealed class MacSettingsWindow : Window
         };
         closeBtn.Click += (_, _) => Close();
 
+        _scroller = new ScrollViewer { Content = stack };
         var root = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(closeBtn, Dock.Bottom);
         root.Children.Add(closeBtn);
-        root.Children.Add(new ScrollViewer { Content = stack });
+        root.Children.Add(_scroller);
         Content = root;
+
+        if (!string.IsNullOrEmpty(initialSection))
+            Opened += (_, _) => ScrollToSection(initialSection);
 
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
     }

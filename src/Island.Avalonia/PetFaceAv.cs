@@ -95,6 +95,30 @@ public sealed class PetFaceAv
 
     private static double Now => Environment.TickCount64 / 1000.0;
 
+    private Point _lastLook = new(double.NaN, double.NaN);
+
+    /// <summary>
+    /// 当前是否处于高频交互/眨眼/扫视/弹簧运动中；完全静止慢呼吸时宿主可降至 10fps 省电。
+    /// 视线跟随只在指针真的在移动时才算活跃，避免鼠标静止在屏幕中央时常驻 30fps。
+    /// </summary>
+    public bool IsActiveAnimation(Point look, bool near)
+    {
+        double now = Now;
+        bool lookMoved = Math.Abs(look.X - _lastLook.X) > 0.5 || Math.Abs(look.Y - _lastLook.Y) > 0.5;
+        _lastLook = look;
+        bool tracking = lookMoved && Math.Abs(look.X) <= 420;
+        if (near || tracking || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
+            return true;
+        if (CpuTemp is >= 85 || DiskActive >= 95)
+            return true;
+        double dur = 0.16 + 0.18 * Easing.Clamp(_tired.Value, 0, 1);
+        if (now >= _blinkAt - 0.06 && now < _blinkAt + dur + 0.06)
+            return true;
+        foreach (var sp in _springs)
+            if (!sp.AtRest) return true;
+        return false;
+    }
+
     public void React(string kind = "surprise")
     {
         double now = Now;

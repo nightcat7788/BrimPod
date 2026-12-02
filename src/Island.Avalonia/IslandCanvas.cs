@@ -561,6 +561,10 @@ public sealed partial class IslandCanvas : Control
     /// 太窄会像缺口、太宽会把两端"耳朵"吃掉。渲染不依赖窗口高度变化（#100 再定夺高度）。
     /// 返回 false 表示窗口太窄画不了，调用方退回普通圆角。
     /// </summary>
+    private Rect _cachedNotchRect;
+    private StreamGeometry? _cachedNotchBody;
+    private StreamGeometry? _cachedNotchLine;
+
     private bool DrawNotchBody(DrawingContext dc, Palette pal, Rect r, double cy)
     {
         if (r.Width < 120 || r.Height < 26) return false;
@@ -570,35 +574,38 @@ public sealed partial class IslandCanvas : Control
         double cx = r.X + r.Width / 2;
         double nl = cx - notchW / 2, nr = cx + notchW / 2;
 
-        var g = new StreamGeometry();
-        using (var ctx = g.Open())
+        if (_cachedNotchBody is null || _cachedNotchLine is null || _cachedNotchRect != r)
         {
-            // 从左上角圆角起点出发，沿顶边 → 凹口 → 右端 → 底边 → 左端闭合。
-            // 凹口用**单段** ArcTo：屏幕坐标 y 向下，从左侧 nl 到右侧 nr 走 Clockwise 弧 = 向下凸（凹口）。
-            // 之前拆两段 CounterClockwise 方向反了，画成了平边，看不见缺口。
-            ctx.BeginFigure(new Point(r.X + corner, r.Y), true);
-            ctx.LineTo(new Point(nl, r.Y));
-            ctx.ArcTo(new Point(nr, r.Y), new Size(notchW / 2, notchDepth),
-                0, false, SweepDirection.Clockwise);
-            ctx.LineTo(new Point(r.Right - corner, r.Y));
-            ctx.ArcTo(new Point(r.Right, cy), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
-            ctx.ArcTo(new Point(r.Right - corner, r.Bottom), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
-            ctx.LineTo(new Point(r.X + corner, r.Bottom));
-            ctx.ArcTo(new Point(r.X, cy), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
-            ctx.ArcTo(new Point(r.X + corner, r.Y), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
-            ctx.EndFigure(true);
+            var g = new StreamGeometry();
+            using (var ctx = g.Open())
+            {
+                // 从左上角圆角起点出发，沿顶边 → 凹口 → 右端 → 底边 → 左端闭合。
+                ctx.BeginFigure(new Point(r.X + corner, r.Y), true);
+                ctx.LineTo(new Point(nl, r.Y));
+                ctx.ArcTo(new Point(nr, r.Y), new Size(notchW / 2, notchDepth),
+                    0, false, SweepDirection.Clockwise);
+                ctx.LineTo(new Point(r.Right - corner, r.Y));
+                ctx.ArcTo(new Point(r.Right, cy), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
+                ctx.ArcTo(new Point(r.Right - corner, r.Bottom), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
+                ctx.LineTo(new Point(r.X + corner, r.Bottom));
+                ctx.ArcTo(new Point(r.X, cy), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
+                ctx.ArcTo(new Point(r.X + corner, r.Y), new Size(corner, corner), 0, false, SweepDirection.Clockwise);
+                ctx.EndFigure(true);
+            }
+            var notchLine = new StreamGeometry();
+            using (var nx = notchLine.Open())
+            {
+                nx.BeginFigure(new Point(nl, r.Y + 0.5), false);
+                nx.ArcTo(new Point(nr, r.Y + 0.5), new Size(notchW / 2, notchDepth),
+                    0, false, SweepDirection.Clockwise);
+                nx.EndFigure(false);
+            }
+            _cachedNotchRect = r;
+            _cachedNotchBody = g;
+            _cachedNotchLine = notchLine;
         }
-        dc.DrawGeometry(RenderKit.Faint(pal.Surface, 1.0), RenderKit.PenOf(pal.Rim, 1.2, 0.85), g);
-        // 凹口弧线单独再描一道稍亮的边：深色桌面上凹口与胶囊同色，不描边就看不出缺口
-        var notchLine = new StreamGeometry();
-        using (var nx = notchLine.Open())
-        {
-            nx.BeginFigure(new Point(nl, r.Y + 0.5), false);
-            nx.ArcTo(new Point(nr, r.Y + 0.5), new Size(notchW / 2, notchDepth),
-                0, false, SweepDirection.Clockwise);
-            nx.EndFigure(false);
-        }
-        dc.DrawGeometry(null, RenderKit.PenOf(pal.TextDim, 1, 0.7), notchLine);
+        dc.DrawGeometry(RenderKit.Faint(pal.Surface, 1.0), RenderKit.PenOf(pal.Rim, 1.2, 0.85), _cachedNotchBody);
+        dc.DrawGeometry(null, RenderKit.PenOf(pal.TextDim, 1, 0.7), _cachedNotchLine);
         // 高光只画在两端"耳朵"上，不盖住凹口（原来整条高光矩形会把凹口糊平）
         double ear = (r.Width - notchW) / 2 - corner;
         if (ear > 4)

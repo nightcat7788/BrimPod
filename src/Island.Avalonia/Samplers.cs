@@ -177,6 +177,7 @@ public sealed class MacSampler : ISampler
     {
         if (_disposed) return;
         SamplerDemand d = _demand;
+        if (d == SamplerDemand.None) return;
 
         Reading<double> cpu = d.HasFlag(SamplerDemand.Cpu) ? SampleCpu() : Reading<double>.NotRequested;
         Reading<double> memPct = Reading<double>.NotRequested; double memUsed = 0, memTotal = 0;
@@ -185,9 +186,11 @@ public sealed class MacSampler : ISampler
         if (d.HasFlag(SamplerDemand.Network)) (down, up) = ReadNetwork();
         Reading<double> batt = d.HasFlag(SamplerDemand.Battery) ? SampleBattery() : Reading<double>.NotRequested;
         if (d.HasFlag(SamplerDemand.Processes)) SampleTopProcesses();
-        var (gpu, gpuMem) = d.HasFlag(SamplerDemand.Gpu) ? SampleGpuIoreg() : (0, (double?)null);
+        bool expandedMonitor = d.HasFlag(SamplerDemand.Processes);
+        var (gpu, gpuMem) = d.HasFlag(SamplerDemand.Gpu) ? SampleGpuIoreg(expandedMonitor ? 2 : 4) : (0, (double?)null);
         double freq = d.HasFlag(SamplerDemand.CpuFrequency) ? SampleCpuFreq() : 0;
-        var temps = d.HasFlag(SamplerDemand.Temperatures) ? SampleTemps() : Temps.NotRequested;
+        var temps = d.HasFlag(SamplerDemand.Temperatures) ? SampleTemps(expandedMonitor ? 3 : 6) : Temps.NotRequested;
+        string thermalState = d.HasFlag(SamplerDemand.Temperatures) ? SampleThermalState() : _thermalState;
         Reading<double> disk = d.HasFlag(SamplerDemand.Disk) ? SampleDisk() : Reading<double>.NotRequested;
 
         if (!_disposed) Snapshot?.Invoke(new MonitorSnapshot
@@ -206,7 +209,7 @@ public sealed class MacSampler : ISampler
             CpuTemp = temps.Cpu.TryGet(out var ct) ? ct : null,
             GpuTemp = temps.Gpu.TryGet(out var gt) ? gt : null,
             SsdTemp = temps.Ssd.TryGet(out var stt) ? stt : null,
-            ThermalState = SampleThermalState(),
+            ThermalState = thermalState,
             BatteryPercent = batt.TryGet(out var bp) ? bp : null,
             BatteryCharging = _battCharging,
             TopProcesses = d.HasFlag(SamplerDemand.Processes) ? _topProcesses : null,
@@ -236,9 +239,9 @@ public sealed class MacSampler : ISampler
     private string? _thermalProbePath;
     private string _tempError = "";
 
-    private Temps SampleTemps()
+    private Temps SampleTemps(double intervalSec = 3)
     {
-        if ((DateTime.Now - _tempChecked).TotalSeconds < 3) return _temps;
+        if ((DateTime.Now - _tempChecked).TotalSeconds < intervalSec) return _temps;
         // 成功、超时和异常都按同一周期节流；失败不能每秒重启一个慢探针。
         _tempChecked = DateTime.Now;
         try
@@ -395,9 +398,9 @@ public sealed class MacSampler : ISampler
     private double _gpuUsage;
     private double? _gpuMemGB;
 
-    private (double usage, double? memGB) SampleGpuIoreg()
+    private (double usage, double? memGB) SampleGpuIoreg(double intervalSec = 2)
     {
-        if ((DateTime.Now - _gpuChecked).TotalSeconds < 2) return (_gpuUsage, _gpuMemGB);
+        if ((DateTime.Now - _gpuChecked).TotalSeconds < intervalSec) return (_gpuUsage, _gpuMemGB);
         // 无论成功或失败都节流 2 秒，避免非 Apple Silicon 或无读数时每秒拉起 ioreg 子进程
         _gpuChecked = DateTime.Now;
         try

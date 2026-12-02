@@ -32,6 +32,7 @@ public sealed partial class IslandCanvas
     public bool AiRingLetters { get => _aiRingLetters; set { if (_aiRingLetters != value) { _aiRingLetters = value; Dirty = true; } } }
 
     public event Action? QuotaRefreshRequested;
+    public event Action? QuotaSettingsRequested;
 
     private int _quotaPageIndex;
     private string? _quotaDetailColId;
@@ -132,7 +133,12 @@ public sealed partial class IslandCanvas
     {
         if (!IsExpanded || Page != "quota") return false;
         if (_qRefreshBtn.Contains(pos)) { QuotaRefreshRequested?.Invoke(); return true; }
-        if (_qSettingsBtn.Contains(pos)) { SettingsRequested?.Invoke(); return true; }
+        if (_qSettingsBtn.Contains(pos))
+        {
+            if (QuotaSettingsRequested is not null) QuotaSettingsRequested.Invoke();
+            else SettingsRequested?.Invoke();
+            return true;
+        }
 
         if (_quotaDetailColId is not null)
         {

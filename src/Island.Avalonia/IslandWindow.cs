@@ -52,24 +52,42 @@ public sealed class IslandWindow : Window
     private DispatcherTimer? _appIconTimer;
     private DispatcherTimer? _deviceTimer;
 
+    private int _devicesRefreshing;
+    private long _lastDevicesReadMs;
+
     /// <summary>读设备电量（后台线程；探针要起子进程，不能在 UI 线程等）。</summary>
-    private void RefreshDevices()
+    private void RefreshDevices(bool expandedDevicesPage = false)
     {
+        var interval = TimeSpan.FromSeconds(expandedDevicesPage ? 5 : 30);
         if (_deviceTimer is null)
         {
-            _deviceTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
-            _deviceTimer.Tick += (_, _) => RefreshDevices();
+            _deviceTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = interval };
+            _deviceTimer.Tick += (_, _) => RefreshDevices(_expanded && _canvas.Page == "devices");
+        }
+        else if (_deviceTimer.Interval != interval)
+        {
+            _deviceTimer.Interval = interval;
         }
         if (!_deviceTimer.IsEnabled) _deviceTimer.Start();
+
+        long nowMs = Environment.TickCount64;
+        if (!expandedDevicesPage && nowMs - _lastDevicesReadMs < 4000) return;
+        if (System.Threading.Interlocked.CompareExchange(ref _devicesRefreshing, 1, 0) != 0) return;
+        _lastDevicesReadMs = nowMs;
+
         RunBg(() =>
         {
-            var list = DeviceBattery.Read();
-            Dispatcher.UIThread.Post(() =>
+            try
             {
-                _canvas.Devices = list;
-                _canvas.MarkDirty();
-                UpdateExpandHeight();
-            });
+                var list = DeviceBattery.Read();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _canvas.Devices = list;
+                    _canvas.MarkDirty();
+                    UpdateExpandHeight();
+                });
+            }
+            finally { System.Threading.Volatile.Write(ref _devicesRefreshing, 0); }
         });
     }
 
@@ -186,10 +204,25 @@ public sealed class IslandWindow : Window
         _frame.Tick += Frame_Tick;
         _frame.Start();
 
-        // 秒级心跳：时钟秒数跳、pet 待机动画需要周期性标脏。帧循环已改成脏标记驱动，
-        // 没有这个心跳，静止的时钟视图会停在第一次绘制的那一秒。
+        // 秒级心跳：仅在时钟胶囊（秒进环/秒数跳动）或展开态顶栏分钟变化时标脏，
+        // 避免收起态 combo/ai/media/pet 或展开态静态面板每秒无谓重绘。
+        int lastClockMinute = -1;
         _tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
-        _tick.Tick += (_, _) => _canvas.MarkDirty();
+        _tick.Tick += (_, _) =>
+        {
+            int min = DateTime.Now.Minute;
+            if (!_expanded && _canvas.View == "clock")
+            {
+                lastClockMinute = min;
+                _canvas.MarkDirty();
+            }
+            else if (min != lastClockMinute)
+            {
+                lastClockMinute = min;
+                if (_expanded || _canvas.View is "combo" or "dash")
+                    _canvas.MarkDirty();
+            }
+        };
         _tick.Start();
 
         // 悬停开/关防抖（150ms 开 / 350ms 关）：同一个计时器反复复用
@@ -572,7 +605,8 @@ public sealed class IslandWindow : Window
         _canvas.MediaPlayPauseClicked += () => _media.TogglePlayPause();
         _canvas.MediaNextClicked += () => _media.NextTrack();
         _canvas.MediaSeekRequested += sec => _media.SeekTo(sec);
-        _canvas.SettingsRequested += OpenSettingsWindow;
+        _canvas.SettingsRequested += () => OpenSettingsWindow(null);
+        _canvas.QuotaSettingsRequested += () => OpenSettingsWindow("ai");
         _canvas.FileRevealRequested += MacFileTray.Reveal;
         _canvas.FileRemoveRequested += path => _fileTray.Remove(path);
         _canvas.FilesClearRequested += () => _fileTray.Clear();
@@ -980,12 +1014,19 @@ public sealed class IslandWindow : Window
 
         var d = expanded && page == "monitor"
             ? Island.Core.Monitoring.SamplerDemand.MonitorPage
+            : expanded
+            ? Island.Core.Monitoring.SamplerDemand.None
             // 信息胶囊（combo）和仪表盘（dash）都画 GPU → 需要 GPU 采样（ioreg 子进程，只在该视图时开）
-            : !expanded && view == "combo"
+            : view == "combo"
             ? Island.Core.Monitoring.SamplerDemand.Combo
-            : !expanded && view == "dash"
+            : view == "dash"
             ? Island.Core.Monitoring.SamplerDemand.Dash
-            : Island.Core.Monitoring.SamplerDemand.Collapsed;
+            // 时钟胶囊仅需电池环；小形象仅需低频温度（高温流汗）；媒体与 AI 额度胶囊零硬件采样
+            : view == "clock"
+            ? Island.Core.Monitoring.SamplerDemand.Battery
+            : view == "pet"
+            ? Island.Core.Monitoring.SamplerDemand.Temperatures
+            : Island.Core.Monitoring.SamplerDemand.None;
         _sampler.SetDemand(d);
 
         // 应用榜图标：监控页可见时后台取一次（app-icon 探针）。
@@ -1003,10 +1044,10 @@ public sealed class IslandWindow : Window
         }
         else _appIconTimer?.Stop();
 
-        // 设备电量：设备页可见时读；收起态的 dash/combo 也要显示电量环，
-        // 所以这两个视图下也保持低频采集（5 秒一次，探针 ~100ms）。
-        bool wantDevices = (expanded && page == "devices") || (!expanded && view is "dash" or "combo");
-        if (wantDevices) RefreshDevices();
+        // 设备电量：设备页可见时 5 秒一刷；收起态 dash/combo 降至 30 秒一刷，大幅减少子进程启动。
+        bool onDevicesPage = expanded && page == "devices";
+        bool wantDevices = onDevicesPage || (!expanded && view is "dash" or "combo");
+        if (wantDevices) RefreshDevices(onDevicesPage);
         else _deviceTimer?.Stop();
 
         // 剪贴板：**全程监听**。之前只在 clips 页 / dash 视图可见时轮询——
@@ -1244,7 +1285,8 @@ public sealed class IslandWindow : Window
         }
 
         long tickMs = Environment.TickCount64;
-        if (tickMs - _lastPluginPollMs >= 2500 && System.Threading.Interlocked.CompareExchange(ref _pluginPolling, 1, 0) == 0)
+        // 插件徽章仅在展开态顶栏绘制，收起态无需周期性扫描磁盘目录
+        if (_expanded && tickMs - _lastPluginPollMs >= 10000 && System.Threading.Interlocked.CompareExchange(ref _pluginPolling, 1, 0) == 0)
         {
             _lastPluginPollMs = tickMs;
             RunBg(() =>
@@ -1267,7 +1309,8 @@ public sealed class IslandWindow : Window
             });
         }
         bool springMoving = !_bodyW.AtRest || !_bodyH.AtRest;
-        bool pet = _canvas.View == "pet";
+        bool pet = !_expanded && _canvas.View == "pet";
+        bool petActive = pet && _canvas.Pet.IsActiveAnimation(_canvas.LookPoint, _canvas.PointerNear);
         bool mediaLive = ((_expanded && _canvas.Page == "media") || (!_expanded && _canvas.View == "media"))
                          && _canvas.Media.IsPlaying;
         if (mediaLive)
@@ -1276,14 +1319,15 @@ public sealed class IslandWindow : Window
             _canvas.AudioBars = _audioBars;
             _canvas.MarkDirty();
         }
-        // 三档帧节奏：弹簧运动 8ms (120Hz ProMotion) / 宠物与律动 33ms (30fps 省电) / 静止 250ms
+        // 四档帧节奏：弹簧运动 8ms (120Hz ProMotion) / 活跃互动与律动 33ms (30fps) / 小形象慢呼吸 100ms (10fps) / 静止 250ms
         bool busy = springMoving || pet || mediaLive || _canvas.Dirty;
-        int tier = springMoving ? 2 : (pet || mediaLive) ? 1 : 0;
+        int tier = springMoving ? 3 : (petActive || mediaLive) ? 2 : pet ? 1 : 0;
         if (tier != _frameTier)
         {
             _frameTier = tier;
-            _frame.Interval = tier == 2 ? TimeSpan.FromMilliseconds(8)
-                            : tier == 1 ? TimeSpan.FromMilliseconds(33)
+            _frame.Interval = tier == 3 ? TimeSpan.FromMilliseconds(8)
+                            : tier == 2 ? TimeSpan.FromMilliseconds(33)
+                            : tier == 1 ? TimeSpan.FromMilliseconds(100)
                             : TimeSpan.FromMilliseconds(250);
         }
         _canvas.BodyRect = IslandCanvas.SafeRect((WinW - _bodyW.Value) / 2, 0, _bodyW.Value, _bodyH.Value);
@@ -2352,11 +2396,22 @@ public sealed class IslandWindow : Window
         _canvas.MarkDirty();
     }
 
-    /// <summary>打开独立设置中心窗口（对齐 Windows 版 SettingsWindow）。</summary>
-    private void OpenSettingsWindow()
+    private MacSettingsWindow? _settingsWin;
+
+    /// <summary>打开独立设置中心窗口（对齐 Windows 版 SettingsWindow；单例复用并支持直达指定分区）。</summary>
+    private void OpenSettingsWindow() => OpenSettingsWindow(null);
+
+    private void OpenSettingsWindow(string? initialSection)
     {
         try
         {
+            if (_settingsWin is not null)
+            {
+                _settingsWin.Activate();
+                if (!string.IsNullOrEmpty(initialSection))
+                    _settingsWin.ScrollToSection(initialSection);
+                return;
+            }
             var win = new MacSettingsWindow(_settings, _canvas.Palette, new MacSettingsWindow.Host
             {
                 SetTheme = SetTheme,
@@ -2406,7 +2461,9 @@ public sealed class IslandWindow : Window
                 AiQuota = _aiQuota,
                 AiSecrets = _aiSecrets,
                 ApplyAiQuotaConfig = () => { _settings.RequestSave(); ApplyMacAiQuotaConfig(); },
-            });
+            }, initialSection);
+            _settingsWin = win;
+            win.Closed += (_, _) => { if (ReferenceEquals(_settingsWin, win)) _settingsWin = null; };
             win.Show(this);
         }
         catch (Exception ex) { Console.Error.WriteLine($"[settings] window open: {ex.Message}"); }
