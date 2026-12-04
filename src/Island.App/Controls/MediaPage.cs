@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -8,9 +9,9 @@ using Island.App.Themes;
 namespace Island.App.Controls;
 
 /// <summary>
-/// 展开面板「媒体播放」页（对齐 BrimDeck 媒体面板）：
-/// 左侧圆角专辑封面（无封面时自绘黑胶唱片矢量图）+ 右侧歌名/歌手/来源标签
-/// + 封面主色实时 16 段音频律动柱 + 进度条 + 上一曲/播放暂停/下一曲控制圆钮。
+/// 展开面板「媒体播放」页（Studio 卡片式播放器）：
+/// 左侧圆角专辑封面（无封面时自绘高质感黑胶唱片 + 右下播放状态微标）+ 封面主色柔光底晕；
+/// 右侧顶部来源胶囊 + 歌名/歌手 + 独立同步歌词微卡片 + 全宽 20 段律动频谱 + 可拖动时间轴 + 居中播控圆钮。
 /// </summary>
 public sealed class MediaPage : FrameworkElement
 {
@@ -38,6 +39,47 @@ public sealed class MediaPage : FrameworkElement
     private double _cachedPpd;
     private Rect _cachedCoverRect;
     private RectangleGeometry? _cachedCoverClip;
+
+    private static readonly ConcurrentDictionary<(Color, bool), RadialGradientBrush> _ambientCache = new();
+    private static readonly string[] EmptyPlatforms = { "网易云音乐", "QQ 音乐", "Spotify", "浏览器媒体" };
+
+    private static RadialGradientBrush AmbientAura(Color accent, bool isDark)
+    {
+        return _ambientCache.GetOrAdd((accent, isDark), static k =>
+        {
+            var (c, dark) = k;
+            byte a0 = (byte)(dark ? 42 : 28);
+            byte a1 = (byte)(dark ? 12 : 8);
+            var b = new RadialGradientBrush
+            {
+                Center = new Point(0.22, 0.5),
+                GradientOrigin = new Point(0.22, 0.5),
+                RadiusX = 0.52,
+                RadiusY = 0.78,
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(a0, c.R, c.G, c.B), 0.0),
+                    new GradientStop(Color.FromArgb(a1, c.R, c.G, c.B), 0.58),
+                    new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1.0),
+                },
+            };
+            b.Freeze();
+            return b;
+        });
+    }
+
+    /// <summary>浅色底面下自动压深偏亮的主色，保证文字与频谱清晰可读。</summary>
+    private static Color ReadableAccent(Color c, Palette pal)
+    {
+        if (pal.IsDark) return c;
+        double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+        if (lum <= 145) return c;
+        double k = 140.0 / Math.Max(1, lum);
+        return Color.FromRgb(
+            (byte)Math.Clamp(c.R * k, 0, 255),
+            (byte)Math.Clamp(c.G * k, 0, 255),
+            (byte)Math.Clamp(c.B * k, 0, 255));
+    }
 
     private double Ppd
     {
@@ -67,7 +109,7 @@ public sealed class MediaPage : FrameworkElement
     }
 
     private Rect SeekHitBox() => _seekRect.Width > 10
-        ? new Rect(_seekRect.X - 4, _seekRect.Y - 7, _seekRect.Width + 8, _seekRect.Height + 14)
+        ? new Rect(_seekRect.X - 4, _seekRect.Y - 8, _seekRect.Width + 8, _seekRect.Height + 16)
         : default;
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -152,160 +194,236 @@ public sealed class MediaPage : FrameworkElement
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, H));
 
         var m = Media;
-        Color accent = m?.AccentColor ?? pal.Accent;
+        Color rawAccent = m?.AccentColor ?? pal.Accent;
+        Color accent = ReadableAccent(rawAccent, pal);
 
-        const double coverSize = 136;
-        double leftX = 18;
-        double coverY = Math.Max(14, (H - coverSize) / 2 - 6);
+        // 外层 Studio Bento 卡片底板 + 封面主色柔光氛围晕染
+        var cardRect = RenderKit.SafeRect(2, 4, W - 4, H - 8);
+        dc.DrawRoundedRectangle(
+            RenderKit.Faint(pal.SurfaceAlt, pal.IsDark ? 0.62 : 0.82),
+            RenderKit.PenOf(pal.Track, 0.85, pal.IsDark ? 0.58 : 0.72),
+            cardRect, 14, 14);
+        if (m is { HasMedia: true })
+        {
+            dc.DrawRoundedRectangle(AmbientAura(rawAccent, pal.IsDark), null, cardRect, 14, 14);
+        }
+
+        double coverSize = Math.Clamp(Math.Min(142, H - 56), 108, 142);
+        double leftX = cardRect.X + 18;
+        double coverY = cardRect.Y + (cardRect.Height - coverSize) / 2;
         var coverBox = RenderKit.SafeRect(leftX, coverY, coverSize, coverSize);
 
-        // 1. 左侧专辑封面（圆角裁切 + 柔和主色光晕底）
-        dc.DrawRoundedRectangle(RenderKit.Faint(accent, 0.14), null,
-            RenderKit.SafeRect(leftX - 3, coverY - 3, coverSize + 6, coverSize + 6), 20, 20);
+        // 1. 左侧专辑封面 / 高质感黑胶唱片
+        dc.DrawRoundedRectangle(RenderKit.Faint(rawAccent, pal.IsDark ? 0.16 : 0.12), null,
+            RenderKit.SafeRect(leftX - 3, coverY - 3, coverSize + 6, coverSize + 6), 19, 19);
         if (m?.Cover is not null)
         {
             if (_cachedCoverClip is null || _cachedCoverRect != coverBox)
             {
                 _cachedCoverRect = coverBox;
-                var clip = new RectangleGeometry(coverBox, 16, 16);
+                var clip = new RectangleGeometry(coverBox, 15, 15);
                 clip.Freeze();
                 _cachedCoverClip = clip;
             }
             dc.PushClip(_cachedCoverClip);
             dc.DrawImage(m.Cover, coverBox);
             dc.Pop();
-            dc.DrawRoundedRectangle(null, RenderKit.PenOf(pal.Rim, 1, 0.55), coverBox, 16, 16);
+            dc.DrawRoundedRectangle(null, RenderKit.PenOf(pal.Rim, 1, 0.55), coverBox, 15, 15);
         }
         else
         {
-            dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.SurfaceAlt), RenderKit.PenOf(pal.Rim, 1, 0.55), coverBox, 16, 16);
-            Point discCenter = new(leftX + coverSize / 2, coverY + coverSize / 2);
-            dc.DrawEllipse(RenderKit.Faint(accent, 0.12), RenderKit.PenOf(pal.Track, 1.5), discCenter, 42, 42);
-            dc.DrawEllipse(null, RenderKit.PenOf(pal.Track, 1, 0.6), discCenter, 28, 28);
-            dc.DrawEllipse(RenderKit.BrushOf(accent), null, discCenter, 10, 10);
-            dc.DrawEllipse(RenderKit.BrushOf(pal.Surface), null, discCenter, 3.5, 3.5);
+            // 黑胶唱片套壳（深浅主题均保持深炭黑黑胶质感，彻底避免浅色发灰）
+            Color sleeveBg = pal.IsDark ? Color.FromRgb(0x16, 0x1A, 0x24) : Color.FromRgb(0x1F, 0x26, 0x35);
+            dc.DrawRoundedRectangle(RenderKit.BrushOf(sleeveBg), RenderKit.PenOf(pal.Rim, 1, 0.45), coverBox, 15, 15);
+            Point discC = new(leftX + coverSize / 2, coverY + coverSize / 2);
+            double discR = coverSize * 0.37;
+            dc.DrawEllipse(RenderKit.BrushOf(Color.FromRgb(0x0E, 0x11, 0x18)),
+                RenderKit.PenOf(Color.FromArgb(60, 255, 255, 255), 1.0), discC, discR, discR);
+            dc.DrawEllipse(null, RenderKit.PenOf(Color.FromArgb(26, 255, 255, 255), 0.9), discC, discR * 0.78, discR * 0.78);
+            dc.DrawEllipse(null, RenderKit.PenOf(Color.FromArgb(20, 255, 255, 255), 0.8), discC, discR * 0.56, discR * 0.56);
+            dc.DrawEllipse(RenderKit.Faint(rawAccent, 0.92), null, discC, discR * 0.30, discR * 0.30);
+            dc.DrawEllipse(RenderKit.BrushOf(Color.FromRgb(0x12, 0x16, 0x20)), null, discC, 4.2, 4.2);
+            dc.DrawEllipse(RenderKit.Faint(Colors.White, 0.55), null, discC, 1.6, 1.6);
+        }
+
+        // 封面右下角状态微标
+        if (m is { HasMedia: true })
+        {
+            string badgeTxt = m.IsPlaying ? "播放中" : "已暂停";
+            var bFt = RenderKit.Text(badgeTxt, 8.5, Colors.White, true, ppd);
+            double bw = bFt.WidthIncludingTrailingWhitespace + 16;
+            double bh = 16;
+            var badgeRect = RenderKit.SafeRect(coverBox.Right - bw - 6, coverBox.Bottom - bh - 6, bw, bh);
+            dc.DrawRoundedRectangle(RenderKit.Faint(Colors.Black, 0.62), null, badgeRect, 8, 8);
+            Color dotC = m.IsPlaying ? Color.FromRgb(0x3F, 0xC1, 0x5E) : Color.FromRgb(0x94, 0xA3, 0xB8);
+            dc.DrawEllipse(RenderKit.BrushOf(dotC), null, new Point(badgeRect.X + 7, badgeRect.Y + bh / 2), 2.4, 2.4);
+            dc.DrawText(bFt, new Point(badgeRect.X + 12, badgeRect.Y + (bh - bFt.Height) / 2));
         }
 
         // 2. 右侧信息与控制区
-        double rx = leftX + coverSize + 24;
-        double rw = Math.Max(120, W - rx - 18);
-        double y = coverY + 2;
+        double rx = leftX + coverSize + 20;
+        double rw = Math.Max(140, cardRect.Right - rx - 18);
 
         if (m is null || !m.HasMedia)
         {
-            var emptyTitle = RenderKit.Text("暂无正在播放的媒体", 16, pal.Text, true, ppd);
-            var emptySub = RenderKit.Text("在网易云音乐 / QQ音乐 / Spotify / 浏览器播放音频或视频后自动同步", 11, pal.TextDim, false, ppd);
-            dc.DrawText(emptyTitle, new Point(rx, coverY + 34));
-            dc.DrawText(RenderKit.Trimmed(
-                "支持专辑封面提取主色、实时音频频谱律动与切歌暂停控制",
-                11, pal.TextTertiary, rw, false, ppd), new Point(rx, coverY + 62));
-            _prevRect = _playRect = _nextRect = default;
+            double ey = cardRect.Y + (cardRect.Height - 96) / 2;
+            var emptyTitle = RenderKit.Text("暂无正在播放的媒体", 15.5, pal.Text, true, ppd);
+            dc.DrawText(emptyTitle, new Point(rx, ey));
+            ey += emptyTitle.Height + 6;
+
+            var emptySub = RenderKit.Trimmed("播放音乐或视频时将自动提取封面主色与实时音频律动", 11, pal.TextDim, rw, false, ppd);
+            dc.DrawText(emptySub, new Point(rx, ey));
+            ey += emptySub.Height + 14;
+
+            // 支持的播放器小徽章行
+            double px = rx;
+            foreach (string appName in EmptyPlatforms)
+            {
+                var pt = RenderKit.Text(appName, 9.5, pal.TextTertiary, false, ppd);
+                double pw = pt.WidthIncludingTrailingWhitespace + 14;
+                if (px + pw > rx + rw) break;
+                var pr = RenderKit.SafeRect(px, ey, pw, 20);
+                dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.65 : 0.9),
+                    RenderKit.PenOf(pal.Track, 0.75, 0.6), pr, 10, 10);
+                dc.DrawText(pt, new Point(px + 7, ey + (20 - pt.Height) / 2));
+                px += pw + 6;
+            }
+            _prevRect = _playRect = _nextRect = _seekRect = default;
             return;
         }
 
-        // 来源应用小胶囊
+        // 固定底部区高度，保证控制钮与时间轴永不和上方歌词/频谱碰撞
+        double ctrlCenterY = cardRect.Bottom - 28;
+        double seekY = ctrlCenterY - 40;
+        double y = cardRect.Y + 14;
+
+        // 顶行：来源应用胶囊 + 右侧迷你实时状态提示
         if (!string.IsNullOrEmpty(m.SourceApp))
         {
             var appTxt = RenderKit.Text(m.SourceApp, 9.5, accent, true, ppd);
             var pill = RenderKit.SafeRect(rx, y, appTxt.WidthIncludingTrailingWhitespace + 14, 18);
-            dc.DrawRoundedRectangle(RenderKit.Faint(accent, 0.16), null, pill, 9, 9);
+            dc.DrawRoundedRectangle(RenderKit.Faint(rawAccent, pal.IsDark ? 0.18 : 0.14),
+                RenderKit.PenOf(accent, 0.7, 0.35), pill, 9, 9);
             dc.DrawText(appTxt, new Point(rx + 7, y + (18 - appTxt.Height) / 2));
-            y += 24;
+            y += 22;
         }
 
-        // 歌曲名 + 歌手
-        var titleTxt = RenderKit.Trimmed(m.Title, 17, pal.Text, rw, true, ppd);
+        // 歌曲名 + 歌手/专辑
+        var titleTxt = RenderKit.Trimmed(m.Title, 16.5, pal.Text, rw, true, ppd);
         dc.DrawText(titleTxt, new Point(rx, y));
-        y += titleTxt.Height + 4;
+        y += titleTxt.Height + 2;
 
         string sub = string.IsNullOrEmpty(m.Artist)
             ? (string.IsNullOrEmpty(m.Album) ? "正在播放" : m.Album)
             : (string.IsNullOrEmpty(m.Album) ? m.Artist : $"{m.Artist} · {m.Album}");
-        var subTxt = RenderKit.Trimmed(sub, 12, pal.TextDim, rw, false, ppd);
+        var subTxt = RenderKit.Trimmed(sub, 11.5, pal.TextDim, rw, false, ppd);
         dc.DrawText(subTxt, new Point(rx, y));
         y += subTxt.Height + 8;
 
-        // 同步歌词行（当前句 + 翻译/下一句）
-        if (!string.IsNullOrWhiteSpace(m.LyricCurrent))
+        // 同步歌词独立微卡片（带左侧主色竖条，与上下元素清晰分层）
+        bool hasLyric = !string.IsNullOrWhiteSpace(m.LyricCurrent);
+        if (hasLyric)
         {
-            var lyricTxt = RenderKit.Trimmed(m.LyricCurrent, 11.5, accent, rw, true, ppd);
-            dc.DrawText(lyricTxt, new Point(rx, y));
-            y += lyricTxt.Height + 2;
             string second = !string.IsNullOrWhiteSpace(m.LyricTrans) ? m.LyricTrans : m.LyricNext;
-            if (!string.IsNullOrWhiteSpace(second))
-            {
-                var nextTxt = RenderKit.Trimmed(second, 10, pal.TextTertiary, rw, false, ppd);
-                dc.DrawText(nextTxt, new Point(rx, y));
-                y += nextTxt.Height + 6;
-            }
-            else
-            {
-                y += 4;
-            }
-        }
-        else
-        {
-            y += 6;
-        }
-
-        // 实时音频律动频谱柱（16 根，封面主色）
-        double specH = !string.IsNullOrWhiteSpace(m.LyricCurrent) ? 20 : 26;
-        int nBars = _bars.Length;
-        double gap = 4;
-        double bw = Math.Clamp((rw - gap * (nBars - 1)) / nBars, 3, 10);
-        for (int i = 0; i < nBars; i++)
-        {
-            double v = m.IsPlaying ? Math.Clamp(_bars[i], 0.08, 1.0) : 0.10;
-            double bh = Math.Max(3, v * specH);
-            double bx = rx + i * (bw + gap);
-            dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null,
-                RenderKit.SafeRect(bx, y, bw, specH), bw / 2, bw / 2);
+            bool hasSecond = !string.IsNullOrWhiteSpace(second);
+            double lCardH = hasSecond ? 40 : 24;
+            var lRect = RenderKit.SafeRect(rx, y, rw, lCardH);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.56 : 0.82),
+                RenderKit.PenOf(pal.Track, 0.7, 0.45), lRect, 8, 8);
             dc.DrawRoundedRectangle(RenderKit.BrushOf(accent), null,
-                RenderKit.SafeRect(bx, y + specH - bh, bw, bh), bw / 2, bw / 2);
-        }
-        y += specH + 12;
+                RenderKit.SafeRect(lRect.X + 4, lRect.Y + 5, 2.5, lCardH - 10), 1.25, 1.25);
 
-        // 可点击拖动的时间轴进度条（拖动期间本地预览，松手提交 Seek，避免高频刷爆 SMTC）
+            var lyricTxt = RenderKit.Trimmed(m.LyricCurrent, 11.2, accent, rw - 18, true, ppd);
+            dc.DrawText(lyricTxt, new Point(lRect.X + 12, lRect.Y + (hasSecond ? 4 : (lCardH - lyricTxt.Height) / 2)));
+            if (hasSecond)
+            {
+                var nextTxt = RenderKit.Trimmed(second, 9.8, pal.TextTertiary, rw - 18, false, ppd);
+                dc.DrawText(nextTxt, new Point(lRect.X + 12, lRect.Y + 21));
+            }
+            y += lCardH + 8;
+        }
+
+        // 全宽均衡音频律动频谱柱（24 根均布铺满 rw，告别旧版右侧半截空白）
+        double availSpecH = Math.Max(14, Math.Min(hasLyric ? 22 : 34, seekY - y - 10));
+        if (availSpecH >= 14)
+        {
+            const int nVisual = 24;
+            const double gap = 3.0;
+            double bw = Math.Max(2.5, (rw - gap * (nVisual - 1)) / nVisual);
+            double specY = seekY - availSpecH - 10;
+            var trackBrush = RenderKit.Faint(pal.Track, pal.IsDark ? 0.34 : 0.45);
+            for (int i = 0; i < nVisual; i++)
+            {
+                // 将 16 路采样平滑插值映射到 24 根视觉频谱柱
+                double pos = i * (_bars.Length - 1.0) / (nVisual - 1.0);
+                int idx0 = (int)pos;
+                int idx1 = Math.Min(_bars.Length - 1, idx0 + 1);
+                double t = pos - idx0;
+                double raw = _bars[idx0] * (1 - t) + _bars[idx1] * t;
+                double v = m.IsPlaying ? Math.Clamp(raw, 0.10, 1.0) : 0.12;
+                double bh = Math.Max(3, v * availSpecH);
+                double bx = rx + i * (bw + gap);
+                dc.DrawRoundedRectangle(trackBrush, null,
+                    RenderKit.SafeRect(bx, specY, bw, availSpecH), bw / 2, bw / 2);
+                double op = 0.65 + 0.35 * v;
+                dc.DrawRoundedRectangle(RenderKit.Faint(accent, op), null,
+                    RenderKit.SafeRect(bx, specY + availSpecH - bh, bw, bh), bw / 2, bw / 2);
+            }
+        }
+
+        // 可点击拖动的时间轴进度条
         double displayPos = _draggingSeek ? _dragSeekSec : m.PositionSec;
         double frac = m.DurationSec > 0.5 ? Math.Clamp(displayPos / m.DurationSec, 0, 1) : 0;
         double barH = _hoverSeek || _draggingSeek ? 6.0 : 4.5;
-        _seekRect = RenderKit.SafeRect(rx, y, rw, barH);
-        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Track), null, _seekRect, barH / 2, barH / 2);
-        if (frac > 0.005)
+        _seekRect = RenderKit.SafeRect(rx, seekY, rw, barH);
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, pal.IsDark ? 0.85 : 0.9), null, _seekRect, barH / 2, barH / 2);
+        if (frac > 0.004)
         {
             dc.DrawRoundedRectangle(RenderKit.BrushOf(accent), null,
-                RenderKit.SafeRect(rx, y, Math.Max(5, rw * frac), barH), barH / 2, barH / 2);
+                RenderKit.SafeRect(rx, seekY, Math.Max(5, rw * frac), barH), barH / 2, barH / 2);
         }
-        if ((_hoverSeek || _draggingSeek) && m.DurationSec > 0.5)
+        if (m.DurationSec > 0.5)
         {
-            dc.DrawEllipse(RenderKit.BrushOf(pal.Text), null, new Point(rx + rw * frac, y + barH / 2), 4.5, 4.5);
+            double thumbX = rx + rw * frac;
+            double thumbY = seekY + barH / 2;
+            if (_hoverSeek || _draggingSeek)
+            {
+                dc.DrawEllipse(RenderKit.Faint(accent, 0.28), null, new Point(thumbX, thumbY), 7.5, 7.5);
+                dc.DrawEllipse(RenderKit.BrushOf(Colors.White), RenderKit.PenOf(accent, 1.5), new Point(thumbX, thumbY), 4.5, 4.5);
+            }
+            else
+            {
+                dc.DrawEllipse(RenderKit.BrushOf(accent), null, new Point(thumbX, thumbY), 3.0, 3.0);
+            }
         }
-        var posT = RenderKit.Text(FormatTime(displayPos), 10, pal.TextTertiary, false, ppd);
-        var durT = RenderKit.Text(m.DurationSec > 0.5 ? FormatTime(m.DurationSec) : "--:--", 10, pal.TextTertiary, false, ppd);
-        dc.DrawText(posT, new Point(rx, y + 7));
-        dc.DrawText(durT, new Point(rx + rw - durT.WidthIncludingTrailingWhitespace, y + 7));
-        y += 24;
+        var posT = RenderKit.Text(FormatTime(displayPos), 9.8, pal.TextTertiary, false, ppd);
+        var durT = RenderKit.Text(m.DurationSec > 0.5 ? FormatTime(m.DurationSec) : "--:--", 9.8, pal.TextTertiary, false, ppd);
+        dc.DrawText(posT, new Point(rx, seekY + 8));
+        dc.DrawText(durT, new Point(rx + rw - durT.WidthIncludingTrailingWhitespace, seekY + 8));
 
         // 播放控制圆钮（居中排布：上一曲 / 播放暂停 / 下一曲）
-        double btnCy = Math.Min(H - 24, y + 16);
         double center = rx + rw / 2;
-        Point prevC = new(center - 54, btnCy);
-        Point playC = new(center, btnCy);
-        Point nextC = new(center + 54, btnCy);
+        Point prevC = new(center - 54, ctrlCenterY);
+        Point playC = new(center, ctrlCenterY);
+        Point nextC = new(center + 54, ctrlCenterY);
 
         _prevRect = RenderKit.SafeRect(prevC.X - 18, prevC.Y - 18, 36, 36);
         _playRect = RenderKit.SafeRect(playC.X - 22, playC.Y - 22, 44, 44);
         _nextRect = RenderKit.SafeRect(nextC.X - 18, nextC.Y - 18, 36, 36);
 
-        dc.DrawEllipse(_hoverBtn == 0 ? RenderKit.Faint(pal.Text, 0.14) : RenderKit.BrushOf(pal.SurfaceAlt),
-            RenderKit.PenOf(pal.Rim, 1, 0.5), prevC, 17, 17);
+        var secBg = RenderKit.Faint(pal.Surface, pal.IsDark ? 0.72 : 0.95);
+        var secHover = RenderKit.Faint(pal.Text, pal.IsDark ? 0.14 : 0.08);
+        var secPen = RenderKit.PenOf(pal.Track, 0.9, 0.65);
+
+        dc.DrawEllipse(_hoverBtn == 0 ? secHover : secBg, secPen, prevC, 16.5, 16.5);
         DrawSkipGlyph(dc, prevC, forward: false, pal.Text);
 
-        dc.DrawEllipse(RenderKit.BrushOf(_hoverBtn == 1 ? pal.Text : accent), null, playC, 21, 21);
-        DrawPlayPauseGlyph(dc, playC, m.IsPlaying, pal.Surface);
+        // 主播控钮：柔光外环 + 高对比度纯白图标
+        dc.DrawEllipse(RenderKit.Faint(accent, _hoverBtn == 1 ? 0.30 : 0.18), null, playC, 23, 23);
+        dc.DrawEllipse(RenderKit.BrushOf(accent), null, playC, 19.5, 19.5);
+        DrawPlayPauseGlyph(dc, playC, m.IsPlaying, Colors.White);
 
-        dc.DrawEllipse(_hoverBtn == 2 ? RenderKit.Faint(pal.Text, 0.14) : RenderKit.BrushOf(pal.SurfaceAlt),
-            RenderKit.PenOf(pal.Rim, 1, 0.5), nextC, 17, 17);
+        dc.DrawEllipse(_hoverBtn == 2 ? secHover : secBg, secPen, nextC, 16.5, 16.5);
         DrawSkipGlyph(dc, nextC, forward: true, pal.Text);
     }
 
@@ -314,17 +432,17 @@ public sealed class MediaPage : FrameworkElement
         var brush = RenderKit.BrushOf(color);
         if (playing)
         {
-            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X - 5.5, c.Y - 6.5, 3.6, 13), 1.2, 1.2);
-            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X + 1.9, c.Y - 6.5, 3.6, 13), 1.2, 1.2);
+            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X - 5.2, c.Y - 6.2, 3.4, 12.4), 1.2, 1.2);
+            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X + 1.8, c.Y - 6.2, 3.4, 12.4), 1.2, 1.2);
         }
         else
         {
             var g = new StreamGeometry();
             using (var ctx = g.Open())
             {
-                ctx.BeginFigure(new Point(c.X - 4, c.Y - 7), true, true);
-                ctx.LineTo(new Point(c.X + 7, c.Y), false, false);
-                ctx.LineTo(new Point(c.X - 4, c.Y + 7), false, false);
+                ctx.BeginFigure(new Point(c.X - 3.6, c.Y - 6.6), true, true);
+                ctx.LineTo(new Point(c.X + 6.8, c.Y), false, false);
+                ctx.LineTo(new Point(c.X - 3.6, c.Y + 6.6), false, false);
             }
             g.Freeze();
             dc.DrawGeometry(brush, null, g);
@@ -338,14 +456,14 @@ public sealed class MediaPage : FrameworkElement
         var g = new StreamGeometry();
         using (var ctx = g.Open())
         {
-            ctx.BeginFigure(new Point(c.X - 5 * dir, c.Y - 5.2), true, true);
-            ctx.LineTo(new Point(c.X + 2.5 * dir, c.Y), false, false);
-            ctx.LineTo(new Point(c.X - 5 * dir, c.Y + 5.2), false, false);
+            ctx.BeginFigure(new Point(c.X - 4.8 * dir, c.Y - 5.0), true, true);
+            ctx.LineTo(new Point(c.X + 2.4 * dir, c.Y), false, false);
+            ctx.LineTo(new Point(c.X - 4.8 * dir, c.Y + 5.0), false, false);
         }
         g.Freeze();
         dc.DrawGeometry(brush, null, g);
         dc.DrawRoundedRectangle(brush, null,
-            RenderKit.SafeRect(forward ? c.X + 3.2 : c.X - 5.2, c.Y - 5.2, 2.0, 10.4), 0.8, 0.8);
+            RenderKit.SafeRect(forward ? c.X + 3.0 : c.X - 5.0, c.Y - 5.0, 2.0, 10.0), 0.8, 0.8);
     }
 
     private static string FormatTime(double sec)

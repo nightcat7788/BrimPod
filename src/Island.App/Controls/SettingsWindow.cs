@@ -138,7 +138,7 @@ public sealed class SettingsWindow : Window
         {
             CornerRadius = new CornerRadius(15),
             Background = Brushes.Transparent,
-            BorderBrush = WithOpacity(Colors.Black, 0.34),
+            BorderBrush = WithOpacity(Colors.Black, _p.IsDark ? 0.34 : 0.14),
             BorderThickness = new Thickness(2),
             Margin = new Thickness(8),
         };
@@ -146,9 +146,10 @@ public sealed class SettingsWindow : Window
         {
             CornerRadius = new CornerRadius(14),
             Background = BrushOf(_p.Surface),
-            BorderBrush = BrushOf(_p.Track),
+            BorderBrush = WithOpacity(_p.Track, _p.IsDark ? 0.85 : 0.72),
             BorderThickness = new Thickness(1),
         };
+        shadowHalo.Resources.Add(typeof(ScrollBar), BuildThinScrollBarStyle());
         shadowHalo.Child = shell;
         var shellGrid = new Grid();
         shellGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });              // 标题栏
@@ -179,20 +180,34 @@ public sealed class SettingsWindow : Window
 
         shellGrid.Children.Add(BuildTitleBar());
 
-        // ---------- 主区：左导航 + 右分页 ----------
-        var main = new Grid { Margin = new Thickness(6, 0, 6, 0) };
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        // ---------- 主区：左导航（独立微底侧栏 + 细分割线） + 右分页 ----------
+        var main = new Grid { Margin = new Thickness(0) };
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(162) });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var navPanel = new StackPanel { Margin = new Thickness(6, 2, 6, 6) };
+        var navPanel = new StackPanel { Margin = new Thickness(10, 6, 10, 8) };
         foreach (var (id, glyph, label) in Nav)
             navPanel.Children.Add(BuildNavItem(id, glyph, label));
-        main.Children.Add(navPanel);
+        var navRail = new Border
+        {
+            Background = WithOpacity(_p.SurfaceAlt, _p.IsDark ? 0.32 : 0.48),
+            BorderBrush = WithOpacity(_p.Track, 0.50),
+            BorderThickness = new Thickness(0, 1, 1, 0),
+            Child = navPanel,
+        };
+        main.Children.Add(navRail);
 
         // 分页容器：按需懒构建各分页，打开设置窗时只构建当前目标页，避免同步触发系统页 schtasks / 网卡枚举 / DPAPI 扫描
-        _pageHost = new Grid { Margin = new Thickness(2, 0, 10, 4) };
-        Grid.SetColumn(_pageHost, 1);
-        main.Children.Add(_pageHost);
+        var pageWrap = new Border
+        {
+            BorderBrush = WithOpacity(_p.Track, 0.50),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(12, 8, 12, 4),
+        };
+        _pageHost = new Grid();
+        pageWrap.Child = _pageHost;
+        Grid.SetColumn(pageWrap, 1);
+        main.Children.Add(pageWrap);
 
         Grid.SetRow(main, 2);
         shellGrid.Children.Add(main);
@@ -369,7 +384,7 @@ public sealed class SettingsWindow : Window
         foreach (var (pid, item) in _navItems)
         {
             bool on = pid == id;
-            item.Background = on ? BrushOf(_p.SurfaceAlt) : Brushes.Transparent;
+            item.Background = on ? WithOpacity(_p.Accent, _p.IsDark ? 0.16 : 0.12) : Brushes.Transparent;
             if (item.Tag is (TextBlock g, TextBlock l, Border dot))
             {
                 g.Foreground = BrushOf(on ? _p.Accent : _p.TextDim);
@@ -390,7 +405,7 @@ public sealed class SettingsWindow : Window
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(16, 10, 16, 12),
         };
-        var dock = new DockPanel();
+        var dock = new DockPanel { LastChildFill = false };
 
         // 左：全部重置（两段确认，防误触）
         var reset = OutlineButton("全部重置", _p.Warning);
@@ -1341,8 +1356,10 @@ public sealed class SettingsWindow : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            Background = WithOpacity(_p.SurfaceAlt, 0.55),
+            CornerRadius = new CornerRadius(12),
+            Background = WithOpacity(_p.SurfaceAlt, _p.IsDark ? 0.64 : 0.86),
+            BorderBrush = WithOpacity(_p.Track, _p.IsDark ? 0.58 : 0.72),
+            BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 0, 12),
             Child = inner,
         };
@@ -1365,8 +1382,8 @@ public sealed class SettingsWindow : Window
     {
         var dock = new DockPanel
         {
-            Margin = new Thickness(0, 4, 0, last ? 0 : 4),
-            MinHeight = 32,
+            Margin = new Thickness(0, 5, 0, 5),
+            MinHeight = 30,
         };
         var tb = new TextBlock
         {
@@ -1378,7 +1395,53 @@ public sealed class SettingsWindow : Window
         control.VerticalAlignment = VerticalAlignment.Center;
         dock.Children.Add(tb);
         dock.Children.Add(control);
-        return dock;
+        if (last) return dock;
+        return new Border
+        {
+            BorderBrush = WithOpacity(_p.Track, _p.IsDark ? 0.34 : 0.48),
+            BorderThickness = new Thickness(0, 0, 0, 0.75),
+            Child = dock,
+        };
+    }
+
+    /// <summary>5px 圆角细滚动条样式（与展开面板视觉统一，告别系统 17px 灰色粗滚动条）。</summary>
+    private Style BuildThinScrollBarStyle()
+    {
+        string thumbColor = _p.IsDark ? "#4DFFFFFF" : "#3D000000";
+        string thumbHover = _p.IsDark ? "#80FFFFFF" : "#66000000";
+        string xaml = $@"
+<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+       xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
+       TargetType=""ScrollBar"">
+    <Setter Property=""Width"" Value=""6""/>
+    <Setter Property=""MinWidth"" Value=""6""/>
+    <Setter Property=""Background"" Value=""Transparent""/>
+    <Setter Property=""Template"">
+        <Setter.Value>
+            <ControlTemplate TargetType=""ScrollBar"">
+                <Grid Background=""Transparent"">
+                    <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
+                        <Track.Thumb>
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType=""Thumb"">
+                                        <Border x:Name=""bar"" CornerRadius=""3"" Margin=""0.5,2"" Background=""{thumbColor}""/>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property=""IsMouseOver"" Value=""True"">
+                                                <Setter TargetName=""bar"" Property=""Background"" Value=""{thumbHover}""/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track.Thumb>
+                    </Track>
+                </Grid>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>";
+        return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
     }
 
     private FrameworkElement ToggleRow(string label, bool current, Action<bool> apply, bool last = false)
