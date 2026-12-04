@@ -51,6 +51,7 @@ public partial class ExpandedPanel : UserControl
     private readonly DispatcherTimer _clock;
 
     public int CurrentPageIndex { get; private set; }
+    public Island.App.Themes.Palette CurrentPalette { get; set; } = Island.App.Themes.Palette.Dark;
 
     public MonitorPage Monitor => monitorPage;
     public AiQuotaPage AiQuotaView => aiQuotaPage;
@@ -205,7 +206,7 @@ public partial class ExpandedPanel : UserControl
         {
             try
             {
-                var preview = new ImagePreviewWindow(png, row.Preview);
+                var preview = new ImagePreviewWindow(png, row.Preview, CurrentPalette);
                 preview.Show();
                 shelfHint.Text = "已打开图片大图预览（按 Esc 关闭）";
             }
@@ -228,6 +229,7 @@ public partial class ExpandedPanel : UserControl
         if (sender is not FrameworkElement { DataContext: PanelData.ClipboardRow row } fe) return;
         // 对齐 macOS 版剪贴板右键菜单：复制 / 查看详情(或查看大图) / 标记常驻 / 删除
         var cm = new ContextMenu();
+        FluentChrome.ApplyContextMenuTheme(cm, CurrentPalette);
         var miCopy = new MenuItem { Header = "复制回剪贴板" };
         miCopy.Click += (_, _) =>
         {
@@ -243,9 +245,9 @@ public partial class ExpandedPanel : UserControl
             try
             {
                 if (row.IsImage && row.Raw.ImagePng is { Length: > 0 } png)
-                    new ImagePreviewWindow(png, row.Preview).Show();
+                    new ImagePreviewWindow(png, row.Preview, CurrentPalette).Show();
                 else
-                    new ClipDetailWindow(row.Raw).Show();
+                    new ClipDetailWindow(row.Raw, CurrentPalette).Show();
             }
             catch { }
         };

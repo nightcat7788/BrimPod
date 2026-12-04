@@ -15,11 +15,11 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.3.5 —— 媒体页/AI 额度页/设备电量页/设置中心统一 Bento & Fluent UI 升级 -->
-    <Version>1.3.5</Version>
+    <!-- 语义化版本：1.3.6 —— 二级弹窗/右键菜单全主题统一、WinEvent 瞬时全屏隐藏、灵动瞬态通知、检查更新与双端自动打包 -->
+    <Version>1.3.6</Version>
     <!-- 程序集版本：只取主次版本（1.3.0.0），补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.3.0.0</AssemblyVersion>
-    <FileVersion>1.3.5.0</FileVersion>
-    <InformationalVersion>1.3.5</InformationalVersion>
+    <FileVersion>1.3.6.0</FileVersion>
+    <InformationalVersion>1.3.6</InformationalVersion>
   </PropertyGroup>
 </Project>

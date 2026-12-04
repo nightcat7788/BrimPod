@@ -44,6 +44,15 @@ public partial class IslandWindow : Window
     // 鼠标持续移动时 tick 最迟到 3.5 秒才来，悬停展开/收起会明显迟滞 → 改用 PromptTimer
     private readonly PromptTimer _pointerTrack;
     private readonly DispatcherTimer _fullscreenCheck;
+    // WinEvent 前台切换瞬时钩子：必须由实例字段强引用委托，防止 GC 回收引发原生回调崩溃
+    private readonly WinEventDelegate _winEventProc;
+    private IntPtr _winEventHookFg;
+    private IntPtr _winEventHookMove;
+    private int _fgCheckPending;
+    private bool _wasActivityActive;
+    private string _lastActivityTrackKey = "";
+    private readonly HashSet<string> _alertedLowPeripherals = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _alertedQuotaKeys = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _cycleTimer;
     private readonly DispatcherTimer _weatherTimer;
     private readonly DispatcherTimer _islandSwitchTimer;
@@ -165,7 +174,9 @@ public partial class IslandWindow : Window
         _pointerTrack = new PromptTimer(Dispatcher, TimeSpan.FromMilliseconds(30));
         _pointerTrack.Tick += PointerTrack_Tick;
 
-        _fullscreenCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _winEventProc = OnWinEventCallback;
+        // 前台切换已由 SetWinEventHook (<16ms) 实时驱动，定时器退居 2.5s 低频兜底（覆盖同句柄内 D3D 独占状态切换）
+        _fullscreenCheck = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2.5) };
         _fullscreenCheck.Tick += (_, _) => UpdateFullscreenHidden();
 
         // 天气：首帧后异步预热 + 每 30 分钟刷新（不在窗口构造期抢占网络/CPU）
@@ -243,6 +254,12 @@ public partial class IslandWindow : Window
         RegisterHotKey(hwnd, HotkeyToggleId, MOD_CTRL | MOD_ALT, 0x20 /* VK_SPACE：展开/收起 */);
         RegisterHotKey(hwnd, HotkeyViewId, MOD_CTRL | MOD_ALT, 0x44 /* VK_D：切换收起样式 */);
         RegisterHotKey(hwnd, HotkeyPageId, MOD_CTRL | MOD_ALT, 0x53 /* VK_S：切换展开页签 */);
+        _winEventHookFg = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+            _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        _winEventHookMove = SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero,
+            _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         // 常驻展开模式在此定位展开尺寸；其余模式在 OnLoaded 直接一步定位紧凑胶囊，避免启动期无谓分配大尺寸分层表面
         if (_settings.ExpandMode == "always")
             PositionOnEdge();
@@ -416,6 +433,8 @@ public partial class IslandWindow : Window
             UnregisterHotKey(hwnd, HotkeyViewId);
             UnregisterHotKey(hwnd, HotkeyPageId);
         }
+        if (_winEventHookFg != IntPtr.Zero) { UnhookWinEvent(_winEventHookFg); _winEventHookFg = IntPtr.Zero; }
+        if (_winEventHookMove != IntPtr.Zero) { UnhookWinEvent(_winEventHookMove); _winEventHookMove = IntPtr.Zero; }
         _frame.Stop(); _fullscreenCheck.Stop();
         _cycleTimer.Stop(); _weatherTimer.Stop();
         _islandSwitchTimer.Stop(); _displayFollowTimer.Stop(); _selfTrimTimer.Stop();
@@ -524,6 +543,16 @@ public partial class IslandWindow : Window
         bool moving = !_bodyW.AtRest || !_bodyH.AtRest || !_open.AtRest || !_neckStrength.AtRest ||
                       !_squash.AtRest || !_drip.AtRest;
         bool activity = islandCanvas.Activity is { } a && DateTime.Now < a.Until;
+        if (activity != _wasActivityActive)
+        {
+            _wasActivityActive = activity;
+            if (!_expanded)
+            {
+                _lastAutoW = -1;
+                ApplyAutoCollapsedWidth();
+                moving = !_bodyW.AtRest || !_bodyH.AtRest;
+            }
+        }
         string compactView = islandCanvas.CompactView;
         bool petFrames = !_expanded && compactView == "pet";
         bool wantMedia = (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MediaPageIndex)
@@ -854,6 +883,38 @@ public partial class IslandWindow : Window
             }
             if (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
                 expandedPanel.AiQuotaView.InvalidateVisual();
+
+            // 首次触及 90% 额度红线时在收起态弹出一次 3.5 秒灵动瞬态提示
+            if (!_expanded)
+            {
+                foreach (var snap in snaps)
+                {
+                    foreach (var w in snap.Windows)
+                    {
+                        double? used = w.ComputeUsedPercent(snap.Config.TargetAmount);
+                        string key = $"{snap.Config.Id}|{w.Key}";
+                        if (used is >= 90.0)
+                        {
+                            if (_alertedQuotaKeys.Add(key))
+                            {
+                                ShowLiveActivity(new ActivityView
+                                {
+                                    Kind = "quota",
+                                    Label = $"{snap.Config.EffectiveName} {w.Title}",
+                                    Value = Math.Clamp(used.Value / 100.0, 0.05, 1.0),
+                                    RightText = $"{used.Value:0}%",
+                                    RequiredWidth = 264,
+                                    Until = DateTime.Now.AddSeconds(3.5),
+                                });
+                            }
+                        }
+                        else if (used is < 85.0)
+                        {
+                            _alertedQuotaKeys.Remove(key);
+                        }
+                    }
+                }
+            }
         }));
     }
 
@@ -1209,6 +1270,28 @@ public partial class IslandWindow : Window
                 ApplyAutoCollapsedWidth();
                 islandCanvas.InvalidateVisual();
             }
+            string trackKey = m.HasMedia ? $"{m.Title}|{m.Artist}" : "";
+            if (!string.IsNullOrEmpty(trackKey) && trackKey != _lastActivityTrackKey)
+            {
+                bool hadPrev = !string.IsNullOrEmpty(_lastActivityTrackKey);
+                _lastActivityTrackKey = trackKey;
+                if (hadPrev && !_expanded && islandCanvas.CompactView != "media" && m.IsPlaying)
+                {
+                    ShowLiveActivity(new ActivityView
+                    {
+                        Kind = "music",
+                        Label = m.Title,
+                        Subtitle = m.Artist,
+                        CustomTint = m.AccentColor,
+                        RequiredWidth = 268,
+                        Until = DateTime.Now.AddSeconds(2.6),
+                    });
+                }
+            }
+            else if (string.IsNullOrEmpty(trackKey))
+            {
+                _lastActivityTrackKey = "";
+            }
         }));
     }
 
@@ -1227,6 +1310,34 @@ public partial class IslandWindow : Window
             {
                 ApplyAutoCollapsedWidth();
                 islandCanvas.InvalidateVisual();
+            }
+
+            // 无线外设首次跌破 20% 电量时弹出 3.5 秒灵动瞬态提示
+            if (!_expanded)
+            {
+                foreach (var d in Services.DeviceService.Snapshot)
+                {
+                    if (d.Kind == "battery") continue;
+                    if (!d.Charging && d.Percent is >= 0 and <= 20)
+                    {
+                        if (_alertedLowPeripherals.Add(d.Name))
+                        {
+                            ShowLiveActivity(new ActivityView
+                            {
+                                Kind = "battery",
+                                Label = d.Name,
+                                Value = Math.Clamp(d.Percent / 100.0, 0.04, 1.0),
+                                RightText = $"{d.Percent}%",
+                                RequiredWidth = 256,
+                                Until = DateTime.Now.AddSeconds(3.5),
+                            });
+                        }
+                    }
+                    else if (d.Charging || d.Percent > 25)
+                    {
+                        _alertedLowPeripherals.Remove(d.Name);
+                    }
+                }
             }
         }));
     }
@@ -1427,16 +1538,16 @@ public partial class IslandWindow : Window
                 && (DateTime.Now - _lastBatteryAlert).TotalMinutes >= 5)
             {
                 _lastBatteryAlert = DateTime.Now;
-                islandCanvas.Activity = new ActivityView
+                ShowLiveActivity(new ActivityView
                 {
-                    Kind = "temp",
-                    Label = "低电",
+                    Kind = "battery",
+                    Label = "本机低电",
                     Value = Math.Clamp(bpVal / 100.0, 0.04, 1.0),
                     RightText = $"{Math.Round(bpVal)}%",
+                    RequiredWidth = 244,
                     Until = DateTime.Now.AddSeconds(4),
-                };
+                });
                 islandCanvas.Pet.React("surprise");
-                islandCanvas.InvalidateVisual();
                 return;
             }
         }
@@ -1450,15 +1561,29 @@ public partial class IslandWindow : Window
         if (hot is null) return;
         if ((DateTime.Now - _lastTempAlert).TotalSeconds < 60) return;   // 每分钟最多提醒一次
         _lastTempAlert = DateTime.Now;
-        islandCanvas.Activity = new ActivityView
+        ShowLiveActivity(new ActivityView
         {
             Kind = "temp",
-            Label = "高温",
+            Label = "高温告警",
             Value = Math.Min(1, hot.Value / 110),
             RightText = $"{Math.Round(hot.Value)}°",
+            RequiredWidth = 244,
             Until = DateTime.Now.AddSeconds(4),
-        };
+        });
         islandCanvas.Pet.React("surprise");
+    }
+
+    /// <summary>统一触发收起态灵动瞬态通知，自动将小胶囊弹簧撑开至所需宽度并在到期后回弹。</summary>
+    private void ShowLiveActivity(ActivityView act)
+    {
+        islandCanvas.Activity = act;
+        _wasActivityActive = true;
+        if (!_expanded)
+        {
+            _lastAutoW = -1;
+            ApplyAutoCollapsedWidth();
+        }
+        WakeAnimation();
         islandCanvas.InvalidateVisual();
     }
 
@@ -1500,14 +1625,14 @@ public partial class IslandWindow : Window
             {
                 act.Value = vol; act.Muted = muted;
                 act.Until = DateTime.Now.AddSeconds(1.8);
+                WakeAnimation();
+                islandCanvas.InvalidateVisual();
             }
             else
             {
-                islandCanvas.Activity = new ActivityView { Value = vol, Muted = muted };
+                ShowLiveActivity(new ActivityView { Value = vol, Muted = muted, RequiredWidth = 228 });
             }
             if (_panelData is { } pd) { pd.VolumeValue = vol; pd.IsMuted = muted; }
-            WakeAnimation();
-            islandCanvas.InvalidateVisual();
         }));
     }
 
@@ -1728,6 +1853,19 @@ public partial class IslandWindow : Window
               _settings.DecorNotch && _settings.Edge == "top" ? 32 : 30),
     };
 
+    private void OnWinEventCallback(
+        IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (idObject != 0) return; // OBJID_WINDOW == 0，忽略子控件事件
+        if (System.Threading.Interlocked.Exchange(ref _fgCheckPending, 1) != 0) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+        {
+            System.Threading.Interlocked.Exchange(ref _fgCheckPending, 0);
+            if (IsLoaded) UpdateFullscreenHidden();
+        }));
+    }
+
     private void UpdateFullscreenHidden()
     {
         // 长期显示：全屏/最大化都不隐藏不缩条；仅在 window 收起视图时才需探测前台窗口（避免每秒空跑 6 次 Win32 调用与强制重绘）
@@ -1798,6 +1936,8 @@ public partial class IslandWindow : Window
             : islandCanvas.HasMeasuredCompact
                 ? Math.Clamp(islandCanvas.CompactContentWidth, minW, fix.Width)
                 : fix.Width;
+        if (islandCanvas.Activity is { } act && DateTime.Now < act.Until)
+            return (Math.Max(w, act.RequiredWidth), Math.Max(fix.Height, 38));
         return (w, fix.Height);
     }
 
@@ -1863,6 +2003,7 @@ public partial class IslandWindow : Window
     private void ApplyPalette(Palette pal)
     {
         _palette = pal;
+        expandedPanel.CurrentPalette = _palette;
         if (IsLoaded)
         {
             islandCanvas.Palette = _palette;

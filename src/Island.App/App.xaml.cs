@@ -384,6 +384,7 @@ public partial class App : Application
 
         menu.Opened += (_, _) =>
         {
+            Island.App.Controls.FluentChrome.ApplyContextMenuTheme(menu, ResolvePalette());
             string cur = _island?.CurrentCompactView ?? _settings.CompactView;
             foreach (var (id, item) in viewEntries)
                 item.IsChecked = cur == id;
@@ -425,7 +426,7 @@ public partial class App : Application
             SetMonitorInterval = ms => _island?.SetMonitorInterval(ms),
             SetPreferredNic = id => _island?.SetPreferredNic(id),
             GetHardwareSummary = () => _island?.GetHardwareSummary() ?? "",
-            PromptCity = PromptCity,
+            PromptCity = () => PromptCity(palette),
             AiQuota = _island?.AiQuota,
             AiSecrets = _island?.AiSecrets,
             ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
@@ -529,56 +530,71 @@ public partial class App : Application
         return item;
     }
 
-    /// <summary>自定义城市输入对话框（支持中文/英文城市名，走 Open-Meteo 地理编码）。</summary>
-    private static string? PromptCity()
+    /// <summary>自定义城市输入对话框（无边框圆角 Bento 迷你对话框，支持中文/英文城市名）。</summary>
+    private static string? PromptCity(Island.App.Themes.Palette p)
     {
         var win = new System.Windows.Window
         {
-            Title = "自定义天气城市",
-            Width = 320, Height = 150,
+            Width = 348, Height = 192,
             WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen,
-            ResizeMode = System.Windows.ResizeMode.NoResize,
             Topmost = true,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(28, 30, 38)),
+        };
+        var hint = new System.Windows.Controls.TextBlock
+        {
+            Text = "输入中文或英文城市名（如：成都 / Hangzhou）",
+            FontSize = 11.5,
+            Foreground = Island.App.Controls.RenderKit.BrushOf(p.TextDim),
+            Margin = new Thickness(16, 12, 16, 6),
         };
         var tb = new System.Windows.Controls.TextBox
         {
-            Margin = new Thickness(16, 14, 16, 0),
-            Height = 30, FontSize = 14,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(40, 43, 54)),
-            Foreground = System.Windows.Media.Brushes.White,
+            Height = 32, FontSize = 13.5,
+            Background = System.Windows.Media.Brushes.Transparent,
+            Foreground = Island.App.Controls.RenderKit.BrushOf(p.Text),
+            CaretBrush = Island.App.Controls.RenderKit.BrushOf(p.Accent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(8, 4, 8, 4),
-            ToolTip = "输入城市名（中文或英文），如：成都 / Hangzhou",
+            Padding = new Thickness(8, 5, 8, 5),
+        };
+        var tbWrap = new System.Windows.Controls.Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Island.App.Controls.RenderKit.Faint(p.SurfaceAlt, p.IsDark ? 0.85 : 0.95),
+            BorderBrush = Island.App.Controls.RenderKit.Faint(p.Track, 0.75),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(16, 0, 16, 8),
+            Child = tb,
         };
         string? result = null;
-        var ok = new System.Windows.Controls.Button
-        {
-            Content = "确定", Width = 72, Height = 28, IsDefault = true,
-            Margin = new Thickness(0, 12, 12, 0), HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-        };
-        var cancel = new System.Windows.Controls.Button
-        {
-            Content = "取消", Width = 72, Height = 28, IsCancel = true,
-            Margin = new Thickness(0, 12, 16, 0), HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-        };
+        var cancel = Island.App.Controls.FluentChrome.PillButton("取消", p);
+        cancel.Width = 74;
+        cancel.Margin = new Thickness(0, 0, 8, 0);
+        cancel.IsCancel = true;
+        cancel.Click += (_, _) => win.Close();
+
+        var ok = Island.App.Controls.FluentChrome.PillButton("确定", p, primary: true);
+        ok.Width = 78;
+        ok.IsDefault = true;
         ok.Click += (_, _) =>
         {
             string t = tb.Text.Trim();
             if (t.Length > 0) { result = t; win.Close(); }
             else tb.Focus();
         };
-        var btnPanel = new System.Windows.Controls.StackPanel
+
+        var footer = new System.Windows.Controls.StackPanel
         {
             Orientation = System.Windows.Controls.Orientation.Horizontal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
         };
-        btnPanel.Children.Add(cancel);
-        btnPanel.Children.Add(ok);
-        var root = new System.Windows.Controls.StackPanel();
-        root.Children.Add(tb);
-        root.Children.Add(btnPanel);
-        win.Content = root;
+        footer.Children.Add(cancel);
+        footer.Children.Add(ok);
+
+        var body = new System.Windows.Controls.StackPanel();
+        body.Children.Add(hint);
+        body.Children.Add(tbWrap);
+
+        Island.App.Controls.FluentChrome.ApplyBentoWindow(win, "自定义天气城市", p, body, footer, resizable: false);
+        win.Loaded += (_, _) => tb.Focus();
         win.ShowDialog();
         return result;
     }

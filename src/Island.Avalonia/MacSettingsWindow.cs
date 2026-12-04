@@ -449,6 +449,48 @@ public sealed class MacSettingsWindow : Window
         stack.Children.Add(Section("剪贴板与天气", content));
         stack.Children.Add(Section("全局快捷键与手势", hotkeys));
 
+        // 版本与按需更新检测（与 Windows 版共享 UpdateChecker）
+        var updPanel = new StackPanel { Spacing = 8 };
+        var updLabel = new TextBlock
+        {
+            Text = $"当前版本 v{Island.App.Services.Settings.AppVersion}",
+            FontSize = 12,
+            Foreground = fg,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        string macRelUrl = UpdateChecker.ReleasesPageUrl;
+        var macOpenBtn = new Button { Content = "前往下载", Margin = new Thickness(6, 0, 0, 0), IsVisible = false };
+        macOpenBtn.Click += (_, _) =>
+        {
+            if (!UpdateChecker.IsSafeOfficialReleaseUrl(macRelUrl) && macRelUrl != UpdateChecker.ReleasesPageUrl) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("open", macRelUrl) { UseShellExecute = false });
+            }
+            catch { }
+        };
+        var macCheckBtn = new Button { Content = "检查更新" };
+        macCheckBtn.Click += async (_, _) =>
+        {
+            macCheckBtn.IsEnabled = false;
+            updLabel.Text = "正在连接 GitHub 检查最新版本…";
+            var res = await UpdateChecker.CheckLatestAsync(Island.App.Services.Settings.AppVersion);
+            macRelUrl = res.ReleaseUrl;
+            updLabel.Text = res.Message;
+            macOpenBtn.Content = res.HasUpdate ? $"下载 v{res.LatestVersion}" : "查看发布页";
+            macOpenBtn.IsVisible = res.HasUpdate || !res.Success;
+            macCheckBtn.IsEnabled = true;
+        };
+        var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        updBtns.Children.Add(macCheckBtn);
+        updBtns.Children.Add(macOpenBtn);
+        var updRow = new DockPanel();
+        DockPanel.SetDock(updBtns, Dock.Right);
+        updRow.Children.Add(updBtns);
+        updRow.Children.Add(updLabel);
+        updPanel.Children.Add(updRow);
+        stack.Children.Add(Section("版本与更新", updPanel));
+
         var closeBtn = new Button
         {
             Content = "完成",

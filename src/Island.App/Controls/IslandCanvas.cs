@@ -393,18 +393,64 @@ public sealed class IslandCanvas : FrameworkElement
     private void DrawActivity(DrawingContext dc, Palette pal, Rect r, double cy, ActivityView act)
     {
         double ppd = Ppd;
-        var tint = act.Kind == "temp" ? pal.Up : pal.Accent;
+        Color tint = act.Kind switch
+        {
+            "temp" or "battery" => pal.Up,
+            "quota" => pal.Warning,
+            "music" => act.CustomTint ?? pal.Accent,
+            _ => pal.Accent,
+        };
+
+        // 左侧彩色圆章 + 图标/短标
+        Point badgeC = new(r.X + 20, cy);
+        dc.DrawEllipse(Faint(tint, pal.IsDark ? 0.24 : 0.16), PenOf(tint, 0.8, 0.45), badgeC, 12, 12);
+        string badgeGlyph = act.Kind switch
+        {
+            "volume" => act.Muted ? "✕" : "♪",
+            "music" => "♫",
+            "battery" => "⚡",
+            "temp" => "!",
+            "quota" => "◈",
+            _ => "●",
+        };
+        var gFt = Text(badgeGlyph, 10.5, tint, true, ppd);
+        dc.DrawText(gFt, new Point(badgeC.X - gFt.Width / 2, cy - gFt.Height / 2));
+
+        double leftX = r.X + 38;
+        // 曲目/通知双段式（歌名 + 歌手）
+        if (!string.IsNullOrWhiteSpace(act.Subtitle))
+        {
+            double avail = Math.Max(40, r.Right - 14 - leftX);
+            var titleFt = Trimmed(act.Label, 11.5, pal.Text, avail * 0.62, true, ppd);
+            dc.DrawText(titleFt, new Point(leftX, cy - titleFt.Height / 2));
+            double subX = leftX + titleFt.WidthIncludingTrailingWhitespace + 6;
+            double subAvail = Math.Max(0, r.Right - 14 - subX);
+            if (subAvail > 24)
+            {
+                var subFt = Trimmed(act.Subtitle!, 10.5, pal.TextDim, subAvail, false, ppd);
+                dc.DrawText(subFt, new Point(subX, cy - subFt.Height / 2));
+            }
+            return;
+        }
+
         string label = act.Kind == "volume" ? (act.Muted ? "静音" : "音量") : act.Label;
-        dc.DrawEllipse(Faint(tint, 0.25), null, new Point(r.X + 22, cy), 13, 13);
-        var glyph = Text(label, 9, pal.Text, ppd: ppd);
-        dc.DrawText(glyph, new Point(r.X + 22 - glyph.Width / 2, cy - glyph.Height / 2));
-        double x = r.X + 44, w = Math.Max(0, r.Width - 70 - 44);
-        var enter = Easing.EaseOut((DateTime.Now - act.Start).TotalSeconds / 0.3);
-        double filled = Math.Min(Math.Max(4, w * act.Value * enter), w);
-        dc.DrawRoundedRectangle(BrushOf(pal.SurfaceAlt), null, RenderKit.SafeRect(x, cy - 3, w, 6), 3, 3);
-        dc.DrawRoundedRectangle(BrushOf(pal.Text), null, RenderKit.SafeRect(x, cy - 3, filled, 6), 3, 3);
-        var pct = Text(act.RightText ?? $"{Math.Round(act.Value * 100)}", 12, pal.Text, true, ppd);
-        dc.DrawText(pct, new Point(r.Right - 14 - pct.Width, cy - pct.Height / 2));
+        var lblFt = Text(label, 10.5, pal.TextDim, true, ppd);
+        dc.DrawText(lblFt, new Point(leftX, cy - lblFt.Height / 2));
+
+        var pct = Text(act.RightText ?? $"{Math.Round(act.Value * 100)}%", 11.5, act.Muted ? pal.TextDim : pal.Text, true, ppd);
+        double rightX = r.Right - 14 - pct.Width;
+        dc.DrawText(pct, new Point(rightX, cy - pct.Height / 2));
+
+        double barX = leftX + lblFt.WidthIncludingTrailingWhitespace + 8;
+        double barW = Math.Max(0, rightX - 8 - barX);
+        if (barW >= 24)
+        {
+            var enter = Easing.EaseOut((DateTime.Now - act.Start).TotalSeconds / 0.26);
+            double filled = act.Muted ? 0 : Math.Min(Math.Max(4, barW * Math.Clamp(act.Value, 0, 1) * enter), barW);
+            dc.DrawRoundedRectangle(Faint(pal.Track, pal.IsDark ? 0.85 : 0.9), null, RenderKit.SafeRect(barX, cy - 2.75, barW, 5.5), 2.75, 2.75);
+            if (filled > 0.5)
+                dc.DrawRoundedRectangle(BrushOf(tint), null, RenderKit.SafeRect(barX, cy - 2.75, filled, 5.5), 2.75, 2.75);
+        }
     }
 
     public double CompactContentWidth { get; private set; }
@@ -1837,12 +1883,15 @@ public sealed class IslandCanvas : FrameworkElement
     }
 }
 
-/// <summary>收起态临时活动（音量指示 / 高温告警等，参考 BrimDeck compact-alert）。</summary>
+/// <summary>收起态灵动瞬态通知（音量调节 / 切歌 / 高温 / 外设低电 / AI 额度告警）。</summary>
 public sealed record ActivityView
 {
     public string Kind { get; init; } = "volume";
     public string Label { get; init; } = "音量";
+    public string? Subtitle { get; init; }
     public string? RightText { get; init; }
+    public Color? CustomTint { get; init; }
+    public double RequiredWidth { get; init; } = 228;
     public double Value { get; set; }
     public bool Muted { get; set; }
     public DateTime Start { get; set; } = DateTime.Now;

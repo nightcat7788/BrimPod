@@ -1,4 +1,4 @@
-name: Release & SignPath Code Signing
+name: Release & Multi-Platform Packaging
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.1.9)'
+        description: 'Release tag (e.g. v1.3.6)'
         required: true
         type: string
 
@@ -15,10 +15,9 @@ permissions:
   contents: write
 
 jobs:
-  build-and-sign:
+  build-windows:
     runs-on: windows-latest
     env:
-      # 放在 job 级：step 自己的 env 在该 step 的 if 求值时还不可用，原写法会让签名步骤永远被跳过
       HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - name: Checkout
@@ -32,7 +31,7 @@ jobs:
           $version = $tag.TrimStart('v')
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Building release $tag (version $version)"
+          Write-Host "Building Windows release $tag (version $version)"
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -56,12 +55,9 @@ jobs:
           $outDir = "publish\unsigned"
           New-Item -ItemType Directory -Force -Path $outDir, $stagePortable | Out-Null
 
-          # 不能加 --no-restore：上一步的 solution restore 不带 RID，assets 里没有
-          # net8.0-windows10.0.19041.0/win-x64 目标 → NETSDK1047（v1.2.0 三次发布失败的原因）
           dotnet publish src\Island.App\Island.App.csproj -c Release -r win-x64 --self-contained true --nologo -o $pubDir
-          Get-ChildItem $pubDir -Include '*.pdb','inpout*.dll','LhmProbe*' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem $pubDir -Include '*.pdb','inpout*.dll','LhmProbe*','*.sys' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
 
-          # Portable zip
           Copy-Item "$pubDir\*" $stagePortable -Recurse -Force
           Copy-Item "packaging\win-portable\*" $stagePortable -Recurse -Force
           Copy-Item "THIRD-PARTY-NOTICES.txt" $stagePortable -Force
@@ -72,7 +68,6 @@ jobs:
             [System.IO.Compression.CompressionLevel]::Optimal,
             $false)
 
-          # Inno Setup Installer (pre-installed on GitHub windows-latest runners)
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
           if (-not $iscc) {
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -101,17 +96,14 @@ jobs:
           output-artifact-directory: publish/signed
           wait-for-completion: true
 
-      - name: Prepare Final Release Assets & SHA256SUMS
+      - name: Stage Final Windows Assets
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ver = "${{ steps.ver.outputs.version }}"
-          $finalDir = "publish\final"
+          $finalDir = "publish\win-final"
           New-Item -ItemType Directory -Force -Path $finalDir | Out-Null
 
           if (Test-Path "publish\signed") {
-            Write-Host "Using SignPath-signed artifacts."
-            # SignPath returns a zip or signed files inside publish/signed
             $signedZips = Get-ChildItem "publish\signed" -Filter '*.zip' -File
             if ($signedZips.Count -eq 1 -and $signedZips[0].Name -notlike "MyIsland-*") {
               Expand-Archive -Path $signedZips[0].FullName -DestinationPath $finalDir -Force
@@ -119,30 +111,104 @@ jobs:
               Copy-Item "publish\signed\*" $finalDir -Recurse -Force
             }
           } else {
-            Write-Host "::notice::SIGNPATH_API_TOKEN / SIGNPATH_ORGANIZATION_ID not configured yet; using unsigned artifacts."
             Copy-Item "publish\unsigned\*" $finalDir -Recurse -Force
           }
 
-          $files = Get-ChildItem $finalDir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $lines | Set-Content (Join-Path $finalDir 'SHA256SUMS.txt') -Encoding UTF8
-          Get-Content (Join-Path $finalDir 'SHA256SUMS.txt')
+      - name: Upload Final Windows Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: publish/win-final/*
+          retention-days: 7
 
-      - name: Extract Release Notes from CHANGELOG
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Building macOS ARM64 release $TAG (version $VER)"
+
+      - name: Setup .NET 8 (arm64)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build MyIsland.app & Zip (Apple Silicon Native)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          # 防 CRLF 换行破坏 bash 脚本执行
+          find packaging/macos tools -name "*.sh" -exec sed -i '' $'s/\r$//' {} +
+          chmod +x packaging/macos/*.sh tools/display-tools/build.sh
+
+          bash packaging/macos/publish.sh publish/osx-arm64
+          bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
+
+          mkdir -p publish/macos-final
+          ditto -c -k --sequesterRsrc --keepParent \
+            "publish/osx-arm64/MyIsland.app" \
+            "publish/macos-final/MyIsland-${VER}-macos-arm64.zip"
+          ls -lh "publish/macos-final/MyIsland-${VER}-macos-arm64.zip"
+
+      - name: Upload Final macOS Release Asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: publish/macos-final/*
+          retention-days: 7
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Version & Extract Release Notes
+        id: ver
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
           $notes = "MyIsland v$ver"
           if (Test-Path CHANGELOG.md) {
             $text = Get-Content CHANGELOG.md -Raw -Encoding UTF8
             $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($ver))\][^\n]*\n(.*?)(?=^## \[|\z)")
             if ($m.Success) { $notes = $m.Groups[1].Value.Trim() }
-            else { Write-Host "::warning::CHANGELOG.md has no section for $ver" }
           }
           $notes | Set-Content release-notes.md -Encoding UTF8
+
+      - name: Download All Platform Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-raw
+
+      - name: Consolidate Assets & Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp dist-raw/release-windows/* dist/
+          cp dist-raw/release-macos/* dist/
+          (cd dist && sha256sum MyIsland-* | sort -k2 > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -151,4 +217,4 @@ jobs:
           name: MyIsland ${{ steps.ver.outputs.tag }}
           body_path: release-notes.md
           make_latest: true
-          files: publish/final/*
+          files: dist/*

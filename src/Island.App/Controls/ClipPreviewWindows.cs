@@ -7,61 +7,73 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Island.App.Services;
+using Island.App.Themes;
 
 namespace Island.App.Controls;
 
 /// <summary>
-/// 剪贴板条目的「查看详情」弹窗（对齐 macOS 版 ClipDetailWindow）：
-/// 展示类型、时间、行数、字符数/大小、常驻状态及完整等宽正文，支持一键复制与 Esc 关闭。
+/// 剪贴板条目的「查看详情」弹窗（Bento 可缩放无边框窗口，自动跟随深浅主题）：
+/// 顶部胶囊元数据卡片 + 6px 细滚动条等宽正文框 + 一键复制与 Esc 关闭。
 /// </summary>
 public sealed class ClipDetailWindow : Window
 {
-    public ClipDetailWindow(ClipboardItem item)
+    public ClipDetailWindow(ClipboardItem item, Palette? palette = null)
     {
-        Title = "剪贴板详情";
+        var p = palette ?? Palette.Dark;
         Width = 720;
         Height = 520;
-        MinWidth = 400;
-        MinHeight = 260;
+        MinWidth = 420;
+        MinHeight = 280;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(28, 28, 32));
-        Foreground = Brushes.White;
-        FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
 
-        var meta = new WrapPanel { Margin = new Thickness(16, 12, 16, 0) };
-        void AddMeta(string label, string value)
+        var meta = new WrapPanel { Margin = new Thickness(16, 12, 16, 4) };
+        void AddMeta(string label, string value, bool highlight = false)
         {
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 20, 6) };
-            sp.Children.Add(new TextBlock
+            var pill = new Border
             {
-                Text = label,
+                CornerRadius = new CornerRadius(8),
+                Background = highlight
+                    ? RenderKit.Faint(p.Accent, p.IsDark ? 0.16 : 0.10)
+                    : RenderKit.Faint(p.SurfaceAlt, p.IsDark ? 0.72 : 0.88),
+                BorderBrush = RenderKit.Faint(highlight ? p.Accent : p.Track, 0.55),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 0, 8, 6),
+            };
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new TextBlock
+            {
+                Text = label + " ",
                 FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x8E, 0x92, 0xA0)),
+                Foreground = RenderKit.BrushOf(p.TextDim),
+                VerticalAlignment = VerticalAlignment.Center,
             });
-            sp.Children.Add(new TextBlock
+            row.Children.Add(new TextBlock
             {
                 Text = value,
-                FontSize = 13,
+                FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White,
+                Foreground = RenderKit.BrushOf(highlight ? p.Accent : p.Text),
+                VerticalAlignment = VerticalAlignment.Center,
             });
-            meta.Children.Add(sp);
+            pill.Child = row;
+            meta.Children.Add(pill);
         }
 
         AddMeta("类型", CategoryLabel(item.Category));
-        AddMeta("复制时间", item.At.ToString("yyyy-MM-dd HH:mm:ss"));
+        AddMeta("时间", item.At.ToString("yyyy-MM-dd HH:mm:ss"));
         if (item.Category == "image" && item.ImagePng is { Length: > 0 } png)
         {
-            AddMeta("图片大小", $"{Math.Max(1, png.Length / 1024)} KB");
+            AddMeta("大小", $"{Math.Max(1, png.Length / 1024)} KB");
         }
         else
         {
             AddMeta("行数", item.Lines.ToString());
-            AddMeta("字符数", item.Full.Length.ToString());
+            AddMeta("字符", item.Full.Length.ToString());
         }
-        if (item.Pinned) AddMeta("状态", "★ 常驻（不按保留期淘汰）");
+        if (item.Pinned) AddMeta("状态", "★ 常驻不淘汰", highlight: true);
 
-        var body = new TextBox
+        var bodyBox = new TextBox
         {
             Text = item.Category == "image" && item.ImagePng is { Length: > 0 } p2
                 ? $"（图片条目，{Math.Max(1, p2.Length / 1024)} KB）"
@@ -73,48 +85,58 @@ public sealed class ClipDetailWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI"),
             FontSize = 13,
-            Background = new SolidColorBrush(Color.FromRgb(20, 20, 24)),
-            Foreground = Brushes.White,
+            Background = Brushes.Transparent,
+            Foreground = RenderKit.BrushOf(p.Text),
+            CaretBrush = RenderKit.BrushOf(p.Accent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(14, 12, 14, 12),
-            Margin = new Thickness(16, 8, 16, 10),
+            Padding = new Thickness(12, 10, 12, 10),
         };
+
+        var bodyCard = new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            Background = RenderKit.Faint(p.SurfaceAlt, p.IsDark ? 0.65 : 0.85),
+            BorderBrush = RenderKit.Faint(p.Track, p.IsDark ? 0.58 : 0.72),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(16, 2, 16, 12),
+            Child = bodyBox,
+        };
+
+        var bodyHost = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(meta, Dock.Top);
+        bodyHost.Children.Add(meta);
+        bodyHost.Children.Add(bodyCard);
 
         var status = new TextBlock
         {
-            Text = "按 Esc 关闭窗口",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Color.FromRgb(150, 154, 166)),
+            Text = "按 Esc 快速关闭",
+            FontSize = 11.5,
+            Foreground = RenderKit.BrushOf(p.TextDim),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(10, 0, 0, 0),
         };
 
-        var copyBtn = MakeButton("复制全部", primary: true);
+        var copyBtn = FluentChrome.PillButton("复制全部", p, primary: true);
+        copyBtn.Margin = new Thickness(0, 0, 8, 0);
         copyBtn.Click += (_, _) =>
         {
-            status.Text = ClipboardService.CopyBack(item)
-                ? "✓ 已复制到剪贴板"
-                : "剪贴板被占用，请稍后重试";
+            bool ok = ClipboardService.CopyBack(item);
+            status.Foreground = RenderKit.BrushOf(ok ? p.Accent : p.Warning);
+            status.Text = ok ? "✓ 已复制到剪贴板" : "剪贴板被占用，请稍后重试";
         };
-        var closeBtn = MakeButton("关闭", primary: false);
+        var closeBtn = FluentChrome.PillButton("关闭", p);
         closeBtn.Click += (_, _) => Close();
 
-        var footer = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(16, 0, 16, 12),
-        };
-        footer.Children.Add(copyBtn);
+        var footer = new DockPanel { LastChildFill = false };
+        var leftActions = new StackPanel { Orientation = Orientation.Horizontal };
+        leftActions.Children.Add(copyBtn);
+        leftActions.Children.Add(status);
+        DockPanel.SetDock(leftActions, Dock.Left);
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        footer.Children.Add(leftActions);
         footer.Children.Add(closeBtn);
-        footer.Children.Add(status);
 
-        var root = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(meta, Dock.Top);
-        DockPanel.SetDock(footer, Dock.Bottom);
-        root.Children.Add(meta);
-        root.Children.Add(footer);
-        root.Children.Add(body);
-        Content = root;
+        FluentChrome.ApplyBentoWindow(this, "剪贴板详情", p, bodyHost, footer, resizable: true);
 
         PreviewKeyDown += (_, e) =>
         {
@@ -130,47 +152,27 @@ public sealed class ClipDetailWindow : Window
         "image" => "图片",
         _ => "文本",
     };
-
-    internal static Button MakeButton(string text, bool primary)
-    {
-        return new Button
-        {
-            Content = text,
-            Height = 28,
-            Padding = new Thickness(14, 0, 14, 0),
-            Margin = new Thickness(0, 0, 8, 0),
-            FontSize = 12,
-            Cursor = Cursors.Hand,
-            Foreground = Brushes.White,
-            Background = new SolidColorBrush(primary
-                ? Color.FromRgb(0x0A, 0x84, 0xFF)
-                : Color.FromRgb(0x3A, 0x3A, 0x3E)),
-            BorderThickness = new Thickness(0),
-        };
-    }
 }
 
 /// <summary>
-/// 剪贴板图片的大图预览弹窗（对齐 macOS 版 ImagePreviewWindow）：
-/// 点击剪贴板图片卡片直接查看原图，支持「存到下载」「复制图片」与 Esc 关闭。
+/// 剪贴板图片的大图预览弹窗（Bento 可缩放无边框窗口，自动跟随深浅主题）：
+/// 支持 6px 细滚动条浏览原图、「存到下载」「复制图片」与 Esc 关闭。
 /// </summary>
 public sealed class ImagePreviewWindow : Window
 {
     private readonly byte[] _png;
+    private readonly Palette _p;
     private readonly TextBlock _status;
 
-    public ImagePreviewWindow(byte[] png, string sourceName)
+    public ImagePreviewWindow(byte[] png, string sourceName, Palette? palette = null)
     {
         _png = png;
-        Title = $"剪贴板图片 · {sourceName}";
-        Width = 900;
-        Height = 640;
+        _p = palette ?? Palette.Dark;
+        Width = 880;
+        Height = 620;
         MinWidth = 440;
         MinHeight = 320;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(28, 28, 32));
-        Foreground = Brushes.White;
-        FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
 
         var img = new Image
         {
@@ -178,6 +180,7 @@ public sealed class ImagePreviewWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        string dimText = "";
         try
         {
             using var ms = new MemoryStream(png);
@@ -188,6 +191,7 @@ public sealed class ImagePreviewWindow : Window
             bmp.EndInit();
             bmp.Freeze();
             img.Source = bmp;
+            dimText = $" · {bmp.PixelWidth}×{bmp.PixelHeight}";
         }
         catch { }
 
@@ -196,23 +200,33 @@ public sealed class ImagePreviewWindow : Window
             Content = img,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Background = new SolidColorBrush(Color.FromRgb(20, 20, 24)),
             Padding = new Thickness(12),
+        };
+        var canvasCard = new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            Background = RenderKit.Faint(_p.SurfaceAlt, _p.IsDark ? 0.65 : 0.85),
+            BorderBrush = RenderKit.Faint(_p.Track, _p.IsDark ? 0.58 : 0.72),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(16, 12, 16, 12),
+            Child = scroll,
         };
 
         _status = new TextBlock
         {
-            Text = $"{Math.Max(1, png.Length / 1024)} KB · 点「存到下载」保存为 PNG 文件",
+            Text = $"{Math.Max(1, png.Length / 1024)} KB{dimText} · 按 Esc 快速关闭",
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromRgb(154, 158, 168)),
+            Foreground = RenderKit.BrushOf(_p.TextDim),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(10, 0, 10, 0),
         };
 
-        var saveBtn = ClipDetailWindow.MakeButton("存到下载", primary: true);
+        var saveBtn = FluentChrome.PillButton("存到下载", _p, primary: true);
+        saveBtn.Margin = new Thickness(0, 0, 8, 0);
         saveBtn.Click += (_, _) => SaveToDownloads();
 
-        var copyBtn = ClipDetailWindow.MakeButton("复制图片", primary: false);
+        var copyBtn = FluentChrome.PillButton("复制图片", _p);
         copyBtn.Click += (_, _) =>
         {
             var fake = new ClipboardItem(DateTime.Now, "image", sourceName, "")
@@ -220,36 +234,26 @@ public sealed class ImagePreviewWindow : Window
                 Category = "image",
                 ImagePng = _png,
             };
-            _status.Text = ClipboardService.CopyBack(fake)
-                ? "✓ 已复制图片，可直接 Ctrl+V 粘贴"
-                : "复制失败，剪贴板正被占用";
+            bool ok = ClipboardService.CopyBack(fake);
+            _status.Foreground = RenderKit.BrushOf(ok ? _p.Accent : _p.Warning);
+            _status.Text = ok ? "✓ 已复制图片，可直接 Ctrl+V 粘贴" : "复制失败，剪贴板正被占用";
         };
 
-        var closeBtn = ClipDetailWindow.MakeButton("关闭", primary: false);
+        var closeBtn = FluentChrome.PillButton("关闭", _p);
         closeBtn.Click += (_, _) => Close();
 
-        var bar = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(12, 10, 12, 10),
-        };
-        bar.Children.Add(saveBtn);
-        bar.Children.Add(copyBtn);
-        bar.Children.Add(closeBtn);
-        bar.Children.Add(_status);
+        var footer = new DockPanel { LastChildFill = false };
+        var leftActions = new StackPanel { Orientation = Orientation.Horizontal };
+        leftActions.Children.Add(saveBtn);
+        leftActions.Children.Add(copyBtn);
+        leftActions.Children.Add(_status);
+        DockPanel.SetDock(leftActions, Dock.Left);
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        footer.Children.Add(leftActions);
+        footer.Children.Add(closeBtn);
 
-        var barHost = new Border
-        {
-            BorderBrush = new SolidColorBrush(Color.FromRgb(56, 56, 62)),
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Child = bar,
-        };
-
-        var root = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(barHost, Dock.Bottom);
-        root.Children.Add(barHost);
-        root.Children.Add(scroll);
-        Content = root;
+        string cleanTitle = string.IsNullOrWhiteSpace(sourceName) ? "剪贴板图片预览" : $"剪贴板图片 · {sourceName}";
+        FluentChrome.ApplyBentoWindow(this, cleanTitle, _p, canvasCard, footer, resizable: true);
 
         PreviewKeyDown += (_, e) =>
         {
@@ -266,6 +270,7 @@ public sealed class ImagePreviewWindow : Window
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, $"剪贴板-{DateTime.Now:yyyyMMdd-HHmmss}.png");
             File.WriteAllBytes(path, _png);
+            _status.Foreground = RenderKit.BrushOf(_p.Accent);
             _status.Text = $"✓ 已保存到 {path}";
             try
             {
@@ -278,6 +283,7 @@ public sealed class ImagePreviewWindow : Window
         }
         catch (Exception ex)
         {
+            _status.Foreground = RenderKit.BrushOf(_p.Warning);
             _status.Text = $"保存失败：{ex.Message}";
         }
     }

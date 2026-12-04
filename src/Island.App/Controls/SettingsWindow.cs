@@ -1230,6 +1230,55 @@ public sealed class SettingsWindow : Window
         sys.Add(Row("监控网卡", NicCombo(), last: true));
         panel.Children.Add(sys);
 
+        // 版本与按需检查更新（平时零后台静默联网，仅点击按钮时查询官方 GitHub Release）
+        var upd = Card("版本与更新");
+        var updStatus = new TextBlock
+        {
+            Text = $"当前版本 v{Settings.AppVersion}",
+            FontSize = 12,
+            Foreground = BrushOf(_p.Text),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        string latestUrl = UpdateChecker.ReleasesPageUrl;
+        var openRelBtn = OutlineButton("前往下载", _p.Accent);
+        openRelBtn.Margin = new Thickness(6, 0, 0, 0);
+        openRelBtn.Visibility = Visibility.Collapsed;
+        openRelBtn.Click += (_, _) =>
+        {
+            if (!UpdateChecker.IsSafeOfficialReleaseUrl(latestUrl) && latestUrl != UpdateChecker.ReleasesPageUrl) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(latestUrl) { UseShellExecute = true });
+            }
+            catch { }
+        };
+        var checkBtn = OutlineButton("检查更新", _p.TextDim);
+        checkBtn.Click += async (_, _) =>
+        {
+            checkBtn.IsEnabled = false;
+            checkBtn.Content = "检查中…";
+            updStatus.Foreground = BrushOf(_p.TextDim);
+            updStatus.Text = "正在连接 GitHub 检查最新版本…";
+            var res = await UpdateChecker.CheckLatestAsync(Settings.AppVersion);
+            latestUrl = res.ReleaseUrl;
+            updStatus.Text = res.Message;
+            updStatus.Foreground = BrushOf(!res.Success ? _p.Warning : (res.HasUpdate ? _p.Accent : _p.Text));
+            openRelBtn.Content = res.HasUpdate ? $"下载 v{res.LatestVersion}" : "查看发布页";
+            openRelBtn.Visibility = (res.HasUpdate || !res.Success) ? Visibility.Visible : Visibility.Collapsed;
+            checkBtn.Content = "检查更新";
+            checkBtn.IsEnabled = true;
+        };
+        var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        updBtns.Children.Add(checkBtn);
+        updBtns.Children.Add(openRelBtn);
+        var updDock = new DockPanel { MinHeight = 30 };
+        DockPanel.SetDock(updBtns, Dock.Right);
+        updDock.Children.Add(updBtns);
+        updDock.Children.Add(updStatus);
+        upd.Add(updDock);
+        panel.Children.Add(upd);
+
         if (!_host.IsElevated)
         {
             var perm = Card("权限与免弹窗自启");

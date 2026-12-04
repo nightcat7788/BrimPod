@@ -203,11 +203,6 @@ public sealed partial class IslandCanvas
         }
 
         const double hdrH = 24;
-        var totals = QuotaDeduplicator.ComputeUniqueTotals(snaps);
-        string summaryStr = $"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)}) · 7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})";
-        var sumFt = RenderKit.Trimmed(summaryStr, 10.5, pal.TextDim, Math.Max(120, width - 190), false);
-        dc.DrawText(sumFt, new Point(left, contentY + (hdrH - sumFt.Height) / 2));
-
         double rx = left + width;
         _qSettingsBtn = DrawQuotaPill(dc, pal, "配置", rx - 42, contentY + 1, 42, 22, false);
         rx -= 46;
@@ -225,7 +220,16 @@ public sealed partial class IslandCanvas
             dc.DrawText(pgFt, new Point(rx - pgFt.WidthIncludingTrailingWhitespace - 2, contentY + (hdrH - pgFt.Height) / 2));
             rx -= pgFt.WidthIncludingTrailingWhitespace + 6;
             _qPrevBtn = DrawQuotaPill(dc, pal, "‹", rx - 22, contentY + 1, 22, 22, false);
+            rx -= 26;
         }
+
+        // 结构化去重总计胶囊（对齐 Windows v1.3.5）
+        var totals = QuotaDeduplicator.ComputeUniqueTotals(snaps);
+        string summaryStr = $"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)})  │  7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})";
+        var sumFt = RenderKit.Trimmed(summaryStr, 10.2, pal.Text, Math.Max(110, rx - left - 24), true);
+        var sumPill = SafeRect(left, contentY + 1, Math.Min(Math.Max(110, rx - left - 6), sumFt.WidthIncludingTrailingWhitespace + 20), 22);
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(sumPill, 11));
+        dc.DrawText(sumFt, new Point(sumPill.X + 10, sumPill.Y + (22 - sumFt.Height) / 2));
 
         if (snaps.Count == 0)
         {
@@ -255,13 +259,15 @@ public sealed partial class IslandCanvas
         var brand = ParseHexColor(snap.Config.EffectiveColorHex, pal.Accent);
         bool showRem = snap.Config.ShowRemaining ?? _aiShowRemaining;
 
-        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.92), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(box, 11));
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.90), RenderKit.PenOf(pal.Rim, 0.85, 0.6), new RoundedRect(box, 12));
+        dc.DrawRectangle(RenderKit.Faint(brand, pal.IsDark ? 0.08 : 0.06), null,
+            new RoundedRect(SafeRect(box.X + 1, box.Y + 1, Math.Max(8, box.Width - 2), 36), 11));
         dc.DrawRectangle(RenderKit.BrushOf(brand), null,
-            new RoundedRect(SafeRect(box.X + 10, box.Y + 1, Math.Max(10, box.Width - 20), 2.5), 1.2));
+            new RoundedRect(SafeRect(box.X + 12, box.Y + 1, Math.Max(10, box.Width - 24), 2.8), 1.4));
 
-        double pad = 9;
+        double pad = 10;
         double innerW = Math.Max(40, box.Width - pad * 2);
-        double y = box.Y + 9;
+        double y = box.Y + 10;
 
         var nameFt = RenderKit.Trimmed(snap.Config.EffectiveName, 12, pal.Text, innerW - (snap.IsStale ? 14 : 0), true);
         dc.DrawText(nameFt, new Point(box.X + pad, y));
@@ -270,19 +276,23 @@ public sealed partial class IslandCanvas
             var dotCol = snap.NextAllowedFetchUtc is not null ? pal.Up : pal.Warning;
             dc.DrawEllipse(RenderKit.BrushOf(dotCol), null, new Point(box.Right - pad - 4, y + nameFt.Height / 2), 3.2, 3.2);
         }
-        y += nameFt.Height + 2;
+        y += nameFt.Height + 4;
 
+        // 套餐徽章胶囊（对齐 Windows v1.3.5）
         string sub = !string.IsNullOrWhiteSpace(snap.PlanName)
             ? snap.PlanName
             : (!string.IsNullOrWhiteSpace(snap.SourceSubtitle) ? snap.SourceSubtitle : snap.StatusText);
         if (snap.IsStale && snap.UpdatedAtUtc is { } upd)
-            sub = $"{sub} · 旧 {upd.ToLocalTime():HH:mm}";
-        var subFt = RenderKit.Trimmed(sub, 9.5, pal.TextDim, innerW, false);
-        dc.DrawText(subFt, new Point(box.X + pad, y));
-        y += subFt.Height + 8;
+            sub = $"{sub} · {upd.ToLocalTime():HH:mm}";
+        var subFt = RenderKit.Trimmed(sub, 9.2, brand, innerW - 12, true);
+        double subPillW = Math.Min(innerW, subFt.WidthIncludingTrailingWhitespace + 12);
+        var subPill = SafeRect(box.X + pad, y, subPillW, 16);
+        dc.DrawRectangle(RenderKit.Faint(brand, pal.IsDark ? 0.16 : 0.11), null, new RoundedRect(subPill, 8));
+        dc.DrawText(subFt, new Point(subPill.X + 6, subPill.Y + (16 - subFt.Height) / 2));
+        y += 22;
 
-        const double bottomSectionH = 92;
-        double quotaBottom = box.Bottom - bottomSectionH;
+        const double bottomReserve = 86;
+        double quotaBottom = box.Bottom - bottomReserve;
         if (snap.Windows.Count > 0)
         {
             int maxWin = Math.Min(4, snap.Windows.Count);
@@ -304,19 +314,19 @@ public sealed partial class IslandCanvas
 
                 double barY = y + titleFt.Height + 3;
                 dc.DrawRectangle(RenderKit.Faint(pal.Track, 0.85), null,
-                    new RoundedRect(SafeRect(box.X + pad, barY, innerW, 5), 2.5));
+                    new RoundedRect(SafeRect(box.X + pad, barY, innerW, 5.5), 2.75));
                 if (dispPct is { } pctVal && pctVal > 0.3)
                 {
-                    double fillW = Math.Max(4, innerW * Math.Clamp(pctVal / 100.0, 0, 1));
+                    double fillW = Math.Max(5, innerW * Math.Clamp(pctVal / 100.0, 0, 1));
                     dc.DrawRectangle(RenderKit.BrushOf(barColor), null,
-                        new RoundedRect(SafeRect(box.X + pad, barY, fillW, 5), 2.5));
+                        new RoundedRect(SafeRect(box.X + pad, barY, fillW, 5.5), 2.75));
                 }
 
                 string cd = !string.IsNullOrEmpty(w.ResetText) ? w.ResetText : QuotaFormat.FormatCountdown(w.ResetAt, nowUtc);
                 if (string.IsNullOrEmpty(cd)) cd = w.SuffixText;
-                if (!string.IsNullOrEmpty(cd) && rowH >= 32)
+                if (!string.IsNullOrEmpty(cd) && rowH >= 31)
                 {
-                    var cdFt = RenderKit.Trimmed(cd, 9, pal.TextDim, innerW, false);
+                    var cdFt = RenderKit.Trimmed(cd, 8.8, pal.TextTertiary, innerW, false);
                     dc.DrawText(cdFt, new Point(box.X + pad, barY + 7));
                 }
                 y += rowH;
@@ -330,33 +340,41 @@ public sealed partial class IslandCanvas
             dc.DrawText(hintFt, new Point(box.X + pad, y + 6));
         }
 
-        double divY = box.Bottom - bottomSectionH + 4;
-        dc.DrawLine(RenderKit.PenOf(pal.Rim, 0.8, 0.6), new Point(box.X + pad, divY), new Point(box.Right - pad, divY));
+        // 嵌入式 Token 统计微盒（消除与底部「模型明细 ›」贴边拥挤）
+        double statH = 52;
+        double statY = box.Bottom - 22 - statH;
+        var statBox = SafeRect(box.X + pad, statY, innerW, statH);
+        dc.DrawRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.56 : 0.78),
+            RenderKit.PenOf(pal.Rim, 0.7, 0.45), new RoundedRect(statBox, 8));
 
-        double sy = divY + 8;
-        DrawQuotaStatRow(dc, pal, "今日", snap.Usage.TodayTotalTokens, snap.Usage.TodayCostUsd, snap.Usage.HasAnyRecord, box.X + pad, sy, innerW);
-        sy += 29;
-        DrawQuotaStatRow(dc, pal, "7 日", snap.Usage.WeekTotalTokens, snap.Usage.WeekCostUsd, snap.Usage.HasAnyRecord, box.X + pad, sy, innerW);
+        double sx = statBox.X + 7;
+        double sw = Math.Max(30, statBox.Width - 14);
+        DrawQuotaStatRow(dc, pal, "今日", snap.Usage.TodayTotalTokens, snap.Usage.TodayCostUsd, snap.Usage.HasAnyRecord, sx, statBox.Y + 6, sw);
+        dc.DrawLine(RenderKit.PenOf(pal.Rim, 0.6, 0.4), new Point(sx, statBox.Y + statH / 2), new Point(statBox.Right - 7, statBox.Y + statH / 2));
+        DrawQuotaStatRow(dc, pal, "7日", snap.Usage.WeekTotalTokens, snap.Usage.WeekCostUsd, snap.Usage.HasAnyRecord, sx, statBox.Y + statH / 2 + 5, sw);
 
-        var footFt = RenderKit.Text("模型明细 ›", 9, pal.TextDim);
-        dc.DrawText(footFt, new Point(box.Right - pad - footFt.WidthIncludingTrailingWhitespace, box.Bottom - footFt.Height - 6));
+        var footFt = RenderKit.Text("模型明细 ›", 9.2, pal.TextTertiary);
+        dc.DrawText(footFt, new Point(box.Right - pad - footFt.WidthIncludingTrailingWhitespace, box.Bottom - footFt.Height - 5));
 
         _qCardRects.Add((box, snap.Config.Id));
     }
 
     private static void DrawQuotaStatRow(DrawingContext dc, Palette pal, string label, long tokens, double costUsd, bool hasAny, double x, double y, double w)
     {
-        var lblFt = RenderKit.Text(label, 9.5, pal.TextDim);
-        dc.DrawText(lblFt, new Point(x, y));
+        var lblFt = RenderKit.Text(label, 9.2, pal.TextDim);
+        dc.DrawText(lblFt, new Point(x, y + 1));
         string tokStr = hasAny ? QuotaFormat.FormatTokens(tokens) : "--";
         string costStr = hasAny && costUsd > 0 ? QuotaFormat.FormatUsd(costUsd) : (hasAny ? "$0" : "");
-        var tokFt = RenderKit.Text(tokStr, 11.5, pal.Text, true);
-        dc.DrawText(tokFt, new Point(x, y + lblFt.Height));
+        double rightEdge = x + w;
         if (!string.IsNullOrEmpty(costStr))
         {
-            var cFt = RenderKit.Text(costStr, 10, pal.Accent);
-            dc.DrawText(cFt, new Point(x + w - cFt.WidthIncludingTrailingWhitespace, y + lblFt.Height + 1));
+            var cFt = RenderKit.Text(costStr, 9.5, pal.Accent, true);
+            dc.DrawText(cFt, new Point(rightEdge - cFt.WidthIncludingTrailingWhitespace, y + 1));
+            rightEdge -= cFt.WidthIncludingTrailingWhitespace + 6;
         }
+        double tokMaxW = Math.Max(20, rightEdge - (x + lblFt.WidthIncludingTrailingWhitespace + 4));
+        var tokFt = RenderKit.Trimmed(tokStr, 10.5, pal.Text, tokMaxW, true);
+        dc.DrawText(tokFt, new Point(rightEdge - tokFt.WidthIncludingTrailingWhitespace, y));
     }
 
     private void DrawQuotaModelDetail(DrawingContext dc, Palette pal, QuotaColumnSnapshot snap, double left, double top, double width, double height)
@@ -411,18 +429,31 @@ public sealed partial class IslandCanvas
         }
 
         double maxY = card.Bottom - 28;
-        long sumTok = 0; double sumCost = 0;
-        foreach (var r in rows) { sumTok += r.Tokens; sumCost += r.Cost; }
+        long sumTok = 0, maxTok = 1;
+        double sumCost = 0;
+        foreach (var r in rows) { sumTok += r.Tokens; sumCost += r.Cost; if (r.Tokens > maxTok) maxTok = r.Tokens; }
+        var brand = ParseHexColor(snap.Config.EffectiveColorHex, pal.Accent);
 
-        foreach (var r in rows)
+        for (int i = 0; i < rows.Length; i++)
         {
-            if (y + 24 > maxY) break;
-            dc.DrawText(RenderKit.Trimmed(r.Model, 11, pal.Text, colModelW - 8, false), new Point(card.X + pad, y + 3));
-            dc.DrawText(RenderKit.Trimmed(QuotaFormat.FormatTokens(r.Tokens), 11, pal.Text, colTokW - 8, true), new Point(card.X + pad + colModelW, y + 3));
+            if (y + 26 > maxY) break;
+            var r = rows[i];
+            if (i % 2 == 1)
+                dc.DrawRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.32 : 0.48), null,
+                    new RoundedRect(SafeRect(card.X + 6, y, card.Width - 12, 24), 6));
+            dc.DrawText(RenderKit.Trimmed(r.Model, 10.8, pal.Text, colModelW - 10, false), new Point(card.X + pad, y + 4));
+            dc.DrawText(RenderKit.Trimmed(QuotaFormat.FormatTokens(r.Tokens), 10.5, pal.Text, colTokW - 10, true), new Point(card.X + pad + colModelW, y + 2));
+
+            double barW = Math.Max(40, colTokW - 16);
+            double barX = card.X + pad + colModelW;
+            dc.DrawRectangle(RenderKit.Faint(pal.Track, 0.55), null, new RoundedRect(SafeRect(barX, y + 17, barW, 3), 1.5));
+            dc.DrawRectangle(RenderKit.Faint(brand, 0.85), null,
+                new RoundedRect(SafeRect(barX, y + 17, Math.Max(4, barW * (r.Tokens / (double)maxTok)), 3), 1.5));
+
             string cText = r.HasPricing ? QuotaFormat.FormatUsd(r.Cost) : "仅统计";
-            var cFt = RenderKit.Text(cText, 11, r.HasPricing ? pal.Accent : pal.TextDim, r.HasPricing);
-            dc.DrawText(cFt, new Point(card.Right - pad - cFt.WidthIncludingTrailingWhitespace, y + 3));
-            y += 24;
+            var cFt = RenderKit.Text(cText, 10.8, r.HasPricing ? pal.Accent : pal.TextDim, r.HasPricing);
+            dc.DrawText(cFt, new Point(card.Right - pad - cFt.WidthIncludingTrailingWhitespace, y + 4));
+            y += 26;
         }
 
         double fy = card.Bottom - 24;
