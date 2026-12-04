@@ -607,10 +607,47 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(expand);
 
         var behavior = Card("行为开关");
-        behavior.Add(ToggleRow("最大化时缩成指示条", _settings.IndicatorOnMaximize,
-            v => { _settings.IndicatorOnMaximize = v; _settings.RequestSave(); }));
-        behavior.Add(ToggleRow("全屏游戏/视频时自动隐藏", _settings.HideFullscreen,
-            v => { _settings.HideFullscreen = v; _settings.RequestSave(); }));
+        // 「长期显示灵动岛」与「全屏隐藏 / 最大化缩条」互斥：任一打开自动关闭对立项，避免同时勾选导致全屏游戏不隐藏的困惑
+        const string indMaxLabel = "最大化时缩成指示条";
+        const string hideFsLabel = "全屏游戏/视频时自动隐藏";
+        const string alwaysVisLabel = "长期显示灵动岛（全屏/最大化也不隐藏，与上方避让互斥）";
+        var indMaxToggle = new ToggleSwitch(_p, _settings.IndicatorOnMaximize && !_settings.AlwaysVisible, indMaxLabel);
+        var hideFsToggle = new ToggleSwitch(_p, _settings.HideFullscreen && !_settings.AlwaysVisible, hideFsLabel);
+        var alwaysVisToggle = new ToggleSwitch(_p, _settings.AlwaysVisible, alwaysVisLabel);
+        indMaxToggle.Changed += v =>
+        {
+            _settings.IndicatorOnMaximize = v;
+            if (v && _settings.AlwaysVisible)
+            {
+                _settings.AlwaysVisible = false;
+                alwaysVisToggle.IsChecked = false;
+            }
+            _settings.RequestSave();
+        };
+        hideFsToggle.Changed += v =>
+        {
+            _settings.HideFullscreen = v;
+            if (v && _settings.AlwaysVisible)
+            {
+                _settings.AlwaysVisible = false;
+                alwaysVisToggle.IsChecked = false;
+            }
+            _settings.RequestSave();
+        };
+        alwaysVisToggle.Changed += v =>
+        {
+            _settings.AlwaysVisible = v;
+            if (v)
+            {
+                _settings.HideFullscreen = false;
+                _settings.IndicatorOnMaximize = false;
+                hideFsToggle.IsChecked = false;
+                indMaxToggle.IsChecked = false;
+            }
+            _settings.RequestSave();
+        };
+        behavior.Add(Row(indMaxLabel, indMaxToggle));
+        behavior.Add(Row(hideFsLabel, hideFsToggle));
         // 「长期小形象」与「自动轮换」互斥：任一打开时自动关闭另一项，避免旧配置下两者同时勾选却不切换的困惑
         const string hoverLabel = "长期小形象（鼠标悬停展开信息，与自动轮换互斥）";
         const string cycleLabel = "小形象 ⇄ 信息胶囊 自动轮换";
@@ -650,8 +687,7 @@ public sealed class SettingsWindow : Window
             v => { int sec = int.Parse(v); _settings.InfoPhaseSeconds = sec; _settings.RequestSave(); _host.SetInfoPhaseSeconds(sec); })));
         behavior.Add(ToggleRow("鼠标穿透（只显示不拦截，游戏适用）", _settings.ClickThrough,
             v => { _settings.ClickThrough = v; _settings.RequestSave(); _host.SetClickThrough(v); }));
-        behavior.Add(ToggleRow("长期显示灵动岛（全屏/最大化也不隐藏）", _settings.AlwaysVisible,
-            v => { _settings.AlwaysVisible = v; _settings.RequestSave(); }, last: true));
+        behavior.Add(Row(alwaysVisLabel, alwaysVisToggle, last: true));
         panel.Children.Add(behavior);
 
         // 监控：刷新率 + 高温告警（阈值可调）

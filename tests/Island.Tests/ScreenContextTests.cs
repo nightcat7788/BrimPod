@@ -46,5 +46,19 @@ internal static class ScreenContextTests
         check("普通最大化窗口判为 Maximized 且不视为全屏打扰",
             maximizedApp == ForegroundKind.Maximized
             && !(new ScreenContext { Kind = maximizedApp }.IsDistracting));
+
+        var zoomedBorderlessGame = ForegroundDetector.ClassifyWindow(
+            className: "UnityWndClass", processName: "GenshinImpact", title: "Genshin Impact",
+            exclusive: false, fillsMonitor: true, zoomed: true, hasCaption: false, coversTaskbar: false);
+        check("无标题栏且带 SW_MAXIMIZE 的无边框全屏游戏判为 Borderless 并触发隐藏",
+            zoomedBorderlessGame == ForegroundKind.Borderless
+            && new ScreenContext { Kind = zoomedBorderlessGame }.IsDistracting);
+
+        var taskbarCoveringGame = ForegroundDetector.ClassifyWindow(
+            className: "UnrealWindow", processName: "Valorant", title: "VALORANT",
+            exclusive: false, fillsMonitor: true, zoomed: true, hasCaption: true, coversTaskbar: true);
+        check("覆盖可见任务栏的全屏游戏（即使 Zoomed 且有标题栏）判为 Borderless 并触发隐藏",
+            taskbarCoveringGame == ForegroundKind.Borderless
+            && new ScreenContext { Kind = taskbarCoveringGame }.IsDistracting);
     }
 }

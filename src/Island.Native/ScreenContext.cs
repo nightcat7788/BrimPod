@@ -69,15 +69,22 @@ public static class ForegroundDetector
                               && mi.rcMonitor.Bottom > mi.rcMonitor.Top;
 
             bool fillsMonitor = false;
+            bool coversTaskbar = false;
             if (hasBounds && hasMonitor)
             {
                 RECT m = mi.rcMonitor;
+                RECT w = mi.rcWork;
                 fillsMonitor = frame.Left <= m.Left + 2 && frame.Top <= m.Top + 2 &&
                                frame.Right >= m.Right - 2 && frame.Bottom >= m.Bottom - 2;
+                // 若当前显示器存在可见任务栏（工作区小于整屏），而前景窗口仍铺满整屏，说明它覆盖了任务栏（真全屏/游戏）
+                bool hasTaskbarInset = w.Left > m.Left || w.Top > m.Top || w.Right < m.Right || w.Bottom < m.Bottom;
+                coversTaskbar = hasTaskbarInset && fillsMonitor;
             }
 
+            uint style = (uint)GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+            bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
             bool zoomed = IsZoomed(hwnd);
-            kind = ClassifyWindow(className, proc, title, exclusive, fillsMonitor, zoomed);
+            kind = ClassifyWindow(className, proc, title, exclusive, fillsMonitor, zoomed, hasCaption, coversTaskbar);
         }
         else if (exclusive)
         {
@@ -87,17 +94,21 @@ public static class ForegroundDetector
         return ctx with { Kind = kind, Exclusive = exclusive, ProcessName = proc, Title = title };
     }
 
-    /// <summary>纯分类逻辑（供单测验证桌面/全屏视频/最大化判定）。</summary>
+    /// <summary>纯分类逻辑（供单测验证桌面/全屏游戏与视频/最大化判定）。</summary>
     internal static ForegroundKind ClassifyWindow(
         string className, string processName, string title,
-        bool exclusive, bool fillsMonitor, bool zoomed)
+        bool exclusive, bool fillsMonitor, bool zoomed,
+        bool hasCaption = true, bool coversTaskbar = false)
     {
         if (IsShellDesktopWindow(className, processName, title))
             return ForegroundKind.Desktop;
         if (exclusive)
             return ForegroundKind.Fullscreen;
-        // 非桌面窗口铺满整块显示器且并非最大化状态（含保留 WS_CAPTION 的浏览器 F11/HTML5 全屏视频、无边框游戏）
-        if (fillsMonitor && !zoomed)
+        // 非桌面窗口铺满整块显示器，满足以下任一即视为无边框全屏（触发避让隐藏）：
+        // 1. 非 Zoomed（浏览器 F11 / HTML5 全屏视频 / 常规无边框游戏）；
+        // 2. 无标题栏样式（部分游戏以 WS_POPUP + SW_MAXIMIZE 启动无边框全屏，IsZoomed 也为 true）；
+        // 3. 覆盖了可见任务栏（普通最大化窗口止步于 rcWork，不会压住非自动隐藏任务栏）。
+        if (fillsMonitor && (!zoomed || !hasCaption || coversTaskbar))
             return ForegroundKind.Borderless;
         if (zoomed)
             return ForegroundKind.Maximized;

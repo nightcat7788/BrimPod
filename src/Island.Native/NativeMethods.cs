@@ -14,6 +14,7 @@ public static class NativeMethods
     public const uint WS_EX_LAYERED = 0x00080000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const uint WS_EX_NOACTIVATE = 0x08000000;
+    public const uint WS_CAPTION = 0x00C00000;
     public const int WS_THICKFRAME = 0x00040000;
     public const int WS_SYSMENU = 0x00080000;
 

@@ -76,7 +76,7 @@ public sealed class AiQuotaEngine : IDisposable
         else
         {
             _http = new HttpClient { Timeout = HttpTimeout };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.3.3");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.3.4");
             _ownsHttp = true;
         }
 

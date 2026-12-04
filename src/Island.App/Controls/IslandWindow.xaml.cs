@@ -1078,6 +1078,7 @@ public partial class IslandWindow : Window
 
     private void PointerTrack_Tick(object? sender, EventArgs e)
     {
+        if (Visibility != Visibility.Visible) return;   // 全屏游戏/视频隐藏期间不响应悬停展开
         if (_settings.ClickThrough) return;   // 穿透模式：悬停不展开（BrimDeck 兼容模式）
         if (_settings.ExpandMode == "always" && !_settings.PetHoverOnly)
         {
@@ -1741,6 +1742,7 @@ public partial class IslandWindow : Window
         var ctx = ForegroundDetector.Detect();
         if (_settings.HideFullscreen && ctx.IsDistracting)
         {
+            if (_expanded) SetExpanded(false);
             if (Visibility != Visibility.Hidden) Visibility = Visibility.Hidden;
             SetIndicator(false);
             return;
