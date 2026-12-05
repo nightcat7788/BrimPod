@@ -1127,6 +1127,7 @@ public sealed class SettingsWindow : Window
                 box.Child = sp;
                 colsHost.Children.Add(box);
             }
+            FluentChrome.LocalizeTree(colsHost);
         }
 
         var btnAutoDetect = OutlineButton("自动探测本机工具", _p.Accent);
@@ -1192,6 +1193,7 @@ public sealed class SettingsWindow : Window
                 });
                 priceListHost.Children.Add(row);
             }
+            FluentChrome.LocalizeTree(priceListHost);
         }
 
         var addPriceGrid = new Grid { Margin = new Thickness(0, 6, 0, 4) };

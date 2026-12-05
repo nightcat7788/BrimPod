@@ -1,6 +1,6 @@
-# MyIsland for Mac（Avalonia 版）
+# BrimPod for Mac（Avalonia 版）
 
-Windows 灵动岛 MyIsland 的 Mac 版本，基于 Avalonia 11 自绘界面。与 Windows 版共用
+桌面灵动胶囊 BrimPod（原 MyIsland）的 macOS 版本，基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用
 数据模型（`Island.Core`）、弹簧动画、设置与天气服务；监控采样与显示器控制为 Mac 专属实现。
 菜单栏常驻，不在 Dock 显示。
 
@@ -11,12 +11,12 @@ Windows 灵动岛 MyIsland 的 Mac 版本，基于 Avalonia 11 自绘界面。�
 需要：**Apple Silicon Mac**、macOS 13+、Xcode 命令行工具、.NET 8 SDK。
 
 ```bash
-cd MyIsland
+cd BrimPod
 
-# 一键发布 + 编译全部 7 个原生辅助工具 + 组装 MyIsland.app（含临时签名校验）
+# 一键发布 + 编译全部 7 个原生辅助工具 + 组装 BrimPod.app（含临时签名校验）
 bash packaging/macos/publish.sh publish/osx-arm64
 bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
-# → publish/osx-arm64/MyIsland.app
+# → publish/osx-arm64/BrimPod.app
 ```
 
 第 3 步**不能省**：第 2 步只产出散文件，不是可双击的 `.app`。`make-app.sh` 还会再调一次
@@ -24,7 +24,7 @@ bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
 判断"显示器是否支持某项"的依据，版本不匹配会静默失效）。
 
 签名是 ad-hoc（`codesign --sign -`），不是 Developer ID，也未公证。分发给别人时对方需要
-`xattr -dr com.apple.quarantine MyIsland.app`。
+`xattr -dr com.apple.quarantine BrimPod.app`。
 
 **Intel Mac 未适配**：显示器工具的 `build.sh` 目前只支持 arm64。
 

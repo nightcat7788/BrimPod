@@ -391,6 +391,32 @@ public static class I18n
             result = ForLang(lang, $"✓ Saved to {p}", $"✓ 保存しました：{p}", $"✓ 已儲存至 {p}");
             return true;
         }
+        if (s.StartsWith("✓ 已写回剪贴板（", StringComparison.Ordinal))
+        {
+            string ts = s["✓ 已写回剪贴板（".Length..].TrimEnd('）', ')');
+            result = ForLang(lang, $"✓ Copied back to clipboard ({ts})", $"✓ クリップボードへ書き戻しました ({ts})", $"✓ 已寫回剪貼簿（{ts}）");
+            return true;
+        }
+        var mRevert = Regex.Match(s, @"^(\d+)\s*秒后自动恢复\s*·\s*点「保持关闭」确认仅用外接屏$");
+        if (mRevert.Success)
+        {
+            string n = mRevert.Groups[1].Value;
+            result = ForLang(lang, $"Restoring in {n}s · Click 'Keep Off' to confirm external-only", $"{n}秒後に自動復帰 · 「オフを維持」で外部ディスプレイのみ使用", $"{n} 秒後自動恢復 · 點「保持關閉」確認僅用外接螢幕");
+            return true;
+        }
+        var mPreset = Regex.Match(s, @"^恢复预设\s*\((\d+)%\)$");
+        if (mPreset.Success)
+        {
+            string pct = mPreset.Groups[1].Value;
+            result = ForLang(lang, $"Restore Preset ({pct}%)", $"プリセット適用 ({pct}%)", $"恢復預設 ({pct}%)");
+            return true;
+        }
+        if (s.StartsWith("独立浏览器登录 ", StringComparison.Ordinal))
+        {
+            string dom = s["独立浏览器登录 ".Length..];
+            result = ForLang(lang, $"Isolated Browser Login ({dom})", $"独立ブラウザでログイン ({dom})", $"獨立瀏覽器登入 {dom}");
+            return true;
+        }
 
         return false;
     }
@@ -758,6 +784,107 @@ public static class I18n
         ["显示剩余额度（关=已用 / 开=剩余）"] = ("Show Remaining Quota (Off = Used / On = Left)", "残りクォータを表示（オフ＝使用率／オン＝残量）", "顯示剩餘額度（關=已用 / 開=剩餘）"),
         ["收起胶囊嵌套多环（最多 3 层）"] = ("Nested Concentric Rings in Capsule (Up to 3)", "カプセルに同心円リングを表示（最大3重）", "收起膠囊巢狀多環（最多 3 層）"),
         ["环内显示工具首字母"] = ("Show Tool Initial Inside Ring", "リング内にツール頭文字を表示", "環內顯示工具首字母"),
+
+        // 显示器 DDC/CI 控制卡、剪贴板操作提示、模块芯片与 AI 详细配置
+        ["正在检测显示器控制通道（WMI / DDC-CI）…"] = ("Detecting display control channels (WMI / DDC-CI)…", "ディスプレイ制御チャンネル (WMI / DDC-CI) を検出中…", "正在偵測顯示器控制通道（WMI / DDC-CI）…"),
+        ["当前显示器未开放 WMI / DDC-CI 硬件调光接口（外接显示器可在 OSD 菜单中开启 DDC/CI）"] = ("Display hardware dimming (WMI / DDC-CI) unavailable (enable DDC/CI in monitor OSD)", "WMI / DDC-CI 輝度制御が利用できません（モニター OSD で DDC/CI を有効にしてください）", "目前顯示器未開放 WMI / DDC-CI 硬體調光介面（外接顯示器可在 OSD 選單開啟 DDC/CI）"),
+        ["内置笔记本屏幕（已关闭）"] = ("Built-in Laptop Display (Turned Off)", "内蔵ノートPCディスプレイ（オフ）", "內建筆電螢幕（已關閉）"),
+        ["已保持关闭 · 可随时点击下方恢复内置屏幕"] = ("Kept off · Click below anytime to restore built-in display", "オフを維持中 · 下のボタンからいつでも復帰できます", "已保持關閉 · 可隨時點擊下方恢復內建螢幕"),
+        ["恢复内置屏幕"] = ("Restore Built-in Display", "内蔵ディスプレイを復帰", "恢復內建螢幕"),
+        ["保持关闭"] = ("Keep Off", "オフを維持", "保持關閉"),
+        ["内置屏幕"] = ("Built-in", "内蔵ディスプレイ", "內建螢幕"),
+        ["DDC/CI 外接屏"] = ("DDC/CI External", "DDC/CI 外部モニター", "DDC/CI 外接螢幕"),
+        ["亮度"] = ("Brightness", "輝度", "亮度"),
+        ["快捷："] = ("Presets:", "クイック:", "快速："),
+        ["关闭内置屏幕（仅用外接屏 · 15秒安全确认）"] = ("Turn Off Built-in Display (External-only · 15s safety revert)", "内蔵ディスプレイをオフ（外部のみ・15秒安全復帰）", "關閉內建螢幕（僅用外接螢幕 · 15秒安全確認）"),
+        ["亮度范围"] = ("Range", "輝度範囲", "亮度範圍"),
+        ["护眼 10–90"] = ("Eye-Care 10–90", "アイケア 10–90", "護眼 10–90"),
+        ["窄 20–80"] = ("Narrow 20–80", "狭域 20–80", "窄 20–80"),
+        ["对比度"] = ("Contrast", "コントラスト", "對比度"),
+        ["自动亮度 · 跟随内建屏"] = ("Auto Brightness · Follow Built-in Display", "自動輝度 · 内蔵ディスプレイに追従", "自動亮度 · 跟隨內建螢幕"),
+        ["屏幕音量"] = ("Audio", "モニター音量", "螢幕音量"),
+        ["屏幕静音"] = ("Mute Display Audio", "モニター消音", "螢幕靜音"),
+        ["› 颜色增益（RGB）与预设"] = ("› RGB Gain & Presets", "› RGB ゲインとプリセット", "› 顏色增益（RGB）與預設"),
+        ["⌄ 收起颜色与预设"] = ("⌄ Hide RGB & Presets", "⌄ RGB とプリセットを閉じる", "⌄ 收起顏色與預設"),
+        ["红增益"] = ("Red", "赤ゲイン", "紅增益"),
+        ["绿增益"] = ("Green", "緑ゲイン", "綠增益"),
+        ["蓝增益"] = ("Blue", "青ゲイン", "藍增益"),
+        ["重置颜色"] = ("Reset RGB", "色リセット", "重設顏色"),
+        ["保存为预设"] = ("Save Preset", "プリセット保存", "儲存為預設"),
+        ["更新预设"] = ("Update Preset", "プリセット更新", "更新預設"),
+        ["读取中…"] = ("Loading…", "読込中…", "讀取中…"),
+        ["读取失败"] = ("Unavailable", "取得失敗", "讀取失敗"),
+        ["正在清理…"] = ("Cleaning…", "解放中…", "正在清理…"),
+        ["清理失败"] = ("Clean failed", "解放失敗", "清理失敗"),
+
+        // 剪贴板右键与底部提示
+        ["复制回剪贴板"] = ("Copy to Clipboard", "クリップボードにコピー", "複製回剪貼簿"),
+        ["查看大图预览"] = ("Preview Full Image", "大きな画像をプレビュー", "檢視大圖預覽"),
+        ["查看完整详情"] = ("View Full Details", "詳細を表示", "檢視完整詳情"),
+        ["取消常驻置顶"] = ("Unpin Item", "ピン留め解除", "取消常駐置頂"),
+        ["★ 标记为常驻（不淘汰）"] = ("★ Pin Item (Never Evict)", "★ ピン留め（自動消去しない）", "★ 標記為常駐（不淘汰）"),
+        ["删除该条"] = ("Delete Item", "この項目を削除", "刪除該筆"),
+        ["剪贴板正被其它程序占用，请稍后重试"] = ("Clipboard busy, please try again", "クリップボードが使用中です", "剪貼簿正被其他程式佔用，請稍後重試"),
+        ["已取消常驻"] = ("Unpinned", "ピン留めを解除しました", "已取消常駐"),
+        ["★ 已标记为常驻（不随上限淘汰）"] = ("★ Pinned (protected from auto-cleanup)", "★ ピン留めしました（自動消去されません）", "★ 已標記為常駐（不隨上限淘汰）"),
+        ["已删除该条剪贴板记录"] = ("Clipboard item deleted", "項目を削除しました", "已刪除該筆剪貼簿記錄"),
+        ["已清空非常驻记录（常驻项已保留）"] = ("Cleared unpinned items (pinned items kept)", "ピン留め以外の履歴を消去しました", "已清空非常駐記錄（常駐項已保留）"),
+        ["✓ 已导出到下载目录并打开"] = ("✓ Exported to Downloads folder", "✓ ダウンロードフォルダへ書き出しました", "✓ 已匯出至下載資料夾並開啟"),
+        ["暂无可导出的剪贴板条目"] = ("No clipboard items to export", "書き出す項目がありません", "暫無可匯出的剪貼簿項目"),
+        ["原文件已移动或删除，已从列表移除"] = ("Source file moved or deleted; removed from tray", "元ファイルが見つからないためリストから削除しました", "原檔案已移動或刪除，已從清單移除"),
+
+        // 模块显示项设置芯片与自定义城市弹窗
+        ["核心柱"] = ("Core Bars", "コアバー", "核心柱"),
+        ["CPU 温度"] = ("CPU Temp", "CPU 温度", "CPU 溫度"),
+        ["GPU 温度"] = ("GPU Temp", "GPU 温度", "GPU 溫度"),
+        ["GPU 使用率"] = ("GPU Load", "GPU 使用率", "GPU 使用率"),
+        ["硬盘活动"] = ("Disk Active", "ディスク稼働", "硬碟活動"),
+        ["SSD 温度"] = ("SSD Temp", "SSD 温度", "SSD 溫度"),
+        ["电池"] = ("Battery", "バッテリー", "電池"),
+        ["网速 ↓↑"] = ("Net Speed ↓↑", "通信速度 ↓↑", "網速 ↓↑"),
+        ["资源占用(C/M/G)"] = ("Load Dials (C/M/G)", "負荷リング (C/M/G)", "資源佔用(C/M/G)"),
+        ["硬盘占用"] = ("Disk Load", "ディスク負荷", "硬碟佔用"),
+        ["硬盘温度"] = ("SSD Temp", "SSD 温度", "硬碟溫度"),
+        ["电池状态"] = ("Battery", "バッテリー", "電池狀態"),
+        ["网速"] = ("Net Speed", "通信速度", "網速"),
+        ["CPU 行"] = ("CPU Row", "CPU 行", "CPU 列"),
+        ["内存行"] = ("RAM Row", "メモリ行", "記憶體列"),
+        ["GPU 行"] = ("GPU Row", "GPU 行", "GPU 列"),
+        ["硬盘行"] = ("Disk Row", "ディスク行", "硬碟列"),
+        ["网速行"] = ("Network Row", "ネットワーク行", "網速列"),
+        ["功耗/主板行"] = ("Power / Board Row", "電力・マザー行", "功耗/主機板列"),
+        ["自定义天气城市"] = ("Custom Weather City", "天気の都市を指定", "自訂天氣城市"),
+        ["输入中文或英文城市名（如：成都 / Hangzhou）"] = ("Enter city name in English, Japanese, or Chinese (e.g. Tokyo / Seattle)", "都市名を入力してください（例：Tokyo / 東京 / Taipei）", "輸入中文或英文城市名（如：台北 / Taipei）"),
+        ["温度监控"] = ("Thermal Sensors", "温度センサー", "溫度監控"),
+        ["正常"] = ("Normal", "正常", "正常"),
+        ["偏高"] = ("Warm", "やや高温", "偏高"),
+        ["过热"] = ("Hot", "高温", "過熱"),
+        ["传感器已禁用"] = ("Sensor Disabled", "センサー無効", "感測器已停用"),
+        ["托盘 → 以管理员重启 可读取 CPU/GPU 温度"] = ("Tray → Restart as Admin to enable CPU/GPU temps", "トレイ → 管理者として再起動で CPU/GPU 温度を取得", "系統匣 → 以管理員重啟 可讀取 CPU/GPU 溫度"),
+
+        // AI 额度详细配置卡片
+        ["配额显示（按需省电模式）"] = ("Quota Display (On-Demand Power Saving)", "クォータ表示（オンデマンド省電力）", "配額顯示（按需省電模式）"),
+        ["仅在查看收起态「AI 额度」胶囊或展开面板「额度」页时刷新（3 分钟冷却），离开后零后台轮询、零额外功耗。API 密钥与登录凭据仅通过 Windows DPAPI 加密保存，绝不写入 settings.json。"] = ("Refreshes only when viewing the AI Quota capsule or tab (3-min cooldown), zero background polling otherwise. API keys & credentials are encrypted locally via Windows DPAPI.", "AI クォータ表示中のみ更新（3分クールダウン）し、バックグラウンド通信はゼロです。API キーは Windows DPAPI でローカル暗号化保存されます。", "僅在檢視收起態「AI 額度」膠囊或展開面板「額度」頁時重新整理（3 分鐘冷卻），離開後零背景輪詢。API 金鑰與登入憑據僅透過 Windows DPAPI 加密儲存。"),
+        ["显示剩余额度（关 = 已用比例 / 开 = 剩余比例）"] = ("Show Remaining Quota (Off = Used % / On = Remaining %)", "残りクォータ表示（オフ＝使用率／オン＝残量率）", "顯示剩餘額度（關 = 已用比例 / 開 = 剩餘比例）"),
+        ["收起胶囊嵌套多环（外→内按短→长周期，最多 3 环）"] = ("Nested Concentric Rings in Capsule (Up to 3 rings)", "カプセルの同心円マルチリング（最大3重）", "收起膠囊巢狀多環（外→內依短→長週期，最多 3 環）"),
+        ["监控列配置（每页并排 4 列，点「编辑」展开单列配置）"] = ("Monitored Columns (4 per page, click 'Edit' to expand)", "監視列の設定（1ページ4列、「編集」で詳細展開）", "監控欄設定（每頁並排 4 欄，點「編輯」展開單欄設定）"),
+        ["编辑 ▾"] = ("Edit ▾", "編集 ▾", "編輯 ▾"),
+        ["收起 ▴"] = ("Fold ▴", "閉じる ▴", "收起 ▴"),
+        ["测试"] = ("Test", "テスト", "測試"),
+        ["统计应用（Token & 费用）"] = ("Local Session App (Tokens & Cost)", "ローカル集計アプリ（トークン・費用）", "統計應用（Token & 費用）"),
+        ["自定义名称"] = ("Custom Label", "カスタム表示名", "自訂名稱"),
+        ["目标金额（可选）"] = ("Budget USD (Optional)", "目標金額 USD（任意）", "目標金額（可選）"),
+        ["保存密钥"] = ("Save Key", "キー保存", "儲存金鑰"),
+        ["清除"] = ("Clear", "消去", "清除"),
+        ["退出登录"] = ("Sign Out", "ログアウト", "登出"),
+        ["加密保存凭据"] = ("Save Encrypted", "暗号化して保存", "加密儲存憑據"),
+        ["联网获取账户额度（关闭后仅统计本地会话 Token）"] = ("Fetch Online Account Quota (Off = Local session tokens only)", "オンライン残高を取得（オフ＝ローカルトークン集計のみ）", "連線取得帳戶額度（關閉後僅統計本機工作階段 Token）"),
+        ["自动探测本机工具"] = ("Auto-Detect Local Tools", "ローカルツールを自動検出", "自動偵測本機工具"),
+        ["+ 添加一列"] = ("+ Add Column", "+ 列を追加", "+ 新增一欄"),
+        ["自定义模型单价覆盖（每百万 Token / USD）"] = ("Custom Model Pricing Override (USD / 1M Tokens)", "モデル単価のカスタム上書き (USD / 100万トークン)", "自訂模型單價覆蓋（每百萬 Token / USD）"),
+        ["内置主流模型官方单价 + 每日静默同步 OpenRouter 公开目录；在此添加的单价具有最高优先级。"] = ("Built-in official pricing + daily OpenRouter catalog sync; custom overrides below take highest priority.", "主要モデルの公式単価＋OpenRouter 公開価格表に優先して適用されます。", "內建主流模型官方單價 + 每日同步 OpenRouter 公開目錄；在此新增的單價具有最高優先順序。"),
+        ["添加"] = ("Add", "追加", "新增"),
+        ["移除"] = ("Remove", "削除", "移除"),
     };
 
     // ==================== 繁體中文术语优先替换 + 简繁字表兜底 ====================

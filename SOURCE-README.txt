@@ -1,8 +1,8 @@
-MyIsland 源码包说明
-====================
+BrimPod 源码包说明（原 MyIsland）
+================================
 
-【版本】1.3.7 · 版本号集中定义在 Directory.Build.props。
-        改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / src/Island.Core/Monitoring/AiQuotaEngine.cs / README.md / CHANGELOG.md
+【版本】1.4.0 · 版本号集中定义在 Directory.Build.props。
+        改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / src/Island.Core/Monitoring/AiQuotaEngine.cs / README*.md / CHANGELOG.md
         第三方开源许可声明集中维护于 THIRD-PARTY-NOTICES.txt。
 
 【结构】

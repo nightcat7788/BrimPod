@@ -64,9 +64,9 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 # 用 rsync 的 --exclude 精确剔除（cp 做不到排除，find -exec 太啰嗦）
 rsync -a --exclude='*.pdb' --exclude='inpout*' --exclude='lhmprobe*' --exclude='LhmProbe*' "$PUB/" "$STAGE/"
-cp "$EXTRA/README.txt" "$EXTRA/run.ps1" "$EXTRA/MyIsland图标.png" "$EXTRA/启动 MyIsland.bat" "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/"
+cp "$EXTRA/README.txt" "$EXTRA/run.ps1" "$EXTRA/BrimPod-icon.png" "$EXTRA/Start BrimPod.bat" "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/"
 check_clean "$STAGE" "便携版暂存目录"
-PORTABLE="MyIsland-$VERSION-portable.zip"
+PORTABLE="BrimPod-$VERSION-portable.zip"
 # 【不要用 macOS 自带的 zip 命令】它写入 UTF-8 文件名却不置 zip 规范的 UTF-8 标志位
 # （通用位标志 0x800）→ Windows 解压工具不知道该按 UTF-8 解，回退到本地代码页（GBK）
 # → 「启动 MyIsland.bat」「MyIsland图标.png」解压出来是乱码文件名。
@@ -104,7 +104,7 @@ trap 'rm -rf "$STAGE" "$SINGLE"' EXIT
     -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true \
     -p:IncludeNativeLibrariesForSelfExtract=true -o "$SINGLE" --nologo
 check_clean "$SINGLE" "单文件版输出"
-ONE="MyIsland-$VERSION.exe"
+ONE="BrimPod-$VERSION.exe"
 cp "$SINGLE/Island.App.exe" "$OUT/$ONE"
 cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$OUT/THIRD-PARTY-NOTICES.txt"
 echo "[ok] ${ONE}（$(du -h "$OUT/$ONE" | cut -f1)）"
@@ -114,5 +114,5 @@ echo
 echo "==> 完成。输出：publish/win-dist/"
 ls -la "$OUT" | awk 'NR>3 {printf "    %10d  %s\n", $5, $9}'
 echo
-echo "[!] 未构建：MyIsland-Setup-$VERSION.exe（需在 Windows 上运行 iscc installer/MyIsland.iss）"
+echo "[!] 未构建：BrimPod-Setup-$VERSION.exe（需在 Windows 上运行 iscc installer/MyIsland.iss）"
 echo "[!] 以上产物未经正式测试门禁（Island.Tests 需 Windows 运行时），也未在 Windows 上运行验证。"

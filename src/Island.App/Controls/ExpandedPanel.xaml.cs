@@ -240,9 +240,9 @@ public partial class ExpandedPanel : UserControl
             return;
         }
         if (ClipboardService.CopyBack(row.Raw))
-            shelfHint.Text = $"✓ 已写回剪贴板（{DateTime.Now:HH:mm:ss}）";
+            shelfHint.Text = Island.Core.Monitoring.I18n.T($"✓ 已写回剪贴板（{DateTime.Now:HH:mm:ss}）");
         else
-            shelfHint.Text = "剪贴板正被其它程序占用，请稍后重试";
+            shelfHint.Text = Island.Core.Monitoring.I18n.T("剪贴板正被其它程序占用，请稍后重试");
         e.Handled = true;
     }
 
@@ -256,8 +256,8 @@ public partial class ExpandedPanel : UserControl
         miCopy.Click += (_, _) =>
         {
             shelfHint.Text = ClipboardService.CopyBack(row.Raw)
-                ? $"✓ 已写回剪贴板（{DateTime.Now:HH:mm:ss}）"
-                : "剪贴板正被其它程序占用，请稍后重试";
+                ? Island.Core.Monitoring.I18n.T($"✓ 已写回剪贴板（{DateTime.Now:HH:mm:ss}）")
+                : Island.Core.Monitoring.I18n.T("剪贴板正被其它程序占用，请稍后重试");
         };
         cm.Items.Add(miCopy);
 
@@ -280,7 +280,7 @@ public partial class ExpandedPanel : UserControl
         {
             ClipboardService.TogglePin(row.Raw.At, row.Raw.Sequence, row.Raw.Full);
             if (DataContext is PanelData pd) pd.UpdateClipboard(force: true);
-            shelfHint.Text = row.Pinned ? "已取消常驻" : "★ 已标记为常驻（不随上限淘汰）";
+            shelfHint.Text = Island.Core.Monitoring.I18n.T(row.Pinned ? "已取消常驻" : "★ 已标记为常驻（不随上限淘汰）");
         };
         cm.Items.Add(miPin);
         cm.Items.Add(new Separator());
@@ -290,7 +290,7 @@ public partial class ExpandedPanel : UserControl
         {
             ClipboardService.Remove(row.Raw.At, row.Raw.Sequence, row.Raw.Full);
             if (DataContext is PanelData pd) pd.UpdateClipboard(force: true);
-            shelfHint.Text = "已删除该条剪贴板记录";
+            shelfHint.Text = Island.Core.Monitoring.I18n.T("已删除该条剪贴板记录");
         };
         cm.Items.Add(miDel);
         FluentChrome.LocalizeTree(cm);
@@ -411,7 +411,7 @@ public partial class ExpandedPanel : UserControl
                 Margin = new Thickness(0, 0, 0, 7),
                 Child = new TextBlock
                 {
-                    Text = "正在检测显示器控制通道（WMI / DDC-CI）…",
+                    Text = Island.Core.Monitoring.I18n.T("正在检测显示器控制通道（WMI / DDC-CI）…"),
                     FontSize = 10.5,
                     Foreground = TryFindResource("FgDim") as Brush,
                 },
@@ -427,6 +427,7 @@ public partial class ExpandedPanel : UserControl
                 if (t.Status != TaskStatus.RanToCompletion || t.Result.Count == 0)
                 {
                     displayCardsHost.Children.Add(BuildUnsupportedDisplayCard());
+                    FluentChrome.LocalizeTree(displayCardsHost);
                     return;
                 }
                 bool hasBuiltin = t.Result.Any(s => s.Builtin);
@@ -435,6 +436,7 @@ public partial class ExpandedPanel : UserControl
                     displayCardsHost.Children.Add(BuildBuiltinRestorerCard());
                 foreach (var scr in t.Result)
                     displayCardsHost.Children.Add(BuildDisplayCard(scr, hasBuiltin, hasExternal));
+                FluentChrome.LocalizeTree(displayCardsHost);
             });
         });
     }
@@ -898,7 +900,7 @@ public partial class ExpandedPanel : UserControl
         powerPlanHost.Children.Clear();
         powerPlanHost.Children.Add(new TextBlock
         {
-            Text = "读取中…", FontSize = 10,
+            Text = Island.Core.Monitoring.I18n.T("读取中…"), FontSize = 10,
             Foreground = TryFindResource("FgDim") as Brush,
         });
         Task.Run(ControlService.GetPowerPlans).ContinueWith(t =>
@@ -911,7 +913,7 @@ public partial class ExpandedPanel : UserControl
                     powerPlanHost.Children.Clear();
                     powerPlanHost.Children.Add(new TextBlock
                     {
-                        Text = "读取失败", FontSize = 10,
+                        Text = Island.Core.Monitoring.I18n.T("读取失败"), FontSize = 10,
                         Foreground = TryFindResource("FgDim") as Brush,
                     });
                     return;
