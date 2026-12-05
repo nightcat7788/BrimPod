@@ -1,21 +1,55 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Security;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Xml.Linq;
 using Microsoft.Win32;
 
 namespace Island.App.Services;
 
+/// <summary>开机自启模式。</summary>
+public enum StartupMode
+{
+    Disabled = 0,
+    StandardRunKey = 1,   // HKCU\...\Run（普通权限自启）
+    AdminTask = 2,        // 计划任务 ONLOGON + HighestAvailable（管理员免 UAC 弹窗自启）
+}
+
 /// <summary>
-/// 开机自启：
-/// - 普通权限（或安装于用户可写目录）：HKCU\...\Run 写 "MyIsland" = exe 路径（免管理员，防用户可写路径提权风险）；
-/// - 管理员权限且安装于受系统管理员 ACL 保护的 Program Files 目录：计划任务 ONLOGON + 最高权限。
+/// 开机自启与免 UAC 管理员启动服务：
+/// - 普通模式：写入 <c>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</c>；
+/// - 管理员免弹窗模式：通过任务计划程序 XML 注册 <c>ONLOGON + HighestAvailable</c>（关闭电池禁启/断电强杀与 72h 限时，进程正常优先级）；
+/// - 安全红线：仅当目标目录具备严格的「仅 SYSTEM / Administrators 可写」NTFS ACL 时才允许注册或触发高权限计划任务，杜绝本地提权通道。
 /// </summary>
 public static class StartupService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "MyIsland";
-    private const string TaskName = "MyIsland-AutoStart";
+    public const string TaskName = "MyIsland-AutoStart";
 
-    private static string? ExePath => ResolveExePath();
+    private const string SystemSid = "S-1-5-18";
+    private const string BuiltinAdminsSid = "S-1-5-32-544";
+    private const string BuiltinUsersSid = "S-1-5-32-545";
+    private const string CreatorOwnerSid = "S-1-3-0";
+    private const string TrustedInstallerSid = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    private const FileSystemRights DangerousWriteMask =
+        FileSystemRights.WriteData |
+        FileSystemRights.AppendData |
+        FileSystemRights.WriteExtendedAttributes |
+        FileSystemRights.WriteAttributes |
+        FileSystemRights.Delete |
+        FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemRights.ChangePermissions |
+        FileSystemRights.TakeOwnership;
+
+    // GENERIC_ALL (0x10000000) | GENERIC_WRITE (0x40000000)
+    private const int RawGenericWriteMask = unchecked((int)(0x10000000u | 0x40000000u));
+
+    public static string? ExePath => ResolveExePath();
 
     private static string? ResolveExePath()
     {
@@ -35,8 +69,73 @@ public static class StartupService
         return File.Exists(guess) ? guess : null;
     }
 
-    /// <summary>仅当程序位于系统管理员受保护目录（Program Files）下时，才允许注册 HIGHEST 权限计划任务，杜绝本地提权通道。</summary>
-    private static bool IsAdminProtectedLocation(string exePath)
+    /// <summary>探测当前实际生效的自启模式（精确区分「管理员计划任务」与「普通注册表自启」）。</summary>
+    public static StartupMode GetMode()
+    {
+        if (TryGetValidAdminTaskCommand(out _))
+            return StartupMode.AdminTask;
+        if (RunKeyExists())
+            return StartupMode.StandardRunKey;
+        return StartupMode.Disabled;
+    }
+
+    public static bool IsEnabled(bool _ = false) => GetMode() != StartupMode.Disabled;
+
+    /// <summary>兼容旧调用入口：管理员环境下开启默认走 AdminTask，普通环境下走 StandardRunKey。</summary>
+    public static string? SetEnabled(bool enabled, bool elevated)
+    {
+        if (!enabled)
+            return SetMode(StartupMode.Disabled, elevated);
+        return SetMode(elevated ? StartupMode.AdminTask : StartupMode.StandardRunKey, elevated);
+    }
+
+    /// <summary>切换到指定的自启模式；返回 null 表示成功，否则返回具体失败说明（绝不静默降级欺骗用户）。</summary>
+    public static string? SetMode(StartupMode mode, bool elevated)
+    {
+        try
+        {
+            return mode switch
+            {
+                StartupMode.Disabled => DisableAll(elevated),
+                StartupMode.StandardRunKey => EnableStandardRunKey(elevated),
+                StartupMode.AdminTask => EnableAdminTask(elevated),
+                _ => "未知的自启模式",
+            };
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// 当用户手动双击桌面/开始菜单图标（非提权启动）且已开启「管理员自启」时，
+    /// 若当前 exe 已被高权限计划任务绑定且目录受管理员 ACL 保护，直接通过计划任务免 UAC 拉起管理员实例。
+    /// </summary>
+    public static bool TryLaunchCurrentExeViaAdminTask()
+    {
+        try
+        {
+            string? exe = ExePath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
+            if (!IsAdminProtectedLocation(exe)) return false;
+            if (!TryGetValidAdminTaskCommand(out string? taskExe) || string.IsNullOrEmpty(taskExe))
+                return false;
+            if (!string.Equals(Path.GetFullPath(taskExe), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var (code, _, _) = RunSchtasks($"/Run /TN \"{TaskName}\"");
+            return code == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // ---------- 目录安全校验与独立应用目录 ACL 加固 ----------
+
+    public static bool IsUnderProgramFiles(string exePath)
     {
         try
         {
@@ -52,38 +151,492 @@ public static class StartupService
         return false;
     }
 
-    private static string EnsureTrailingSeparator(string p)
-        => p.EndsWith(Path.DirectorySeparatorChar) ? p : p + Path.DirectorySeparatorChar;
-
-    public static bool IsEnabled(bool elevated)
-        => elevated ? (TaskExists() || RunKeyExists()) : (RunKeyExists() || TaskExists());
-
-    public static string? SetEnabled(bool enabled, bool elevated)
+    /// <summary>校验目标可执行文件及其所在目录是否具备严格的「仅 SYSTEM / Administrators 可写」权限。</summary>
+    public static bool IsAdminProtectedLocation(string exePath)
     {
         try
         {
-            if (elevated)
+            string full = Path.GetFullPath(exePath);
+            string? dir = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+            if (!HasAdminOnlyWriteAcl(dir)) return false;
+            if (File.Exists(full) && !HasAdminOnlyWriteFileAcl(full)) return false;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>检查目录 DACL 是否不存在任何非管理员/非系统的写入权限。</summary>
+    public static bool HasAdminOnlyWriteAcl(string directoryPath)
+    {
+        try
+        {
+            var di = new DirectoryInfo(directoryPath);
+            if (!di.Exists) return false;
+            var security = di.GetAccessControl(AccessControlSections.Access);
+            return ValidateSecurityRulesAdminOnlyWrite(
+                security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasAdminOnlyWriteFileAcl(string filePath)
+    {
+        try
+        {
+            var fi = new FileInfo(filePath);
+            if (!fi.Exists) return false;
+            var security = fi.GetAccessControl(AccessControlSections.Access);
+            return ValidateSecurityRulesAdminOnlyWrite(
+                security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool ValidateSecurityRulesAdminOnlyWrite(AuthorizationRuleCollection rules)
+    {
+        bool hasAdminWrite = false;
+        foreach (AuthorizationRule raw in rules)
+        {
+            if (raw is not FileSystemAccessRule rule) continue;
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+
+            bool hasWrite = (rule.FileSystemRights & DangerousWriteMask) != 0
+                || ((int)rule.FileSystemRights & RawGenericWriteMask) != 0;
+            if (!hasWrite) continue;
+
+            string sid = (rule.IdentityReference as SecurityIdentifier)?.Value ?? "";
+            if (IsTrustedElevatedWriterSid(sid, rule.PropagationFlags))
             {
-                if (!enabled)
-                {
-                    string? taskErr = DeleteTask();
-                    TryDeleteRunValue();
-                    return taskErr;
-                }
-                string? exe = ExePath;
-                if (exe is not null && IsAdminProtectedLocation(exe))
-                    return SetTask(true);
-                // 安装在用户目录（如 %LOCALAPPDATA%\Programs\MyIsland）时：清理旧高权限任务，改写安全的 HKCU Run 键
-                _ = DeleteTask();
-                return SetRunKeyCore(true);
+                hasAdminWrite = true;
+                continue;
             }
-            return SetRunKey(enabled);
+            return false;
+        }
+        return hasAdminWrite;
+    }
+
+    private static bool IsTrustedElevatedWriterSid(string sid, PropagationFlags propagation)
+    {
+        if (string.Equals(sid, SystemSid, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(sid, BuiltinAdminsSid, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(sid, TrustedInstallerSid, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        // Program Files 默认带一条 InheritOnly 的 CREATOR OWNER GenericAll，仅作用于已获准新建的子项创建者
+        if (string.Equals(sid, CreatorOwnerSid, StringComparison.OrdinalIgnoreCase) &&
+            (propagation & PropagationFlags.InheritOnly) != 0)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 判断某个目录是否为专属于 MyIsland 的独立程序目录（绝不触碰系统特殊目录、用户数据目录 `%LOCALAPPDATA%\MyIsland` 或源码构建目录）。
+    /// </summary>
+    public static bool CanSafelyHardenAppDirectory(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath)) return false;
+        try
+        {
+            string full = TrimTrailingSeparator(Path.GetFullPath(directoryPath));
+            string? root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) &&
+                string.Equals(full, TrimTrailingSeparator(root), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // 目录名本身必须包含 Island（如 MyIsland / MyIsland-1.3.7），防止误锁 Downloads / Desktop / Tools 根目录
+            string leaf = Path.GetFileName(full);
+            if (!leaf.Contains("Island", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            // 严禁锁定用户配置与日志目录 %LOCALAPPDATA%\MyIsland
+            string userDataDir = TrimTrailingSeparator(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland"));
+            if (string.Equals(full, userDataDir, StringComparison.OrdinalIgnoreCase) ||
+                full.StartsWith(EnsureTrailingSeparator(userDataDir), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // 严禁锁定任何系统/用户顶层特殊文件夹本身
+            Environment.SpecialFolder[] forbiddenRoots =
+            [
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.Desktop,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.CommonApplicationData,
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+            ];
+            foreach (var sf in forbiddenRoots)
+            {
+                string p = Environment.GetFolderPath(sf);
+                if (!string.IsNullOrEmpty(p) &&
+                    string.Equals(full, TrimTrailingSeparator(p), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(userProfile))
+            {
+                string downloads = TrimTrailingSeparator(Path.Combine(userProfile, "Downloads"));
+                if (string.Equals(full, downloads, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            // 严禁锁定源码仓库构建输出目录（避免后续非管理员 dotnet build / publish 报权限拒绝）
+            string? cursor = full;
+            for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(cursor); depth++)
+            {
+                if (File.Exists(Path.Combine(cursor, "Island.sln")) ||
+                    File.Exists(Path.Combine(cursor, "Island.App.csproj")))
+                {
+                    return false;
+                }
+                cursor = Path.GetDirectoryName(cursor);
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryHardenAppDirectoryAcl(string directoryPath, out string? error)
+    {
+        error = null;
+        try
+        {
+            var di = new DirectoryInfo(directoryPath);
+            var sec = new DirectorySecurity();
+            var systemSid = new SecurityIdentifier(SystemSid);
+            var adminsSid = new SecurityIdentifier(BuiltinAdminsSid);
+            var usersSid = new SecurityIdentifier(BuiltinUsersSid);
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            sec.SetOwner(adminsSid);
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            sec.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize, inherit, PropagationFlags.None, AccessControlType.Allow));
+            di.SetAccessControl(sec);
+
+            // 确保目标可执行文件本身也继承最新受保护 DACL（消除历史显式用户写 ACE）
+            string exe = Path.Combine(directoryPath, "Island.App.exe");
+            if (File.Exists(exe))
+            {
+                var fi = new FileInfo(exe);
+                var fsec = fi.GetAccessControl(AccessControlSections.Access);
+                fsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+                foreach (AuthorizationRule raw in fsec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+                {
+                    if (raw is FileSystemAccessRule explicitRule)
+                        fsec.RemoveAccessRuleSpecific(explicitRule);
+                }
+                fi.SetAccessControl(fsec);
+            }
+            return HasAdminOnlyWriteAcl(directoryPath);
         }
         catch (Exception ex)
         {
-            return ex.Message;
+            error = ex.Message;
+            return false;
         }
     }
+
+    private static void TryRestoreInheritedAclIfCustomDir(string? exePath)
+    {
+        if (string.IsNullOrEmpty(exePath) || IsUnderProgramFiles(exePath)) return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(exePath));
+            if (!CanSafelyHardenAppDirectory(dir)) return;
+            var di = new DirectoryInfo(dir!);
+            if (!di.Exists) return;
+            var sec = di.GetAccessControl(AccessControlSections.Access);
+            sec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+            foreach (AuthorizationRule raw in sec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+            {
+                if (raw is FileSystemAccessRule explicitRule)
+                    sec.RemoveAccessRuleSpecific(explicitRule);
+            }
+            di.SetAccessControl(sec);
+        }
+        catch { }
+    }
+
+    private static string EnsureTrailingSeparator(string p)
+        => p.EndsWith(Path.DirectorySeparatorChar) ? p : p + Path.DirectorySeparatorChar;
+
+    private static string TrimTrailingSeparator(string p)
+        => p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    // ---------- 模式切换核心 ----------
+
+    private static string? DisableAll(bool elevated)
+    {
+        TryDeleteRunValue();
+        if (!TaskExistsRaw()) return null;
+
+        if (!elevated)
+            return RunSelfElevatedForMode("disabled");
+
+        string? err = DeleteTask();
+        if (err is null) TryRestoreInheritedAclIfCustomDir(ExePath);
+        return err;
+    }
+
+    private static string? EnableStandardRunKey(bool elevated)
+    {
+        if (TaskExistsRaw())
+        {
+            if (!elevated)
+            {
+                string? helperErr = RunSelfElevatedForMode("standard");
+                if (helperErr is not null) return helperErr;
+                return SetRunKeyCore(true);
+            }
+            string? delErr = DeleteTask();
+            if (delErr is not null) return delErr;
+            TryRestoreInheritedAclIfCustomDir(ExePath);
+        }
+        return SetRunKeyCore(true);
+    }
+
+    private static string? EnableAdminTask(bool elevated)
+    {
+        if (!elevated)
+            return "需要管理员权限才能创建免 UAC 弹窗的开机自启计划任务";
+
+        string? exe = ExePath;
+        if (exe is null)
+            return "无法确定自启程序路径（当前不是以 Island.App.exe 方式运行），未创建计划任务";
+        if (!File.Exists(exe))
+            return $"自启程序不存在：{exe}，未创建计划任务";
+
+        string? dir = Path.GetDirectoryName(exe);
+        if (string.IsNullOrEmpty(dir))
+            return "无法解析程序所在目录";
+
+        if (!IsAdminProtectedLocation(exe))
+        {
+            if (!CanSafelyHardenAppDirectory(dir))
+            {
+                return "当前目录不适合锁定管理员权限（如开发构建目录或公共目录），请使用安装包安装到 Program Files 或放入独立的 MyIsland 文件夹后再开启管理员自启";
+            }
+            if (!TryHardenAppDirectoryAcl(dir, out string? aclErr) || !IsAdminProtectedLocation(exe))
+            {
+                return "加固程序目录管理员权限失败" + (string.IsNullOrWhiteSpace(aclErr) ? "" : $"：{aclErr}");
+            }
+        }
+
+        string? userSid = null;
+        try { userSid = WindowsIdentity.GetCurrent().User?.Value; } catch { }
+        string xml = BuildTaskXml(exe, userSid);
+
+        string tempDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
+        Directory.CreateDirectory(tempDir);
+        string xmlPath = Path.Combine(tempDir, $"autostart-{Guid.NewGuid():N}.xml");
+        try
+        {
+            File.WriteAllText(xmlPath, xml, Encoding.Unicode);
+            var (code, _, err) = RunSchtasks($"/Create /TN \"{TaskName}\" /XML \"{xmlPath}\" /F");
+            if (code != 0)
+                return string.IsNullOrWhiteSpace(err) ? "创建管理员开机自启计划任务失败" : err.Trim();
+        }
+        finally
+        {
+            try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
+        }
+
+        // 计划任务建好后移除 HKCU Run 键，避免开机重复拉起两份实例
+        TryDeleteRunValue();
+        return null;
+    }
+
+    private static string? RunSelfElevatedForMode(string modeArg)
+    {
+        string? exe = ExePath;
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            return "找不到 Island.App.exe，请以管理员身份运行后再操作";
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = $"--set-startup-mode {modeArg}",
+                UseShellExecute = true,
+                Verb = "runas",
+                CreateNoWindow = true,
+            };
+            using var p = Process.Start(psi);
+            if (p is null) return "未授予管理员权限";
+            p.WaitForExit(15000);
+            return p.ExitCode == 0 ? null : "修改计划任务失败";
+        }
+        catch
+        {
+            return "已取消 UAC 管理员授权";
+        }
+    }
+
+    // ---------- 任务计划程序 XML 构建与解析 ----------
+
+    public static string BuildTaskXml(string exePath, string? userSid)
+    {
+        string fullExe = Path.GetFullPath(exePath);
+        string workDir = Path.GetDirectoryName(fullExe) ?? AppContext.BaseDirectory;
+        string escapedExe = SecurityElement.Escape(fullExe) ?? fullExe;
+        string escapedDir = SecurityElement.Escape(workDir) ?? workDir;
+
+        bool validUserSid = !string.IsNullOrWhiteSpace(userSid)
+            && !string.Equals(userSid, SystemSid, StringComparison.OrdinalIgnoreCase);
+        string escapedSid = validUserSid ? (SecurityElement.Escape(userSid!.Trim()) ?? "") : "";
+
+        string triggerUser = validUserSid ? $"\n      <UserId>{escapedSid}</UserId>" : "";
+        string principalBody = validUserSid
+            ? $"<UserId>{escapedSid}</UserId>\n      <LogonType>InteractiveToken</LogonType>"
+            : $"<GroupId>{BuiltinAdminsSid}</GroupId>";
+
+        // Priority=4：NORMAL_PRIORITY_CLASS + 正常 I/O 与内存优先级（避免计划任务默认的 Priority=7 导致 UI 动画降级掉帧）
+        // DisallowStartIfOnBatteries=false / StopIfGoingOnBatteries=false / ExecutionTimeLimit=PT0S：
+        // 修复笔记本使用电池开机不自启、拔掉电源被强杀、运行满 72 小时被强杀三大经典问题
+        return $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <RegistrationInfo>
+                <Author>MyIsland</Author>
+                <Description>MyIsland 开机以管理员权限免 UAC 弹窗自动启动（读取硬件温度传感器）</Description>
+              </RegistrationInfo>
+              <Triggers>
+                <LogonTrigger>
+                  <Enabled>true</Enabled>{triggerUser}
+                </LogonTrigger>
+              </Triggers>
+              <Principals>
+                <Principal id="Author">
+                  {principalBody}
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <AllowHardTerminate>true</AllowHardTerminate>
+                <StartWhenAvailable>true</StartWhenAvailable>
+                <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+                <IdleSettings>
+                  <StopOnIdleEnd>false</StopOnIdleEnd>
+                  <RestartOnIdle>false</RestartOnIdle>
+                </IdleSettings>
+                <AllowStartOnDemand>true</AllowStartOnDemand>
+                <Enabled>true</Enabled>
+                <Hidden>false</Hidden>
+                <RunOnlyIfIdle>false</RunOnlyIfIdle>
+                <WakeToRun>false</WakeToRun>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>4</Priority>
+              </Settings>
+              <Actions Context="Author">
+                <Exec>
+                  <Command>{escapedExe}</Command>
+                  <WorkingDirectory>{escapedDir}</WorkingDirectory>
+                </Exec>
+              </Actions>
+            </Task>
+            """;
+    }
+
+    public static bool TryParseTaskXml(string xml, out bool enabled, out string? commandPath)
+    {
+        enabled = false;
+        commandPath = null;
+        if (string.IsNullOrWhiteSpace(xml)) return false;
+
+        try
+        {
+            int start = xml.IndexOf("<Task", StringComparison.OrdinalIgnoreCase);
+            if (start > 0) xml = xml[start..];
+
+            var doc = XDocument.Parse(xml);
+            var root = doc.Root;
+            if (root is null) return false;
+            XNamespace ns = root.Name.Namespace;
+
+            var settingsEl = root.Element(ns + "Settings");
+            string? enabledVal = settingsEl?.Element(ns + "Enabled")?.Value?.Trim();
+            enabled = enabledVal is null || !string.Equals(enabledVal, "false", StringComparison.OrdinalIgnoreCase);
+
+            string? rawCmd = root.Element(ns + "Actions")
+                ?.Element(ns + "Exec")
+                ?.Element(ns + "Command")
+                ?.Value;
+            if (string.IsNullOrWhiteSpace(rawCmd)) return false;
+            string trimmed = rawCmd.Trim();
+            commandPath = trimmed[0] == '"' ? ExtractExePath(trimmed) : trimmed;
+            return !string.IsNullOrEmpty(commandPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TaskExistsRaw()
+    {
+        var (code, output, _) = RunSchtasks($"/Query /TN \"{TaskName}\"");
+        return code == 0 && output.Contains(TaskName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryGetValidAdminTaskCommand(out string? commandPath)
+    {
+        commandPath = null;
+        var (code, output, _) = RunSchtasks($"/Query /TN \"{TaskName}\" /XML");
+        if (code != 0 || string.IsNullOrWhiteSpace(output)) return false;
+        if (!TryParseTaskXml(output, out bool enabled, out string? path) || !enabled || string.IsNullOrEmpty(path))
+            return false;
+        if (!File.Exists(path)) return false;
+        commandPath = path;
+        return true;
+    }
+
+    private static string? DeleteTask()
+    {
+        if (!TaskExistsRaw()) return null;
+
+        var (code, _, err) = RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+        if (code == 0) return null;
+        return string.IsNullOrWhiteSpace(err)
+            ? "删除已存在的计划任务失败（请以管理员身份运行后再操作）"
+            : err.Trim();
+    }
+
+    // ---------- HKCU Run 键 ----------
 
     private static bool RunKeyExists()
     {
@@ -96,7 +649,7 @@ public static class StartupService
         return false;
     }
 
-    private static string? ExtractExePath(string value)
+    public static string? ExtractExePath(string value)
     {
         string s = value.Trim();
         if (s.Length == 0) return null;
@@ -123,13 +676,6 @@ public static class StartupService
         catch { }
     }
 
-    private static string? SetRunKey(bool enabled)
-    {
-        string? delErr = DeleteTask();
-        if (delErr is not null) return delErr;
-        return SetRunKeyCore(enabled);
-    }
-
     private static string? SetRunKeyCore(bool enabled)
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
@@ -148,63 +694,30 @@ public static class StartupService
         return null;
     }
 
-    private static bool TaskExists()
-    {
-        var (code, output, _) = RunSchtasks($"/Query /TN \"{TaskName}\"");
-        return code == 0 && output.Contains(TaskName, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? SetTask(bool enabled)
+    private static Encoding ResolveConsoleEncoding()
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-            if (key is not null && key.GetValue(RunValueName) is not null)
-                key.DeleteValue(RunValueName);
+            int cp = CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
+            if (cp > 0) return Encoding.GetEncoding(cp);
         }
-        catch (Exception ex)
-        {
-            return "无法删除已存在的注册表 Run 键：" + ex.Message;
-        }
-
-        if (!enabled) return DeleteTask();
-
-        string? exe = ExePath;
-        if (exe is null)
-            return "无法确定自启程序路径（当前不是以 Island.App.exe 方式运行），未创建计划任务";
-        if (!File.Exists(exe))
-            return $"自启程序不存在：{exe}，未创建计划任务";
-        if (!IsAdminProtectedLocation(exe))
-            return "出于安全限制，仅安装在 Program Files 目录时才创建管理员级计划任务";
-
-        var (code, _, err) = RunSchtasks(
-            $"/Create /TN \"{TaskName}\" /SC ONLOGON /RL HIGHEST /TR \"\\\"{exe}\\\"\" /F");
-        return code == 0 ? null : (string.IsNullOrWhiteSpace(err) ? "计划任务创建失败" : err.Trim());
-    }
-
-    private static string? DeleteTask()
-    {
-        if (!TaskExists()) return null;
-
-        var (code, _, err) = RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
-        if (code == 0) return null;
-        return string.IsNullOrWhiteSpace(err)
-            ? "删除已存在的计划任务失败（请以管理员身份运行后再操作）"
-            : err.Trim();
+        catch { }
+        return Encoding.UTF8;
     }
 
     private static (int Code, string Output, string Error) RunSchtasks(string args)
     {
         try
         {
+            var enc = ResolveConsoleEncoding();
             var psi = new ProcessStartInfo("schtasks.exe", args)
             {
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                StandardOutputEncoding = ControlService.ConsoleEncoding,
-                StandardErrorEncoding = ControlService.ConsoleEncoding,
+                StandardOutputEncoding = enc,
+                StandardErrorEncoding = enc,
             };
             using var p = Process.Start(psi);
             if (p is null) return (-1, "", "无法启动 schtasks");

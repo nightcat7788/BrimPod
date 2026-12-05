@@ -45,6 +45,7 @@ public sealed class SettingsWindow : Window
         public Action ShowMonitorSettings = () => { };
         public Action ApplyItemFilters = () => { };
         public Action RestartAsAdmin = () => { };
+        public Func<bool> RestartAsAdminWithAutoStart = () => false;
         public Action<bool> SetClickThrough = _ => { };
         public Action<int> SetMonitorInterval = _ => { };
         public Action<string> SetPreferredNic = _ => { };
@@ -1282,12 +1283,18 @@ public sealed class SettingsWindow : Window
         if (!_host.IsElevated)
         {
             var perm = Card("权限与免弹窗自启");
-            perm.Add(Hint("读取 Intel / AMD CPU 温度需要管理员权限与 PawnIO 驱动。推荐先点下方「以管理员重启」，再开启上方「开机自启（计划任务）」——以后每次开机即可免 UAC 弹窗自动显示温度环。"));
-            var admin = OutlineButton("以管理员重启（获取温度读数）", _p.Warning);
-            admin.HorizontalAlignment = HorizontalAlignment.Left;
-            admin.Margin = new Thickness(0, 2, 0, 2);
-            admin.Click += (_, _) => { _host.RestartAsAdmin(); Close(); };
-            perm.Add(admin);
+            perm.Add(Hint("读取 Intel / AMD CPU 温度需要管理员权限与 PawnIO 驱动。点击下方按钮即可一步提权重启并自动配置「免 UAC 弹窗管理员开机自启」，以后开机或双击图标都将自动以管理员身份运行。"));
+            var btnRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 2) };
+            var adminAuto = PrimaryButton("以管理员重启并开启免弹窗自启");
+            adminAuto.Height = 32;
+            adminAuto.Margin = new Thickness(0, 0, 8, 4);
+            adminAuto.Click += (_, _) => { if (_host.RestartAsAdminWithAutoStart()) Close(); };
+            var adminOnce = OutlineButton("仅本次以管理员重启", _p.Warning);
+            adminOnce.Margin = new Thickness(0, 0, 0, 4);
+            adminOnce.Click += (_, _) => { _host.RestartAsAdmin(); Close(); };
+            btnRow.Children.Add(adminAuto);
+            btnRow.Children.Add(adminOnce);
+            perm.Add(btnRow);
             panel.Children.Add(perm);
         }
 
@@ -1741,37 +1748,124 @@ public sealed class SettingsWindow : Window
         var panel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
         var status = new TextBlock
         {
-            Foreground = BrushOf(_p.Warning),
+            Foreground = BrushOf(_p.TextDim),
             FontSize = 11,
-            Margin = new Thickness(0, 2, 0, 0),
+            Margin = new Thickness(0, 4, 0, 2),
             TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
         };
         bool elevated = _host.IsElevated;
-        var toggle = new ToggleSwitch(_p, false, "开机自启");
-        // 异步探测自启状态（StartupService.IsEnabled 会拉起 schtasks.exe，放后台避免卡死 UI 线程 150–400ms）
-        _ = System.Threading.Tasks.Task.Run(() => StartupService.IsEnabled(elevated))
+        var autoToggle = new ToggleSwitch(_p, false, "开机自动启动");
+        var adminToggle = new ToggleSwitch(_p, false, "管理员权限自启");
+        bool syncing = false;
+
+        void UpdateModeBanner(StartupMode mode, string? error = null)
+        {
+            syncing = true;
+            try
+            {
+                autoToggle.IsChecked = mode != StartupMode.Disabled;
+                adminToggle.IsChecked = mode == StartupMode.AdminTask;
+            }
+            finally { syncing = false; }
+
+            if (!string.IsNullOrEmpty(error))
+            {
+                status.Foreground = BrushOf(_p.Warning);
+                status.Text = $"设置失败：{error}";
+                status.Visibility = Visibility.Visible;
+                return;
+            }
+
+            switch (mode)
+            {
+                case StartupMode.AdminTask:
+                    status.Foreground = BrushOf(_p.Accent);
+                    status.Text = "已启用管理员计划任务：每次开机（及手动双击图标）均自动以管理员运行，免 UAC 弹窗、无需手动切换。";
+                    status.Visibility = Visibility.Visible;
+                    break;
+                case StartupMode.StandardRunKey:
+                    status.Foreground = BrushOf(_p.Warning);
+                    status.Text = "当前为普通权限自启：开机无法直接读取 CPU 温度，建议开启「管理员权限自启」免去每次手动切换。";
+                    status.Visibility = Visibility.Visible;
+                    break;
+                default:
+                    status.Text = "";
+                    status.Visibility = Visibility.Collapsed;
+                    break;
+            }
+        }
+
+        void ApplyTargetMode(StartupMode target)
+        {
+            if (target == StartupMode.AdminTask && !elevated)
+            {
+                // 当前非管理员：一键触发 UAC 重启并由新管理员实例自动写入计划任务
+                if (_host.RestartAsAdminWithAutoStart())
+                {
+                    Close();
+                    return;
+                }
+                UpdateModeBanner(StartupService.GetMode(), "已取消 UAC 管理员授权");
+                return;
+            }
+
+            autoToggle.IsEnabled = false;
+            adminToggle.IsEnabled = false;
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                string? err = StartupService.SetMode(target, elevated);
+                var actual = StartupService.GetMode();
+                return (err, actual);
+            }).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                autoToggle.IsEnabled = true;
+                adminToggle.IsEnabled = true;
+                if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                    UpdateModeBanner(t.Result.actual, t.Result.err);
+                else
+                    UpdateModeBanner(StartupMode.Disabled, "设置开机自启失败");
+            })));
+        }
+
+        // 异步探测真实自启状态（精确区分 AdminTask 与 StandardRunKey）
+        _ = System.Threading.Tasks.Task.Run(StartupService.GetMode)
             .ContinueWith(t =>
             {
                 if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
-                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
-                        new Action(() => toggle.IsChecked = t.Result));
-            });
-        toggle.Changed += v =>
-        {
-            toggle.IsEnabled = false;
-            _ = System.Threading.Tasks.Task.Run(() => StartupService.SetEnabled(v, elevated))
-                .ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    toggle.IsEnabled = true;
-                    string? error = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
-                        ? t.Result
-                        : "设置开机自启失败";
-                    if (error is null) { status.Text = ""; }
-                    else { status.Text = $"设置失败：{error}"; toggle.IsChecked = !v; }
-                })));
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => UpdateModeBanner(t.Result)));
+                }
+            });
+
+        autoToggle.Changed += on =>
+        {
+            if (syncing) return;
+            if (!on)
+            {
+                ApplyTargetMode(StartupMode.Disabled);
+                return;
+            }
+            // 已在管理员态下开启「开机自动启动」时默认直接走管理员计划任务，普通态走注册表（也可随时点下方开关一键升为管理员自启）
+            ApplyTargetMode(elevated ? StartupMode.AdminTask : StartupMode.StandardRunKey);
         };
-        panel.Children.Add(Row(
-            elevated ? "开机自启（计划任务 · 管理员权限）" : "开机自启", toggle, last: true));
+
+        adminToggle.Changed += on =>
+        {
+            if (syncing) return;
+            if (on)
+            {
+                ApplyTargetMode(StartupMode.AdminTask);
+            }
+            else
+            {
+                ApplyTargetMode(autoToggle.IsChecked ? StartupMode.StandardRunKey : StartupMode.Disabled);
+            }
+        };
+
+        panel.Children.Add(Row("开机自动启动", autoToggle));
+        panel.Children.Add(Row("管理员权限自启（免 UAC 弹窗）", adminToggle, last: true));
         panel.Children.Add(status);
         return panel;
     }

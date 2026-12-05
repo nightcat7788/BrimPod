@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 
 OUT="${1:-publish/osx-arm64}"
 ROOT="$(pwd)"
+[[ "$OUT" = /* ]] || OUT="$ROOT/$OUT"
 if [[ -n "${DOTNET_ROOT:-}" && -x "$DOTNET_ROOT/dotnet" ]]; then
     DOTNET="$DOTNET_ROOT/dotnet"
 elif command -v dotnet >/dev/null 2>&1; then
@@ -21,6 +22,9 @@ echo "==> 完整 publish"
 "$DOTNET" publish src/Island.Avalonia/Island.Avalonia.csproj \
     -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true \
     -o "$OUT" --nologo
+
+echo "==> 编译原生辅助工具"
+bash "$ROOT/tools/display-tools/build.sh" "$OUT"
 
 echo "==> 校验产物"
 fail=0

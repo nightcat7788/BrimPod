@@ -6,9 +6,10 @@
 #   island-screens   屏幕枚举（我们自己的 Swift 小工具）
 # 用法：bash tools/display-tools/build.sh <输出目录>
 set -euo pipefail
+RAW_OUT="${1:?用法: build.sh <输出目录>}"
+mkdir -p "$RAW_OUT"
+OUT="$(cd "$RAW_OUT" && pwd)"
 cd "$(dirname "$0")"
-OUT="${1:?用法: build.sh <输出目录>}"
-mkdir -p "$OUT"
 
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     echo '显示器控制工具需要 Apple Silicon Mac 和 Xcode 命令行工具。' >&2
@@ -19,7 +20,8 @@ fi
 xcrun clang -O2 -Wall -Wextra -fmodules -DMAX_DISPLAYS=32 \
     -target arm64-apple-macos13.0 -I m1ddc/headers \
     m1ddc/sources/i2c.m m1ddc/sources/ioregistry.m DDCHelper.m \
-    -framework Foundation -framework IOKit -framework CoreGraphics -framework CoreDisplay \
+    -framework Foundation -framework IOKit -framework CoreGraphics \
+    -F /System/Library/PrivateFrameworks -framework CoreDisplay \
     -o "$OUT/ddc-helper"
 
 # screen-guardian：Swift，链接 BuiltinDisplayEngine（SkyLight/CoreDisplay 私有 API 调用）

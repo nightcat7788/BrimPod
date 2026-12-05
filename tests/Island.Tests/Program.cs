@@ -58,6 +58,7 @@ RunSuite(nameof(LyricsEngineTests), () => LyricsEngineTests.Run(Check));
 RunSuite(nameof(JsonPluginEngineTests), () => JsonPluginEngineTests.Run(Check));
 RunSuite(nameof(AiQuotaTests), () => AiQuotaTests.Run(Check));
 RunSuite(nameof(UpdateCheckerTests), () => UpdateCheckerTests.Run(Check));
+RunSuite(nameof(StartupServiceTests), () => StartupServiceTests.Run(Check));
 
 if (failures.Count > 0)
 {

@@ -15,11 +15,11 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.3.6 —— 二级弹窗/右键菜单全主题统一、WinEvent 瞬时全屏隐藏、灵动瞬态通知、检查更新与双端自动打包 -->
-    <Version>1.3.6</Version>
+    <!-- 语义化版本：1.3.7 —— 免 UAC 弹窗管理员开机自启（计划任务 XML + 目录 ACL 加固 + 安装包默认管理员安装与平滑迁移） -->
+    <Version>1.3.7</Version>
     <!-- 程序集版本：只取主次版本（1.3.0.0），补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.3.0.0</AssemblyVersion>
-    <FileVersion>1.3.6.0</FileVersion>
-    <InformationalVersion>1.3.6</InformationalVersion>
+    <FileVersion>1.3.7.0</FileVersion>
+    <InformationalVersion>1.3.7</InformationalVersion>
   </PropertyGroup>
 </Project>

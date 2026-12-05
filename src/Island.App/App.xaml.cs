@@ -96,6 +96,16 @@ public partial class App : Application
 
         base.OnStartup(e);
 
+        try { System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); } catch { }
+
+        // 无界面命令行模式：供安装包与设置中心提权助手静默写入/清理开机自启计划任务，不抢实例锁、不建窗口
+        if (TryHandleStartupModeCli(e.Args, out int cliExitCode))
+        {
+            Environment.ExitCode = cliExitCode;
+            Shutdown(cliExitCode);
+            return;
+        }
+
         // 单实例互斥体：拿到锁的才是主实例
         // 以管理员重启：新实例先等旧实例真正退出，再去抢单实例互斥体。
         // 不等的话两个进程抢同一个互斥体，谁后启动谁就判定"已有实例"→ 发完唤起信号自己退出，
@@ -103,18 +113,56 @@ public partial class App : Application
         int oldPid = ParseRestartPid(e.Args);
         if (oldPid > 0) WaitForProcessExit(oldPid, 15000);
 
-        Step("单实例互斥", () =>
+        // 先探测是否已有实例在跑（含管理员高完整性实例导致的 UnauthorizedAccessException）
+        if (IsAnotherInstanceRunning())
         {
-            _mutex = new Mutex(true, MutexName, out _firstInstance);
-            GC.KeepAlive(_mutex);
-        });
-        if (_mutex is null)
-        {
-            // 连互斥体都没拿到（权限/句柄问题），后面的一切都没有意义
+            if (TryWakeRunningInstance())
+            {
+                Shutdown();
+                return;
+            }
+            System.Windows.MessageBox.Show(
+                "Island 已在运行（托盘图标可管理）。", "Island",
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
+                System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
             Shutdown();
             return;
         }
-        if (!_firstInstance)
+
+        // 用户已开启「管理员免弹窗自启」时，即使手动双击桌面/开始菜单图标（非管理员令牌），
+        // 也直接借由已注册的高权限计划任务免 UAC 拉起管理员实例，彻底告别手动切换。
+        bool elevatedNow = IsElevated();
+        if (!elevatedNow && oldPid == 0 && !HasFlag(e.Args, NoTaskRelaunchFlag))
+        {
+            if (StartupService.TryLaunchCurrentExeViaAdminTask() && WaitForAnotherInstance(3000))
+            {
+                Shutdown();
+                return;
+            }
+        }
+
+        bool alreadyRunningRace = false;
+        Step("单实例互斥", () =>
+        {
+            try
+            {
+                _mutex = new Mutex(true, MutexName, out _firstInstance);
+                GC.KeepAlive(_mutex);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 管理员实例刚刚抢先建好互斥体：按已有实例处理
+                alreadyRunningRace = true;
+                _firstInstance = false;
+            }
+        });
+        if (_mutex is null && !alreadyRunningRace)
+        {
+            // 连互斥体都没拿到（非权限类的系统句柄异常），后面的一切都没有意义
+            Shutdown();
+            return;
+        }
+        if (!_firstInstance || alreadyRunningRace)
         {
             // 已有实例在跑：给它发唤起信号，让它把岛体显示出来，然后自己静默退出
             if (TryWakeRunningInstance())
@@ -122,14 +170,18 @@ public partial class App : Application
                 Shutdown();
                 return;
             }
-            // 对方还没建好唤起事件（刚起来就被再次拉起），只能退回原来的提示框
-            // MessageBox 置顶：分层窗口应用没有任务栏入口，普通提示框可能埋在窗口堆后面
             System.Windows.MessageBox.Show(
                 "Island 已在运行（托盘图标可管理）。", "Island",
                 System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
                 System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
             Shutdown();
             return;
+        }
+
+        // 若由「以管理员重启并开启免弹窗自启」拉起，后台完成高权限计划任务注册
+        if (elevatedNow && HasFlag(e.Args, EnableAdminAutoStartFlag))
+        {
+            _ = System.Threading.Tasks.Task.Run(() => StartupService.SetMode(StartupMode.AdminTask, elevated: true));
         }
 
         // 三路异常捕获（参考 BrimDeck）：UI 线程 / 后台线程 / 未观测 Task
@@ -151,10 +203,10 @@ public partial class App : Application
             };
         });
 
-        // 二次启动唤起通道：尽早建立，缩短"第二个实例发信号时对方还没建好事件"的空窗期
+        // 二次启动唤起通道：尽早建立，且放行当前登录会话的普通权限进程发信号（以便管理员实例在跑时双击图标也能唤起岛体）
         Step("二次启动唤起通道", () =>
         {
-            _relaunchEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RelaunchEventName);
+            _relaunchEvent = CreateCrossIntegrityRelaunchEvent();
             // AutoReset + 无限等待：第二个实例 Set() 一次，第一个实例的回调就被唤起一次
             _relaunchListener = ThreadPool.RegisterWaitForSingleObject(_relaunchEvent,
                 (_, _) => { try { Dispatcher.BeginInvoke(new Action(ShowIslandFromRelaunch)); } catch { } },
@@ -379,7 +431,10 @@ public partial class App : Application
 
         menu.Items.Add(new System.Windows.Controls.Separator());
         if (!IsElevated())
-            menu.Items.Add(MenuItem("以管理员重启（获取温度读数）", (_, _) => RestartAsAdmin()));
+        {
+            menu.Items.Add(MenuItem("以管理员重启并开启免弹窗自启", (_, _) => _ = RestartAsAdmin(enableAdminAutoStart: true)));
+            menu.Items.Add(MenuItem("以管理员重启（仅本次）", (_, _) => _ = RestartAsAdmin(enableAdminAutoStart: false)));
+        }
         menu.Items.Add(MenuItem("退出", (_, _) => Shutdown()));
 
         menu.Opened += (_, _) =>
@@ -421,7 +476,8 @@ public partial class App : Application
             ShowComboSettings = () => _island?.ShowComboSettings(),
             ShowMonitorSettings = () => _island?.ShowMonitorSettings(),
             ApplyItemFilters = () => _island?.ApplyItemFiltersExternal(),
-            RestartAsAdmin = RestartAsAdmin,
+            RestartAsAdmin = () => _ = RestartAsAdmin(enableAdminAutoStart: false),
+            RestartAsAdminWithAutoStart = () => RestartAsAdmin(enableAdminAutoStart: true),
             SetClickThrough = on => _island?.SetClickThrough(on),
             SetMonitorInterval = ms => _island?.SetMonitorInterval(ms),
             SetPreferredNic = id => _island?.SetPreferredNic(id),
@@ -448,6 +504,106 @@ public partial class App : Application
 
     /// <summary>以管理员重启时传给新实例的标记：--elevated-restart &lt;旧实例PID&gt;。</summary>
     private const string RestartFlag = "--elevated-restart";
+    private const string EnableAdminAutoStartFlag = "--enable-admin-autostart";
+    private const string NoTaskRelaunchFlag = "--no-task-relaunch";
+
+    private static bool HasFlag(string[]? args, string flag)
+    {
+        if (args is null) return false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryHandleStartupModeCli(string[]? args, out int exitCode)
+    {
+        exitCode = 0;
+        if (args is null || args.Length == 0) return false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--register-admin-autostart", StringComparison.OrdinalIgnoreCase))
+            {
+                string? err = StartupService.SetMode(StartupMode.AdminTask, elevated: IsElevated());
+                exitCode = err is null ? 0 : 1;
+                return true;
+            }
+            if (args[i].Equals("--set-startup-mode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                string modeStr = args[i + 1].Trim().ToLowerInvariant();
+                StartupMode? target = modeStr switch
+                {
+                    "admin" => StartupMode.AdminTask,
+                    "standard" => StartupMode.StandardRunKey,
+                    "disabled" or "off" or "none" => StartupMode.Disabled,
+                    _ => null,
+                };
+                if (target is null) { exitCode = 2; return true; }
+                string? err = StartupService.SetMode(target.Value, elevated: IsElevated());
+                exitCode = err is null ? 0 : 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsAnotherInstanceRunning()
+    {
+        try
+        {
+            using var existing = Mutex.OpenExisting(MutexName);
+            return true;
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 互斥体存在但属于高完整性（管理员）实例
+            return true;
+        }
+    }
+
+    private static bool WaitForAnotherInstance(int timeoutMs)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (IsAnotherInstanceRunning()) return true;
+            Thread.Sleep(60);
+        }
+        return false;
+    }
+
+    private static EventWaitHandle CreateCrossIntegrityRelaunchEvent()
+    {
+        try
+        {
+            var sec = new System.Security.AccessControl.EventWaitHandleSecurity();
+            sec.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+                new System.Security.Principal.SecurityIdentifier("S-1-5-18"),
+                System.Security.AccessControl.EventWaitHandleRights.FullControl,
+                System.Security.AccessControl.AccessControlType.Allow));
+            sec.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+                new System.Security.Principal.SecurityIdentifier("S-1-5-32-544"),
+                System.Security.AccessControl.EventWaitHandleRights.FullControl,
+                System.Security.AccessControl.AccessControlType.Allow));
+            sec.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+                new System.Security.Principal.SecurityIdentifier("S-1-5-11"),
+                System.Security.AccessControl.EventWaitHandleRights.Modify | System.Security.AccessControl.EventWaitHandleRights.Synchronize,
+                System.Security.AccessControl.AccessControlType.Allow));
+            return System.Threading.EventWaitHandleAcl.Create(
+                false, EventResetMode.AutoReset, RelaunchEventName, out _, sec);
+        }
+        catch
+        {
+            return new EventWaitHandle(false, EventResetMode.AutoReset, RelaunchEventName);
+        }
+    }
 
     /// <summary>
     /// 解析"我是被提权重启拉起来的"标记，返回旧实例的 PID（没有则 0）。
@@ -484,43 +640,46 @@ public partial class App : Application
         }
     }
 
-    /// <summary>以管理员重启：仅重启当前已验证的 Island.App.exe，不从用户环境变量拼提权脚本，杜绝提权劫持。</summary>
-    private static void RestartAsAdmin()
+    /// <summary>以管理员重启：仅重启当前已验证的 Island.App.exe，可选顺带注册免 UAC 管理员开机自启；返回是否成功拉起提权进程。</summary>
+    private static bool RestartAsAdmin(bool enableAdminAutoStart = false)
     {
         try
         {
             string exe = Environment.ProcessPath ?? "";
             int myPid = Environment.ProcessId;
+            string extra = enableAdminAutoStart ? $" {EnableAdminAutoStartFlag}" : "";
+            string? targetExe = null;
             if (exe.EndsWith("Island.App.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(exe))
             {
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = Path.GetFullPath(exe),
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    Arguments = $"{RestartFlag} {myPid}",
-                };
-                System.Diagnostics.Process.Start(psi);
-                Current?.Shutdown();
-                return;
+                targetExe = Path.GetFullPath(exe);
             }
-            string bundledExe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Island.App.exe"));
-            if (File.Exists(bundledExe))
+            else
+            {
+                string bundledExe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Island.App.exe"));
+                if (File.Exists(bundledExe)) targetExe = bundledExe;
+            }
+
+            if (targetExe is not null)
             {
                 var psi = new System.Diagnostics.ProcessStartInfo
                 {
-                    FileName = bundledExe,
+                    FileName = targetExe,
                     UseShellExecute = true,
                     Verb = "runas",
-                    Arguments = $"{RestartFlag} {myPid}",
+                    Arguments = $"{RestartFlag} {myPid}{extra}",
                 };
                 System.Diagnostics.Process.Start(psi);
                 Current?.Shutdown();
-                return;
+                return true;
             }
             System.Windows.MessageBox.Show("当前以脚本内存加载模式运行：请使用仓库根目录的 start-admin.ps1 以管理员身份启动。", "MyIsland");
+            return false;
         }
-        catch { /* 用户取消 UAC：保持当前实例 */ }
+        catch
+        {
+            // 用户取消 UAC：保持当前实例
+            return false;
+        }
     }
 
     private System.Windows.Controls.MenuItem MenuItem(string header, RoutedEventHandler click)

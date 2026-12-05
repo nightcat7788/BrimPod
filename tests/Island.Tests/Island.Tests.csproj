@@ -35,6 +35,8 @@
     <Compile Include="..\..\src\Island.App\Themes\Theme.cs" Link="Merged\App\Theme.cs" />
     <!-- 温度驱动探测：纯只读注册表检测 PawnIO 官方签名驱动（已彻底移除旧 inpoutx64 未签名直读） -->
     <Compile Include="..\..\src\Island.App\Services\PawnIoDetector.cs" Link="Merged\App\PawnIoDetector.cs" />
+    <!-- 开机自启计划任务 XML 生成、解析与目录 ACL 安全校验 -->
+    <Compile Include="..\..\src\Island.App\Services\StartupService.cs" Link="Merged\App\StartupService.cs" />
     <!-- 动画数值安全（2026-11-23 首帧 Rect 宽高为 NaN 崩窗的回归）：弹簧 + 缓动 -->
     <Compile Include="..\..\src\Island.App\Animation\Spring.cs" Link="Merged\App\Spring.cs" />
     <!-- 渲染矩形夹紧 RenderKit.SafeRect（依赖 Spring + Theme，测试工程已启用 WPF） -->

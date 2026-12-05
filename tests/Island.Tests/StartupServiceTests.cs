@@ -1,0 +1,68 @@
+using System.IO;
+using Island.App.Services;
+
+namespace Island.Tests;
+
+internal static class StartupServiceTests
+{
+    public static void Run(Action<string, bool> check)
+    {
+        string targetExe = @"C:\Program Files\MyIsland & Tools\Island.App.exe";
+        string xml = StartupService.BuildTaskXml(targetExe, "S-1-5-21-1000-2000-3000-1001");
+
+        check("管理员自启任务 XML 使用 HighestAvailable 最高权限",
+            xml.Contains("<RunLevel>HighestAvailable</RunLevel>", StringComparison.Ordinal));
+        check("管理员自启任务 XML 关闭电池禁启与断电强杀并取消 72h 限时",
+            xml.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", StringComparison.Ordinal)
+            && xml.Contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", StringComparison.Ordinal)
+            && xml.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", StringComparison.Ordinal)
+            && xml.Contains("<Priority>4</Priority>", StringComparison.Ordinal));
+        check("管理员自启任务 XML 正确转义路径中的特殊字符并能无损往返解析",
+            StartupService.TryParseTaskXml(xml, out bool enabled, out string? parsedPath)
+            && enabled
+            && string.Equals(parsedPath, Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase));
+
+        string sysXml = StartupService.BuildTaskXml(@"C:\Program Files\MyIsland\Island.App.exe", "S-1-5-18");
+        check("SYSTEM 上下文生成任务 XML 时自动回退至 Administrators 组触发",
+            sysXml.Contains("<GroupId>S-1-5-32-544</GroupId>", StringComparison.Ordinal));
+
+        string disabledXml = xml.Replace(
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>",
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>false</Enabled>",
+            StringComparison.Ordinal)
+            .Replace(
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\r\n    <Enabled>true</Enabled>",
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\r\n    <Enabled>false</Enabled>",
+            StringComparison.Ordinal);
+        check("被禁用的计划任务 XML 解析后识别为 enabled=false",
+            StartupService.TryParseTaskXml(disabledXml, out bool disEnabled, out _) && !disEnabled);
+
+        if (OperatingSystem.IsWindows())
+        {
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string userConfigDir = Path.Combine(localAppData, "MyIsland");
+            string dedicatedPortableDir = @"D:\Tools\MyIsland-Portable";
+            string downloadsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+            if (!string.IsNullOrEmpty(pf) && Directory.Exists(pf))
+            {
+                check("Program Files 目录通过仅管理员可写 ACL 校验",
+                    StartupService.HasAdminOnlyWriteAcl(pf));
+            }
+            if (!string.IsNullOrEmpty(localAppData) && Directory.Exists(localAppData))
+            {
+                check("普通用户 LocalAppData 目录不通过管理员独占写 ACL 校验",
+                    !StartupService.HasAdminOnlyWriteAcl(localAppData));
+            }
+
+            check("严禁对用户配置目录 %LOCALAPPDATA%\\MyIsland 执行目录 ACL 锁定",
+                !StartupService.CanSafelyHardenAppDirectory(userConfigDir));
+            check("严禁对公共 Downloads 目录或盘符根目录执行目录 ACL 锁定",
+                !StartupService.CanSafelyHardenAppDirectory(downloadsDir)
+                && !StartupService.CanSafelyHardenAppDirectory(@"C:\"));
+            check("允许对独立命名的便携版目录执行目录 ACL 加固",
+                StartupService.CanSafelyHardenAppDirectory(dedicatedPortableDir));
+        }
+    }
+}
