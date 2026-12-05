@@ -122,7 +122,8 @@ public partial class App : Application
                 return;
             }
             System.Windows.MessageBox.Show(
-                "Island 已在运行（托盘图标可管理）。", "Island",
+                Island.Core.Monitoring.I18n.Pick("BrimPod 已在运行（可通过托盘图标管理）。", "BrimPod is already running (check system tray).", "BrimPod は既に実行中です（システムトレイを確認してください）。", "BrimPod 已在執行（可透過系統匣圖示管理）。"),
+                Island.Core.Monitoring.I18n.BrandName,
                 System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
                 System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
             Shutdown();
@@ -171,7 +172,8 @@ public partial class App : Application
                 return;
             }
             System.Windows.MessageBox.Show(
-                "Island 已在运行（托盘图标可管理）。", "Island",
+                Island.Core.Monitoring.I18n.Pick("BrimPod 已在运行（可通过托盘图标管理）。", "BrimPod is already running (check system tray).", "BrimPod は既に実行中です（システムトレイを確認してください）。", "BrimPod 已在執行（可透過系統匣圖示管理）。"),
+                Island.Core.Monitoring.I18n.BrandName,
                 System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
                 System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
             Shutdown();
@@ -213,13 +215,13 @@ public partial class App : Application
                 null, Timeout.Infinite, false);
         });
 
-        // 加载设置
+        // 加载设置并同步多语言环境
         Step("加载设置", () =>
         {
-            // Settings.Load 内部已经兜住损坏的文件；这里再兜一层：
-            // 万一它抛异常，也用默认设置继续，不让后面的步骤因为空引用整体失败
             try { _settings = Settings.Load(); }
             catch (Exception ex) { LogStepFailure("加载设置", ex); _settings = new Settings(); }
+            Island.Core.Monitoring.I18n.SetLanguage(_settings.Language);
+            Island.Core.Monitoring.I18n.LanguageChanged += OnAppLanguageChanged;
         });
 
         // 剪贴板：接上"要排除的来源进程"设置项。
@@ -266,7 +268,7 @@ public partial class App : Application
         {
             Step("设置托盘图标", () =>
             {
-                _tray = new TrayIcon($"MyIsland v{Settings.AppVersion} · 桌面灵动岛");
+                _tray = new TrayIcon($"{Island.Core.Monitoring.I18n.BrandName} v{Settings.AppVersion} · {Island.Core.Monitoring.I18n.T("桌面灵动岛")}");
                 _tray.LeftClicked += () => _island?.ToggleExpand();
                 _tray.RightClicked += OpenTrayMenu;
             });
@@ -366,7 +368,7 @@ public partial class App : Application
     {
         var menu = new System.Windows.Controls.ContextMenu();
 
-        menu.Items.Add(new System.Windows.Controls.MenuItem { Header = $"MyIsland v{Settings.AppVersion}", IsEnabled = false });
+        menu.Items.Add(new System.Windows.Controls.MenuItem { Header = $"{Island.Core.Monitoring.I18n.BrandName} v{Settings.AppVersion}", IsEnabled = false });
         menu.Items.Add(new System.Windows.Controls.Separator());
         menu.Items.Add(MenuItem("展开 / 收起", (_, _) => _island?.ToggleExpand()));
         menu.Items.Add(MenuItem("设置中心…", (_, _) => ShowSettingsWindow()));
@@ -429,6 +431,19 @@ public partial class App : Application
         }));
         menu.Items.Add(tools);
 
+        // 界面语言快捷切换
+        var langMenu = new System.Windows.Controls.MenuItem { Header = "界面语言" };
+        var langEntries = new System.Collections.Generic.List<(string Code, System.Windows.Controls.MenuItem Item)>();
+        foreach (var (code, label) in Island.Core.Monitoring.I18n.GetLanguageChoices())
+        {
+            string c = code;
+            var li = new System.Windows.Controls.MenuItem { Header = label };
+            li.Click += (_, _) => SetAppLanguage(c);
+            langEntries.Add((c, li));
+            langMenu.Items.Add(li);
+        }
+        menu.Items.Add(langMenu);
+
         menu.Items.Add(new System.Windows.Controls.Separator());
         if (!IsElevated())
         {
@@ -447,6 +462,13 @@ public partial class App : Application
             notchItem.IsChecked = _settings.DecorNotch;
             lettersItem.IsChecked = _settings.DecorLetters;
             heroItem.IsChecked = _settings.ComboNumericHero;
+            string curLang = Island.Core.Monitoring.I18n.NormalizeSettingCode(_settings.Language);
+            foreach (var (code, li) in langEntries)
+            {
+                if (code == "auto")
+                    li.Header = Island.Core.Monitoring.I18n.GetLanguageChoices()[0].Label;
+                li.IsChecked = curLang == code;
+            }
         };
         return menu;
     }
@@ -458,6 +480,7 @@ public partial class App : Application
         var win = new Island.App.Controls.SettingsWindow(_settings, palette, new Island.App.Controls.SettingsWindow.Host
         {
             SetTheme = SetTheme,
+            SetLanguage = SetAppLanguage,
             SetEdge = SetEdge,
             SetExpandMode = m => _island?.SetExpandMode(m),
             SetCompactView = v => _island?.SetCompactView(v),
@@ -680,6 +703,24 @@ public partial class App : Application
             // 用户取消 UAC：保持当前实例
             return false;
         }
+    }
+
+    private void SetAppLanguage(string code)
+    {
+        string norm = Island.Core.Monitoring.I18n.NormalizeSettingCode(code);
+        _settings.Language = norm;
+        _settings.RequestSave();
+        Island.Core.Monitoring.I18n.SetLanguage(norm);
+    }
+
+    private void OnAppLanguageChanged()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            _tray?.UpdateToolTip($"{Island.Core.Monitoring.I18n.BrandName} v{Settings.AppVersion} · {Island.Core.Monitoring.I18n.T("桌面灵动岛")}");
+            _island?.ApplyLanguage();
+            if (_menu is not null) FluentChrome.LocalizeTree(_menu);
+        });
     }
 
     private System.Windows.Controls.MenuItem MenuItem(string header, RoutedEventHandler click)

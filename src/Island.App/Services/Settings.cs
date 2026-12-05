@@ -12,6 +12,7 @@ namespace Island.App.Services;
 public sealed class Settings : IDisposable
 {
     public string Theme { get; set; } = "Dark";       // Dark / Light / Auto / 预设名
+    public string Language { get; set; } = "auto";    // auto / zh-CN / en / ja / zh-TW
     public string Edge { get; set; } = "top";          // top/bottom/left/right
     public double PosAlongEdge { get; set; } = 0.5;    // 0..1
     public string ExpandMode { get; set; } = "hover";  // hover / always / never
@@ -125,6 +126,7 @@ public sealed class Settings : IDisposable
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
         if (!PetStyleValues.Contains(PetStyle)) PetStyle = "classic";
         if (!PetColorValues.Contains(PetColor)) PetColor = "vivid";
+        Language = Island.Core.Monitoring.I18n.NormalizeSettingCode(Language);
     }
 
     private static readonly TimeSpan SaveDebounce = TimeSpan.FromMilliseconds(400);
@@ -249,6 +251,7 @@ public sealed class Settings : IDisposable
     private void ApplyFields(JsonObject root)
     {
         if (TryReadField(root, nameof(Theme), out string theme) && !string.IsNullOrWhiteSpace(theme)) Theme = theme;
+        if (TryReadField(root, nameof(Language), out string lang)) Language = Island.Core.Monitoring.I18n.NormalizeSettingCode(lang);
         if (TryReadField(root, nameof(Edge), out string edge) && EdgeValues.Contains(edge)) Edge = edge;
         if (TryReadField(root, nameof(PosAlongEdge), out double pos)) PosAlongEdge = pos;
         if (TryReadField(root, nameof(ExpandMode), out string expandMode) && ExpandModeValues.Contains(expandMode)) ExpandMode = expandMode;

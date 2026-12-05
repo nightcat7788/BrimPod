@@ -27,8 +27,10 @@ public enum StartupMode
 public static class StartupService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValueName = "MyIsland";
-    public const string TaskName = "MyIsland-AutoStart";
+    private const string RunValueName = "BrimPod";
+    private const string LegacyRunValueName = "MyIsland";
+    public const string TaskName = "BrimPod-AutoStart";
+    public const string LegacyTaskName = "MyIsland-AutoStart";
 
     private const string SystemSid = "S-1-5-18";
     private const string BuiltinAdminsSid = "S-1-5-32-544";
@@ -72,7 +74,7 @@ public static class StartupService
     /// <summary>探测当前实际生效的自启模式（精确区分「管理员计划任务」与「普通注册表自启」）。</summary>
     public static StartupMode GetMode()
     {
-        if (TryGetValidAdminTaskCommand(out _))
+        if (TryGetValidAdminTaskCommand(out _, out _))
             return StartupMode.AdminTask;
         if (RunKeyExists())
             return StartupMode.StandardRunKey;
@@ -119,12 +121,12 @@ public static class StartupService
             string? exe = ExePath;
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
             if (!IsAdminProtectedLocation(exe)) return false;
-            if (!TryGetValidAdminTaskCommand(out string? taskExe) || string.IsNullOrEmpty(taskExe))
+            if (!TryGetValidAdminTaskCommand(out string? taskExe, out string activeTask) || string.IsNullOrEmpty(taskExe))
                 return false;
             if (!string.Equals(Path.GetFullPath(taskExe), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            var (code, _, _) = RunSchtasks($"/Run /TN \"{TaskName}\"");
+            var (code, _, _) = RunSchtasks($"/Run /TN \"{activeTask}\"");
             return code == 0;
         }
         catch
@@ -258,10 +260,13 @@ public static class StartupService
                 return false;
             }
 
-            // 目录名本身必须包含 Island（如 MyIsland / MyIsland-1.3.7），防止误锁 Downloads / Desktop / Tools 根目录
+            // 目录名本身必须包含 BrimPod 或 Island，防止误锁 Downloads / Desktop / Tools 根目录
             string leaf = Path.GetFileName(full);
-            if (!leaf.Contains("Island", StringComparison.OrdinalIgnoreCase))
+            if (!leaf.Contains("BrimPod", StringComparison.OrdinalIgnoreCase) &&
+                !leaf.Contains("Island", StringComparison.OrdinalIgnoreCase))
+            {
                 return false;
+            }
 
             // 严禁锁定用户配置与日志目录 %LOCALAPPDATA%\MyIsland
             string userDataDir = TrimTrailingSeparator(Path.Combine(
@@ -473,8 +478,9 @@ public static class StartupService
             try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
         }
 
-        // 计划任务建好后移除 HKCU Run 键，避免开机重复拉起两份实例
+        // 计划任务建好后移除 HKCU Run 键与旧版 MyIsland-AutoStart 计划任务，避免开机重复拉起两份实例
         TryDeleteRunValue();
+        DeleteNamedTask(LegacyTaskName);
         return null;
     }
 
@@ -529,8 +535,8 @@ public static class StartupService
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
               <RegistrationInfo>
-                <Author>MyIsland</Author>
-                <Description>MyIsland 开机以管理员权限免 UAC 弹窗自动启动（读取硬件温度传感器）</Description>
+                <Author>BrimPod</Author>
+                <Description>BrimPod UAC-free Administrator Auto-Start at Login</Description>
               </RegistrationInfo>
               <Triggers>
                 <LogonTrigger>
@@ -608,15 +614,34 @@ public static class StartupService
     }
 
     private static bool TaskExistsRaw()
+        => NamedTaskExistsRaw(TaskName) || NamedTaskExistsRaw(LegacyTaskName);
+
+    private static bool NamedTaskExistsRaw(string name)
     {
-        var (code, output, _) = RunSchtasks($"/Query /TN \"{TaskName}\"");
-        return code == 0 && output.Contains(TaskName, StringComparison.OrdinalIgnoreCase);
+        var (code, output, _) = RunSchtasks($"/Query /TN \"{name}\"");
+        return code == 0 && output.Contains(name, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool TryGetValidAdminTaskCommand(out string? commandPath)
+    private static bool TryGetValidAdminTaskCommand(out string? commandPath, out string activeTaskName)
+    {
+        if (TryQueryTaskCommand(TaskName, out commandPath))
+        {
+            activeTaskName = TaskName;
+            return true;
+        }
+        if (TryQueryTaskCommand(LegacyTaskName, out commandPath))
+        {
+            activeTaskName = LegacyTaskName;
+            return true;
+        }
+        activeTaskName = "";
+        return false;
+    }
+
+    private static bool TryQueryTaskCommand(string name, out string? commandPath)
     {
         commandPath = null;
-        var (code, output, _) = RunSchtasks($"/Query /TN \"{TaskName}\" /XML");
+        var (code, output, _) = RunSchtasks($"/Query /TN \"{name}\" /XML");
         if (code != 0 || string.IsNullOrWhiteSpace(output)) return false;
         if (!TryParseTaskXml(output, out bool enabled, out string? path) || !enabled || string.IsNullOrEmpty(path))
             return false;
@@ -625,14 +650,27 @@ public static class StartupService
         return true;
     }
 
+    private static void DeleteNamedTask(string name)
+    {
+        if (!NamedTaskExistsRaw(name)) return;
+        _ = RunSchtasks($"/Delete /TN \"{name}\" /F");
+    }
+
     private static string? DeleteTask()
     {
-        if (!TaskExistsRaw()) return null;
+        string? err1 = DeleteTaskCore(TaskName);
+        string? err2 = DeleteTaskCore(LegacyTaskName);
+        return err1 ?? err2;
+    }
 
-        var (code, _, err) = RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+    private static string? DeleteTaskCore(string name)
+    {
+        if (!NamedTaskExistsRaw(name)) return null;
+
+        var (code, _, err) = RunSchtasks($"/Delete /TN \"{name}\" /F");
         if (code == 0) return null;
         return string.IsNullOrWhiteSpace(err)
-            ? "删除已存在的计划任务失败（请以管理员身份运行后再操作）"
+            ? Island.Core.Monitoring.I18n.T("删除已存在的计划任务失败（请以管理员身份运行后再操作）")
             : err.Trim();
     }
 
@@ -641,11 +679,13 @@ public static class StartupService
     private static bool RunKeyExists()
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-        if (key?.GetValue(RunValueName) is not string s || s.Length == 0) return false;
-        string? path = ExtractExePath(s);
-        if (path is null) return false;
-        if (File.Exists(path)) return true;
-        TryDeleteRunValue();
+        if (key is null) return false;
+        foreach (string valName in new[] { RunValueName, LegacyRunValueName })
+        {
+            if (key.GetValue(valName) is not string s || s.Length == 0) continue;
+            string? path = ExtractExePath(s);
+            if (path is not null && File.Exists(path)) return true;
+        }
         return false;
     }
 
@@ -672,6 +712,7 @@ public static class StartupService
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
             key?.DeleteValue(RunValueName, throwOnMissingValue: false);
+            key?.DeleteValue(LegacyRunValueName, throwOnMissingValue: false);
         }
         catch { }
     }
@@ -680,6 +721,7 @@ public static class StartupService
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
         if (key is null) return "无法打开注册表 Run 键";
+        key.DeleteValue(LegacyRunValueName, throwOnMissingValue: false);
         if (!enabled)
         {
             key.DeleteValue(RunValueName, throwOnMissingValue: false);

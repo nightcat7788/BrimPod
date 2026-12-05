@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -16,18 +17,21 @@ public sealed record ReleaseCheckResult(
 
 /// <summary>
 /// 按需版本更新检查器（仅在用户手动点击「检查更新」时发起一次 HTTPS 请求，零后台静默联网）。
+/// 主查询 nightcat7788/BrimPod，仓库改名过渡期内 404 时平滑回退查询 nightcat7788/MyIsland；
 /// 严格校验跳转链接归属官方 GitHub 仓库域名，防止异常响应诱导打开外部任意协议。
 /// </summary>
 public static class UpdateChecker
 {
-    public const string LatestApiUrl = "https://api.github.com/repos/nightcat7788/MyIsland/releases/latest";
-    public const string ReleasesPageUrl = "https://github.com/nightcat7788/MyIsland/releases";
-    private const string AllowedUrlPrefix = "https://github.com/nightcat7788/MyIsland/";
+    public const string LatestApiUrl = "https://api.github.com/repos/nightcat7788/BrimPod/releases/latest";
+    public const string LegacyLatestApiUrl = "https://api.github.com/repos/nightcat7788/MyIsland/releases/latest";
+    public const string ReleasesPageUrl = "https://github.com/nightcat7788/BrimPod/releases";
+    private const string AllowedUrlPrefix = "https://github.com/nightcat7788/BrimPod/";
+    private const string LegacyAllowedUrlPrefix = "https://github.com/nightcat7788/MyIsland/";
 
     private static readonly Lazy<HttpClient> SharedHttp = new(() =>
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland-UpdateCheck/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("BrimPod-UpdateCheck/1.4");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     });
@@ -42,28 +46,37 @@ public static class UpdateChecker
         {
             var client = httpClient ?? SharedHttp.Value;
             using var resp = await client.GetAsync(LatestApiUrl, ct).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound && httpClient is null)
+            {
+                using var legacyResp = await client.GetAsync(LegacyLatestApiUrl, ct).ConfigureAwait(false);
+                if (legacyResp.IsSuccessStatusCode)
+                {
+                    string legacyJson = await legacyResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    return ParseGitHubReleaseJson(legacyJson, cur);
+                }
+            }
             if ((int)resp.StatusCode == 403 || (int)resp.StatusCode == 429)
             {
                 return new ReleaseCheckResult(
                     false, false, cur, "", ReleasesPageUrl,
-                    "GitHub 接口访问受限（稍后重试或直接打开 Releases 页面查看）");
+                    I18n.T("GitHub 接口访问受限（稍后重试或直接打开 Releases 页面查看）"));
             }
             if (!resp.IsSuccessStatusCode)
             {
                 return new ReleaseCheckResult(
                     false, false, cur, "", ReleasesPageUrl,
-                    $"检查更新失败（HTTP {(int)resp.StatusCode}）");
+                    I18n.T($"检查更新失败（HTTP {(int)resp.StatusCode}）"));
             }
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return ParseGitHubReleaseJson(json, cur);
         }
         catch (TaskCanceledException)
         {
-            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, "检查更新超时，请检查网络连接");
+            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("检查更新超时，请检查网络连接"));
         }
         catch (Exception ex)
         {
-            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, $"网络请求失败：{ex.Message}");
+            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T($"网络请求失败：{ex.Message}"));
         }
     }
 
@@ -71,21 +84,21 @@ public static class UpdateChecker
     {
         string cur = NormalizeVersionString(currentVersion);
         if (string.IsNullOrWhiteSpace(json))
-            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, "返回内容为空");
+            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("返回内容为空"));
 
         try
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, "响应格式无效");
+                return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("响应格式无效"));
 
             string rawTag = root.TryGetProperty("tag_name", out var tProp) && tProp.ValueKind == JsonValueKind.String
                 ? tProp.GetString() ?? ""
                 : "";
             string latest = NormalizeVersionString(rawTag);
             if (string.IsNullOrEmpty(latest))
-                return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, "未读取到有效版本号");
+                return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("未读取到有效版本号"));
 
             string rawUrl = root.TryGetProperty("html_url", out var uProp) && uProp.ValueKind == JsonValueKind.String
                 ? uProp.GetString() ?? ""
@@ -97,21 +110,22 @@ public static class UpdateChecker
             {
                 return new ReleaseCheckResult(
                     true, true, cur, latest, safeUrl,
-                    $"发现新版本 v{latest}（当前 v{cur}）");
+                    I18n.T($"发现新版本 v{latest}（当前 v{cur}）"));
             }
             return new ReleaseCheckResult(
                 true, false, cur, latest, safeUrl,
-                $"当前已是最新版本（v{cur}）");
+                I18n.T($"当前已是最新版本（v{cur}）"));
         }
         catch (JsonException)
         {
-            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, "解析版本信息失败");
+            return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("解析版本信息失败"));
         }
     }
 
     public static bool IsSafeOfficialReleaseUrl(string? url)
         => !string.IsNullOrWhiteSpace(url)
-           && url.StartsWith(AllowedUrlPrefix, StringComparison.OrdinalIgnoreCase)
+           && (url.StartsWith(AllowedUrlPrefix, StringComparison.OrdinalIgnoreCase)
+               || url.StartsWith(LegacyAllowedUrlPrefix, StringComparison.OrdinalIgnoreCase))
            && Uri.TryCreate(url, UriKind.Absolute, out var u)
            && u.Scheme == Uri.UriSchemeHttps;
 

@@ -2,11 +2,13 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Shell;
 using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.App.Controls;
 
@@ -188,6 +190,7 @@ internal static class FluentChrome
         menu.Resources = dict;
         if (dict[typeof(ContextMenu)] is Style cmStyle)
             menu.Style = cmStyle;
+        LocalizeTree(menu);
     }
 
     /// <summary>统一胶囊按钮（主操作实心主题色 / 次操作描边微底 + 悬停反馈）。</summary>
@@ -250,8 +253,9 @@ internal static class FluentChrome
         UIElement? footer = null,
         bool resizable = false)
     {
-        win.Title = titleText;
-        win.FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+        string localizedTitle = I18n.T(titleText);
+        win.Title = localizedTitle;
+        win.FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI, Yu Gothic UI, Microsoft JhengHei UI");
         win.Foreground = RenderKit.BrushOf(p.Text);
         win.WindowStyle = WindowStyle.None;
 
@@ -304,7 +308,7 @@ internal static class FluentChrome
         });
         titleStack.Children.Add(new TextBlock
         {
-            Text = titleText, FontSize = 13.5, FontWeight = FontWeights.SemiBold,
+            Text = localizedTitle, FontSize = 13.5, FontWeight = FontWeights.SemiBold,
             Foreground = RenderKit.BrushOf(p.Text),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -383,6 +387,74 @@ internal static class FluentChrome
                 Margin = new Thickness(6),
                 Child = shell,
             };
+        }
+        LocalizeTree(win);
+    }
+
+    private static readonly DependencyProperty OrigTextProperty =
+        DependencyProperty.RegisterAttached("OrigText", typeof(string), typeof(FluentChrome));
+    private static readonly DependencyProperty OrigContentProperty =
+        DependencyProperty.RegisterAttached("OrigContent", typeof(string), typeof(FluentChrome));
+    private static readonly DependencyProperty OrigHeaderProperty =
+        DependencyProperty.RegisterAttached("OrigHeader", typeof(string), typeof(FluentChrome));
+    private static readonly DependencyProperty OrigToolTipProperty =
+        DependencyProperty.RegisterAttached("OrigToolTip", typeof(string), typeof(FluentChrome));
+
+    /// <summary>递归扫描 WPF 逻辑树，保留原始简体中文键并按当前语言实时替换全部静态文案、菜单项、下拉项与提示条。</summary>
+    public static void LocalizeTree(DependencyObject? node)
+    {
+        if (node is null) return;
+
+        if (node is FrameworkElement fe && fe.ToolTip is string tipStr &&
+            !BindingOperations.IsDataBound(fe, FrameworkElement.ToolTipProperty))
+        {
+            string orig = (fe.GetValue(OrigToolTipProperty) as string) ?? tipStr;
+            if (fe.GetValue(OrigToolTipProperty) is null) fe.SetValue(OrigToolTipProperty, orig);
+            fe.ToolTip = I18n.T(orig);
+        }
+
+        if (node is TextBlock tb && !BindingOperations.IsDataBound(tb, TextBlock.TextProperty))
+        {
+            if (!string.IsNullOrEmpty(tb.Text))
+            {
+                string orig = (tb.GetValue(OrigTextProperty) as string) ?? tb.Text;
+                if (tb.GetValue(OrigTextProperty) is null) tb.SetValue(OrigTextProperty, orig);
+                tb.Text = I18n.T(orig);
+            }
+        }
+        else if (node is HeaderedItemsControl hic)
+        {
+            if (hic.Header is string hdrStr && !BindingOperations.IsDataBound(hic, HeaderedItemsControl.HeaderProperty))
+            {
+                string orig = (hic.GetValue(OrigHeaderProperty) as string) ?? hdrStr;
+                if (hic.GetValue(OrigHeaderProperty) is null) hic.SetValue(OrigHeaderProperty, orig);
+                hic.Header = I18n.T(orig);
+            }
+            foreach (object? item in hic.Items)
+            {
+                if (item is DependencyObject childDo) LocalizeTree(childDo);
+            }
+        }
+        else if (node is ContentControl cc && cc.Content is string contentStr &&
+                 !BindingOperations.IsDataBound(cc, ContentControl.ContentProperty))
+        {
+            string orig = (cc.GetValue(OrigContentProperty) as string) ?? contentStr;
+            if (cc.GetValue(OrigContentProperty) is null) cc.SetValue(OrigContentProperty, orig);
+            cc.Content = I18n.T(orig);
+        }
+
+        if (node is ItemsControl ic && node is not HeaderedItemsControl)
+        {
+            foreach (object? item in ic.Items)
+            {
+                if (item is DependencyObject itemDo) LocalizeTree(itemDo);
+            }
+        }
+
+        foreach (object? child in LogicalTreeHelper.GetChildren(node))
+        {
+            if (child is DependencyObject childDo)
+                LocalizeTree(childDo);
         }
     }
 }

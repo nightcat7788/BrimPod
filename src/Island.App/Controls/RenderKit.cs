@@ -103,13 +103,25 @@ internal static class RenderKit
         return _pens[k] = p;
     }
 
-    private static readonly FontFamily UiFontFamily = new("Segoe UI");
+    private static readonly FontFamily UiFontFamily = new("Segoe UI, Microsoft YaHei UI, Yu Gothic UI, Microsoft JhengHei UI");
     private static readonly Typeface NormalTypeface = new(UiFontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface StrongTypeface = new(UiFontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static int _lastI18nVer = -1;
 
-    /// <summary>缓存的文本排版：同一字符串/字号/字重/颜色/DPI 只排版一次。</summary>
+    private static void SyncLanguageCache()
+    {
+        int v = Island.Core.Monitoring.I18n.Version;
+        if (v == _lastI18nVer) return;
+        _lastI18nVer = v;
+        _texts.Clear();
+        _trimmedTexts.Clear();
+    }
+
+    /// <summary>缓存的文本排版：同一字符串/字号/字重/颜色/DPI 只排版一次，语言切换时自动刷新。</summary>
     public static FormattedText Text(string s, double size, Color color, bool strong = false, double ppd = 1)
     {
+        SyncLanguageCache();
+        s = Island.Core.Monitoring.I18n.T(s);
         double safeSize = double.IsFinite(size) ? Math.Max(1, size) : 1;
         double safePpd = double.IsFinite(ppd) && ppd > 0 ? ppd : 1;
         var k = (s, safeSize, strong, Key(color), safePpd);
@@ -122,9 +134,11 @@ internal static class RenderKit
         return _texts[k] = t;
     }
 
-    /// <summary>限宽省略文本（按内容与整数宽度缓存，复用 Typeface，避免每秒重建）。</summary>
+    /// <summary>限宽省略文本（按内容与整数宽度缓存，安全匹配界面词条而不触碰用户剪贴板/歌名原文）。</summary>
     public static FormattedText Trimmed(string s, double size, Color color, double width, bool strong, double ppd)
     {
+        SyncLanguageCache();
+        s = Island.Core.Monitoring.I18n.TryUi(s);
         double safeSize = double.IsFinite(size) ? Math.Max(1, size) : 1;
         double safePpd = double.IsFinite(ppd) && ppd > 0 ? ppd : 1;
         int safeW = (int)Math.Max(1, Math.Round(double.IsFinite(width) ? width : 1));

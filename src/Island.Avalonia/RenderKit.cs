@@ -70,17 +70,29 @@ internal static class RenderKit
         return _pens[k] = p;
     }
 
-    private static readonly Typeface _regular = new("Segoe UI, PingFang SC, Helvetica Neue, sans-serif");
-    private static readonly Typeface _strong = new("Segoe UI, PingFang SC, Helvetica Neue, sans-serif",
+    private static readonly Typeface _regular = new("Segoe UI, PingFang SC, PingFang TC, Hiragino Sans, Helvetica Neue, sans-serif");
+    private static readonly Typeface _strong = new("Segoe UI, PingFang SC, PingFang TC, Hiragino Sans, Helvetica Neue, sans-serif",
         FontStyle.Normal, FontWeight.SemiBold);
     // 等宽字体：代码条目用（BrimDeck 剪贴板同款）。macOS 首选 Menlo，
     // 第二个 SF Mono，Windows 侧回落 Consolas —— 三平台都能拿到等宽字形。
     private static readonly Typeface _mono = new("Menlo, SF Mono, Consolas, Monaco, monospace");
     private static readonly Typeface _monoStrong = new("Menlo, SF Mono, Consolas, Monaco, monospace",
         FontStyle.Normal, FontWeight.SemiBold);
+    private static int _lastI18nVer = -1;
+
+    private static void SyncLanguageCache()
+    {
+        int v = Island.Core.Monitoring.I18n.Version;
+        if (v == _lastI18nVer) return;
+        _lastI18nVer = v;
+        _texts.Clear();
+        _trimmed.Clear();
+    }
 
     public static FormattedText Text(string s, double size, Color color, bool strong = false)
     {
+        SyncLanguageCache();
+        s = Island.Core.Monitoring.I18n.T(s);
         var k = (s, size, strong, Key(color));
         if (_texts.TryGetValue(k, out var t)) return t;
         Trim(_texts);
@@ -90,9 +102,11 @@ internal static class RenderKit
         return _texts[k] = t;
     }
 
-    /// <summary>裁剪文本也走缓存：键带宽度。剪贴板页/屏幕页一帧 40+ 段裁剪文本，之前每帧 new。</summary>
+    /// <summary>裁剪文本也走缓存：键带宽度，安全翻译界面文案且不改动用户剪贴板/歌名内容。</summary>
     public static FormattedText Trimmed(string s, double size, Color color, double width, bool strong)
     {
+        SyncLanguageCache();
+        s = Island.Core.Monitoring.I18n.TryUi(s);
         var k = (s, size, strong, Key(color), (int)Math.Round(width));
         if (_trimmed.TryGetValue(k, out var t)) return t;
         Trim(_trimmed);

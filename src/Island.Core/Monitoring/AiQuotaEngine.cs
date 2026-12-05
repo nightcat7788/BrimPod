@@ -76,7 +76,7 @@ public sealed class AiQuotaEngine : IDisposable
         else
         {
             _http = new HttpClient { Timeout = HttpTimeout };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.3.7");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("BrimPod/1.4.0");
             _ownsHttp = true;
         }
 

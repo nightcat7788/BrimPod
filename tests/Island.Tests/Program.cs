@@ -59,6 +59,7 @@ RunSuite(nameof(JsonPluginEngineTests), () => JsonPluginEngineTests.Run(Check));
 RunSuite(nameof(AiQuotaTests), () => AiQuotaTests.Run(Check));
 RunSuite(nameof(UpdateCheckerTests), () => UpdateCheckerTests.Run(Check));
 RunSuite(nameof(StartupServiceTests), () => StartupServiceTests.Run(Check));
+RunSuite(nameof(I18nTests), () => I18nTests.Run(Check));
 
 if (failures.Count > 0)
 {

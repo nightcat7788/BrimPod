@@ -1502,6 +1502,7 @@ public sealed class IslandWindow : Window
         try
         {
             var st = _settings;
+            Island.Core.Monitoring.I18n.SetLanguage(st.Language);
             _expandMode = st.ExpandMode;
             _alwaysOnTop = st.AlwaysOnTop;
             _clickThrough = st.ClickThrough;
@@ -2417,6 +2418,7 @@ public sealed class IslandWindow : Window
             var win = new MacSettingsWindow(_settings, _canvas.Palette, new MacSettingsWindow.Host
             {
                 SetTheme = SetTheme,
+                SetLanguage = SetMacLanguage,
                 SetView = UserPickedView,
                 SetExpandMode = m => { _expandMode = m; ApplyExpandMode(); UpdateSetting(s => s.ExpandMode = m); },
                 SetPetStyle = st => { _canvas.Pet.Style = st; _canvas.MarkDirty(); UpdateSetting(s => s.PetStyle = st); },
@@ -2480,10 +2482,10 @@ public sealed class IslandWindow : Window
             // 菜单栏专用单色模板图标（黑+alpha）：macOS 自动按深/浅菜单栏反相，
             // 品牌彩色 logo 在深色栏上会糊成一团，不适合当状态栏图标
             using var stream = AssetLoader.Open(new Uri("avares://Island.Avalonia/menubar-44.png"));
-            _tray = new TrayIcon { Icon = new WindowIcon(stream), ToolTipText = "MyIsland" };
+            _tray = new TrayIcon { Icon = new WindowIcon(stream), ToolTipText = Island.Core.Monitoring.I18n.BrandName };
             NativeMenuItem Item(string header, Action act)
             {
-                var mi = new NativeMenuItem(header);
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(header));
                 mi.Click += (_, _) => act();
                 return mi;
             }
@@ -2811,7 +2813,21 @@ public sealed class IslandWindow : Window
                 autoCloseItem.IsChecked = _settings.AutoCloseBuiltin;
             };
 
-            menu.Items.Add(new NativeMenuItem("行为") { Menu = behMenu });
+            menu.Items.Add(new NativeMenuItem(Island.Core.Monitoring.I18n.T("行为")) { Menu = behMenu });
+
+            var langMenu = new NativeMenu();
+            foreach (var (code, label) in Island.Core.Monitoring.I18n.GetLanguageChoices())
+            {
+                string c = code;
+                var lmi = new NativeMenuItem(label)
+                {
+                    ToggleType = NativeMenuItemToggleType.Radio,
+                    IsChecked = Island.Core.Monitoring.I18n.NormalizeSettingCode(_settings.Language) == c,
+                };
+                lmi.Click += (_, _) => SetMacLanguage(c);
+                langMenu.Items.Add(lmi);
+            }
+            menu.Items.Add(new NativeMenuItem(Island.Core.Monitoring.I18n.T("界面语言")) { Menu = langMenu });
 
             menu.Items.Add(Item("退出", Close));
             _tray.Menu = menu;
@@ -2820,6 +2836,26 @@ public sealed class IslandWindow : Window
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[tray] init failed: {ex}");
+        }
+    }
+
+    private void SetMacLanguage(string code)
+    {
+        string norm = Island.Core.Monitoring.I18n.NormalizeSettingCode(code);
+        UpdateSetting(s => s.Language = norm);
+        Island.Core.Monitoring.I18n.SetLanguage(norm);
+        RefreshCollapsedWidth();
+        _canvas.MarkDirty();
+        if (_tray is not null)
+        {
+            try { _tray.IsVisible = false; _tray.Dispose(); _tray = null; } catch { }
+            SetupTray();
+        }
+        if (_settingsWin is not null)
+        {
+            try { _settingsWin.Close(); } catch { }
+            _settingsWin = null;
+            OpenSettingsWindow();
         }
     }
 

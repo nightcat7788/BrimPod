@@ -16,7 +16,7 @@ namespace Island.App.Controls;
 public sealed class MuteTextConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-        => value is true ? "取消静音" : "静音";
+        => Island.Core.Monitoring.I18n.T(value is true ? "取消静音" : "静音");
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();
 }
@@ -115,7 +115,7 @@ public partial class ExpandedPanel : UserControl
                     RefreshDisplayCards();
                     RefreshPowerPlans();
                     if (DataContext is PanelData pd)
-                        btnMic.Content = pd.MicMuted ? "已静音" : "麦克风";
+                        btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
                 }
             }
             else if (_clock.IsEnabled)
@@ -140,6 +140,28 @@ public partial class ExpandedPanel : UserControl
             _builtinRevertLeft--;
             RefreshDisplayCards();
         };
+
+        ApplyLanguage();
+    }
+
+    public void ApplyLanguage()
+    {
+        FluentChrome.LocalizeTree(this);
+        if (DataContext is PanelData pd)
+        {
+            pd.UpdateClipboard(force: true);
+            pd.UpdateControls();
+            btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
+        }
+        monitorPage.InvalidateVisual();
+        aiQuotaPage.InvalidateVisual();
+        mediaPage.InvalidateVisual();
+        devicesPage.InvalidateVisual();
+        if (CurrentPageIndex == ControlPageIndex && IsVisible)
+        {
+            RefreshDisplayCards();
+            RefreshPowerPlans();
+        }
     }
 
     private void TickClock() => clockText.Text = DateTime.Now.ToString("HH:mm");
@@ -271,6 +293,7 @@ public partial class ExpandedPanel : UserControl
             shelfHint.Text = "已删除该条剪贴板记录";
         };
         cm.Items.Add(miDel);
+        FluentChrome.LocalizeTree(cm);
 
         cm.PlacementTarget = fe;
         cm.IsOpen = true;
@@ -840,7 +863,7 @@ public partial class ExpandedPanel : UserControl
     {
         if (DataContext is not PanelData pd) return;
         pd.ApplyToggleMicMute();
-        btnMic.Content = pd.MicMuted ? "已静音" : "麦克风";
+        btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
     }
 
     private void OnCleanMemory(object sender, RoutedEventArgs e)
@@ -860,8 +883,8 @@ public partial class ExpandedPanel : UserControl
                 }
                 long freed = t.Result;
                 memCleanResult.Text = freed > 0
-                    ? $"已释放约 {freed} MB 可用内存"
-                    : "已清理（可用内存变化 0 MB）";
+                    ? Island.Core.Monitoring.I18n.T($"已释放 {freed} MB")
+                    : Island.Core.Monitoring.I18n.Pick("已清理（0 MB）", "Cleaned (0 MB)", "解放済み (0 MB)", "已清理（0 MB）");
             });
         });
     }
@@ -997,7 +1020,7 @@ public partial class ExpandedPanel : UserControl
             RefreshDisplayCards();
             RefreshPowerPlans();
             if (DataContext is PanelData pd)
-                btnMic.Content = pd.MicMuted ? "已静音" : "麦克风";
+                btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
         }
 
         RefreshTabStyles();

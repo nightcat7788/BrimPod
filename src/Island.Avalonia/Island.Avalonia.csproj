@@ -43,6 +43,7 @@
     <Compile Include="..\Island.Core\Monitoring\LocalSessionParsers.cs" Link="Merged\LocalSessionParsers.cs" />
     <Compile Include="..\Island.Core\Monitoring\AiQuotaEngine.cs" Link="Merged\AiQuotaEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\UpdateChecker.cs" Link="Merged\UpdateChecker.cs" />
+    <Compile Include="..\Island.Core\Monitoring\I18n.cs" Link="Merged\I18n.cs" />
     <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
     <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
     <!-- 采样层通配符 PDH 查询器（SystemMonitor/GpuUsageReader 依赖它，必须一起链进来，

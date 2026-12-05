@@ -1,0 +1,93 @@
+# BrimPod
+
+**🌐 語言切換：[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · 繁體中文**
+
+**BrimPod**（原名 *MyIsland*）是一款支援 **Windows** 與 **macOS** 的輕量級原生桌面靈動膠囊（Dynamic Capsule）系統監控、AI 開發工具額度追蹤與效率操控台。支援沿螢幕四邊懸浮貼靠，即時呈現硬體指標、AI 編程配額、同步歌詞媒體與無線周邊電量，滑鼠懸停絲滑展開 Bento 全能面板。
+
+**目前版本：1.4.0** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
+
+Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構，共享 `src/Island.Core` 資料模型、讀數三態語意（`Reading<T>`）、硬體感測器護欄與崩潰防護（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 無線周邊協定引擎（`HidPeripheralProtocol`）、解析阻尼彈簧物理（`IslandMotion`）、同步歌詞引擎（`LyricsEngine`）、AI 開發工具額度與本機 Token 統計引擎（`AiQuotaEngine`）、按需版本檢測（`UpdateChecker`）、四語言本地化引擎（`I18n`）及唯讀外掛引擎（`JsonPluginEngine`）。
+
+## 介面預覽
+
+### 收起態膠囊（複合 / 時間天氣 / AI 額度巢狀環 / 媒體律動 / 靈動小形象）
+
+![BrimPod 收起態膠囊總覽](docs/images/capsules.png)
+
+### 展開態功能面板
+
+| AI 開發工具額度與本機 Token 統計 | 系統監控與即時走勢 |
+| :---: | :---: |
+| ![AI 額度與 Token 統計面板](docs/images/panel-ai-quota.png) | ![系統監控面板](docs/images/panel-monitor.png) |
+
+| 媒體控制與線上同步歌詞 | 無線周邊與電池電量 |
+| :---: | :---: |
+| ![媒體與同步歌詞面板](docs/images/panel-media.png) | ![裝置電量面板](docs/images/panel-devices.png) |
+
+<details>
+<summary>macOS 外接螢幕 DDC/CI 控制面板</summary>
+
+![macOS 螢幕控制面板](docs/images/panel-screens.png)
+
+</details>
+
+## 下載
+
+**最新版本 v1.4.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0>
+
+| 產物 | 平台 | 說明 |
+|---|---|---|
+| `BrimPod-Setup-1.4.0.exe` | Windows (x64) | 官方自包含安裝程式（預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，並自動平滑遷移舊版 `MyIsland` 設定與資料） |
+| `BrimPod-1.4.0-portable.zip` | Windows (x64) | 自包含可攜版，解壓即用（獨立資料夾內同樣支援開啟免 UAC 管理員自啟） |
+| `BrimPod-1.4.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `BrimPod.app` 應用（macOS 13+），解壓後拖入 `/Applications` |
+| `SHA256SUMS.txt` | — | 全平台產物 SHA256 校驗清單 |
+
+> **macOS 首次開啟說明**：macOS 版本目前使用本機 ad-hoc 簽章，首次開啟若系統提示「已損毀」或「無法驗證開發者」，請在終端機執行以下指令解除隔離屬性：
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/BrimPod.app
+> ```
+
+完整更新記錄請見 [CHANGELOG.md](CHANGELOG.md)。
+
+## 核心特性
+
+- **雙端四語言免重啟即時切換（`繁體中文` / `简体中文` / `English` / `日本語`）**：
+  - 預設自動跟隨系統語言，支援在設定中心「外觀 → 介面語言」或系統匣／選單列子選單一鍵即時熱切換，絕不改動使用者剪貼簿與歌曲原文。
+
+- **免 UAC 彈窗管理員開機自啟（Windows）**：
+  - 安裝程式預設裝入 `C:\Program Files\BrimPod` 並註冊工作排程器 XML（`ONLOGON` + `HighestAvailable`），關閉筆電「電池供電禁啟 / 拔電源強殺」與「72 小時限時」，設為 `Priority=4` 正常行程與 I/O 優先順序。
+  - 開啟後每次開機及平時手動雙擊桌面／開始功能表圖示均**免 UAC 彈窗直接以管理員身分啟動**（直接讀取 CPU/GPU/SSD 溫度，告別每次手動切換）；獨立資料夾可攜版自動加固僅管理員可寫 NTFS ACL，杜絕本機提權風險。
+
+- **收起態靈動瞬態通知與全螢幕遊戲 `<16ms` 秒隱**：
+  - **Live Activity 瞬態通知**：音量調節、切歌、無線周邊低電（`≤20%`）、本機低電/高溫及 AI 額度觸及 `90%` 紅線時，膠囊自動彈簧撐開並在到期後平滑回彈。
+  - **全螢幕遊戲 `<16ms` 瞬時隱藏**：Windows 接入 `SetWinEventHook` 即時捕捉前景視窗，精準識別獨佔全螢幕與帶 `SW_MAXIMIZE` 的無邊框全螢幕遊戲，切入遊戲秒隱且零背景懸停喚醒。
+
+- **AI 開發工具額度與本機 Token 統計（Windows & macOS）**：
+  - 涵蓋 9 大工具：Claude Code、Codex、Kimi、OpenCode（含 OpenCode Go）、Antigravity（桌面偵測 + 可選 `agy` CLI）、Qoder、WorkBuddy、MiniMax Code、ZCode。
+  - 支援最多 4 欄並排卡片、依模型拆解今日/7日/30日明細與佔比條，以及最多 3 層同心巢狀環的收起態 `AI 額度` 膠囊；嚴格按需查詢（離開零背景請求），憑據經 Windows DPAPI / macOS Keychain 本機加密儲存。
+
+- **10 套收起膠囊、8×9 多彩迷你小形象與全能效率台**：
+  - 支援 10 套收起視圖與 8 款小形象 × 9 套多彩主題（含淺色底對比度自適應），整合線上同步歌詞（LRCLIB）、24 段即時音訊頻譜、剪貼簿工作台、檔案中轉站、macOS 外接螢幕 DDC/CI 亮度控制，以及主流 2.4GHz HID / 藍牙無線鍵鼠耳機電量讀取。
+
+## 快速建置與測試
+
+需要 **.NET 8 SDK**。
+
+```powershell
+dotnet build Island.sln -c Release
+dotnet run --project tests/Island.Tests -c Release
+dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained true
+```
+
+macOS（Apple Silicon）：
+
+```bash
+bash packaging/macos/publish.sh publish/osx-arm64
+bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
+```
+
+## 安全與授權
+
+- 本專案**不包含也不散佈**任何未簽章核心驅動（如 `inpoutx64.dll`），Windows 溫度感測器依賴微軟簽章的 [PawnIO](https://pawnio.eu/) 驅動（相容 Win11 記憶體完整性）。
+- 全部監控資料本機擷取，零遙測上傳。僅在以下五處按需連線：天氣（Open-Meteo 及未設城市時的 IP 城市定位）、目前播放曲目線上歌詞（LRCLIB）、展開監控頁期間每 3 秒對 `223.5.5.5` 的延遲測試、檢視 AI 額度頁/膠囊時的官方配額與每日一次 OpenRouter 公開單價表同步、以及手動點擊「檢查更新」時請求官方 GitHub Releases 介面。
+- 第三方開源元件授權聲明見 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)，本專案基於 [MIT License](LICENSE) 開源。

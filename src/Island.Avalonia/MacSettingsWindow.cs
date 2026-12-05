@@ -20,6 +20,7 @@ public sealed class MacSettingsWindow : Window
     public sealed class Host
     {
         public Action<string> SetTheme = _ => { };
+        public Action<string> SetLanguage = _ => { };
         public Action<string> SetView = _ => { };
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetPetStyle = _ => { };
@@ -89,7 +90,7 @@ public sealed class MacSettingsWindow : Window
 
     public MacSettingsWindow(Settings settings, Palette pal, Host host, string? initialSection = null)
     {
-        Title = $"MyIsland 设置中心 · v{Settings.AppVersion}";
+        Title = $"{I18n.T("BrimPod 设置中心")} · v{Settings.AppVersion}";
         Width = 560;
         Height = 620;
         MinWidth = 480;
@@ -108,7 +109,7 @@ public sealed class MacSettingsWindow : Window
             var inner = new StackPanel { Spacing = 10 };
             inner.Children.Add(new TextBlock
             {
-                Text = title,
+                Text = I18n.T(title),
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = new SolidColorBrush(pal.Accent),
@@ -130,7 +131,7 @@ public sealed class MacSettingsWindow : Window
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
             var tb = new TextBlock
             {
-                Text = label,
+                Text = I18n.T(label),
                 FontSize = 12.5,
                 Foreground = fg,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -148,7 +149,7 @@ public sealed class MacSettingsWindow : Window
             int sel = 0;
             for (int i = 0; i < items.Length; i++)
             {
-                cb.Items.Add(items[i].Label);
+                cb.Items.Add(I18n.T(items[i].Label));
                 if (items[i].Id == current) sel = i;
             }
             cb.SelectedIndex = sel;
@@ -169,6 +170,7 @@ public sealed class MacSettingsWindow : Window
 
         // 1. 外观与收起胶囊
         var appear = new StackPanel { Spacing = 10 };
+        appear.Children.Add(Row("界面语言", Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(settings.Language), host.SetLanguage)));
         appear.Children.Add(Row("面板主题", Combo(Themes, settings.Theme, host.SetTheme)));
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
@@ -258,9 +260,9 @@ public sealed class MacSettingsWindow : Window
         {
             Width = 150,
             Text = settings.City,
-            Watermark = "留空自动定位",
+            Watermark = I18n.T("留空自动定位"),
         };
-        var cityApply = new Button { Content = "应用", Margin = new Thickness(6, 0, 0, 0) };
+        var cityApply = new Button { Content = I18n.T("应用"), Margin = new Thickness(6, 0, 0, 0) };
         cityApply.Click += (_, _) => host.SetWeatherCity(cityBox.Text?.Trim() ?? "");
         var cityPanel = new StackPanel { Orientation = Orientation.Horizontal };
         cityPanel.Children.Add(cityBox);
@@ -269,7 +271,7 @@ public sealed class MacSettingsWindow : Window
 
         var hotkeys = new TextBlock
         {
-            Text = "⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏",
+            Text = I18n.T("⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏"),
             FontSize = 11.5,
             Foreground = new SolidColorBrush(pal.TextDim),
             TextWrapping = TextWrapping.Wrap,
@@ -288,7 +290,7 @@ public sealed class MacSettingsWindow : Window
 
         aiPanel.Children.Add(new TextBlock
         {
-            Text = "按需省电模式：仅在查看「AI 额度」胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台开销。密钥与凭据通过 macOS 钥匙串加密保存。",
+            Text = I18n.T("按需省电模式：仅在查看「AI 额度」胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台开销。密钥与凭据通过 macOS 钥匙串加密保存。"),
             FontSize = 11,
             Foreground = dim,
             TextWrapping = TextWrapping.Wrap,
@@ -313,7 +315,7 @@ public sealed class MacSettingsWindow : Window
                 var statusTb = new TextBlock { FontSize = 11, Foreground = dim, TextWrapping = TextWrapping.Wrap };
 
                 var hdr = new DockPanel();
-                var delBtn = new Button { Content = "删除", Margin = new Thickness(6, 0, 0, 0) };
+                var delBtn = new Button { Content = I18n.T("删除"), Margin = new Thickness(6, 0, 0, 0) };
                 delBtn.Click += (_, _) =>
                 {
                     host.AiQuota?.DeleteColumnSecrets(col.Id);
@@ -321,14 +323,14 @@ public sealed class MacSettingsWindow : Window
                     SaveAiCols();
                     RebuildAiCols();
                 };
-                var testBtn = new Button { Content = "测试连接" };
+                var testBtn = new Button { Content = I18n.T("测试连接") };
                 testBtn.Click += async (_, _) =>
                 {
                     if (host.AiQuota is null) return;
                     testBtn.IsEnabled = false;
-                    statusTb.Text = "正在测试…";
+                    statusTb.Text = I18n.T("正在测试…");
                     var (_, msg, _) = await host.AiQuota.TestColumnAsync(col);
-                    statusTb.Text = msg;
+                    statusTb.Text = I18n.T(msg);
                     testBtn.IsEnabled = true;
                 };
                 var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -427,11 +429,11 @@ public sealed class MacSettingsWindow : Window
         }
 
         var aiToolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var autoBtn = new Button { Content = "自动探测工具" };
+        var autoBtn = new Button { Content = I18n.T("自动探测工具") };
         autoBtn.Click += (_, _) => { aiCols = AiQuotaEngine.DetectDefaultColumns(); SaveAiCols(); RebuildAiCols(); };
-        var addBtn = new Button { Content = "+ 添加列" };
+        var addBtn = new Button { Content = I18n.T("+ 添加列") };
         addBtn.Click += (_, _) => { aiCols.Add(new QuotaColumnConfig { QuotaSource = AiToolCatalog.Claude, StatsApp = AiToolCatalog.Claude }); SaveAiCols(); RebuildAiCols(); };
-        var refBtn = new Button { Content = "立即刷新" };
+        var refBtn = new Button { Content = I18n.T("立即刷新") };
         refBtn.Click += (_, _) => { if (host.AiQuota is not null) _ = host.AiQuota.RefreshAsync(manual: true); };
         aiToolbar.Children.Add(autoBtn);
         aiToolbar.Children.Add(addBtn);
@@ -453,13 +455,13 @@ public sealed class MacSettingsWindow : Window
         var updPanel = new StackPanel { Spacing = 8 };
         var updLabel = new TextBlock
         {
-            Text = $"当前版本 v{Island.App.Services.Settings.AppVersion}",
+            Text = I18n.T($"当前版本 v{Island.App.Services.Settings.AppVersion}"),
             FontSize = 12,
             Foreground = fg,
             VerticalAlignment = VerticalAlignment.Center,
         };
         string macRelUrl = UpdateChecker.ReleasesPageUrl;
-        var macOpenBtn = new Button { Content = "前往下载", Margin = new Thickness(6, 0, 0, 0), IsVisible = false };
+        var macOpenBtn = new Button { Content = I18n.T("前往下载"), Margin = new Thickness(6, 0, 0, 0), IsVisible = false };
         macOpenBtn.Click += (_, _) =>
         {
             if (!UpdateChecker.IsSafeOfficialReleaseUrl(macRelUrl) && macRelUrl != UpdateChecker.ReleasesPageUrl) return;
@@ -469,15 +471,15 @@ public sealed class MacSettingsWindow : Window
             }
             catch { }
         };
-        var macCheckBtn = new Button { Content = "检查更新" };
+        var macCheckBtn = new Button { Content = I18n.T("检查更新") };
         macCheckBtn.Click += async (_, _) =>
         {
             macCheckBtn.IsEnabled = false;
-            updLabel.Text = "正在连接 GitHub 检查最新版本…";
+            updLabel.Text = I18n.T("正在连接 GitHub 检查最新版本…");
             var res = await UpdateChecker.CheckLatestAsync(Island.App.Services.Settings.AppVersion);
             macRelUrl = res.ReleaseUrl;
             updLabel.Text = res.Message;
-            macOpenBtn.Content = res.HasUpdate ? $"下载 v{res.LatestVersion}" : "查看发布页";
+            macOpenBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
             macOpenBtn.IsVisible = res.HasUpdate || !res.Success;
             macCheckBtn.IsEnabled = true;
         };
@@ -493,7 +495,7 @@ public sealed class MacSettingsWindow : Window
 
         var closeBtn = new Button
         {
-            Content = "完成",
+            Content = I18n.T("完成"),
             Width = 90,
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(18, 0, 18, 14),

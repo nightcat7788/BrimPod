@@ -14,7 +14,7 @@ public sealed class TrayIcon : IDisposable
 {
     private readonly HwndSource _hwndSource;
     private readonly IntPtr _hwnd;
-    private readonly string _toolTip;
+    private string _toolTip;
     private readonly int _id = 1;
     private readonly uint _taskbarCreatedMsg;
     private IntPtr _ownedIcon;
@@ -140,7 +140,22 @@ public sealed class TrayIcon : IDisposable
         catch { }
     }
 
-    private const int NIM_ADD = 0, NIM_DELETE = 2;
+    private const int NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
+
+    public void UpdateToolTip(string toolTip)
+    {
+        _toolTip = toolTip;
+        if (!_added) return;
+        var data = new NOTIFYICONDATA
+        {
+            cbSize = Marshal.SizeOf<NOTIFYICONDATA>(),
+            hWnd = _hwnd,
+            uID = _id,
+            uFlags = NIF_TIP,
+            szTip = _toolTip,
+        };
+        Shell_NotifyIcon(NIM_MODIFY, ref data);
+    }
     private const int NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

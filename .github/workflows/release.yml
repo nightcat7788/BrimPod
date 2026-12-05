@@ -64,7 +64,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory(
             (Resolve-Path $stagePortable).Path,
-            (Join-Path (Resolve-Path $outDir).Path "MyIsland-$ver-portable.zip"),
+            (Join-Path (Resolve-Path $outDir).Path "BrimPod-$ver-portable.zip"),
             [System.IO.Compression.CompressionLevel]::Optimal,
             $false)
 
@@ -73,7 +73,7 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           & $iscc "/DMyAppVersion=$ver" installer\MyIsland.iss
-          Copy-Item "installer\dist\MyIsland-Setup-$ver.exe" "$outDir\MyIsland-Setup-$ver.exe" -Force
+          Copy-Item "installer\dist\BrimPod-Setup-$ver.exe" "$outDir\BrimPod-Setup-$ver.exe" -Force
 
       - name: Upload Unsigned Artifact for SignPath
         id: upload-unsigned
@@ -105,7 +105,7 @@ jobs:
 
           if (Test-Path "publish\signed") {
             $signedZips = Get-ChildItem "publish\signed" -Filter '*.zip' -File
-            if ($signedZips.Count -eq 1 -and $signedZips[0].Name -notlike "MyIsland-*") {
+            if ($signedZips.Count -eq 1 -and $signedZips[0].Name -notlike "BrimPod-*") {
               Expand-Archive -Path $signedZips[0].FullName -DestinationPath $finalDir -Force
             } else {
               Copy-Item "publish\signed\*" $finalDir -Recurse -Force
@@ -160,9 +160,9 @@ jobs:
 
           mkdir -p publish/macos-final
           ditto -c -k --sequesterRsrc --keepParent \
-            "publish/osx-arm64/MyIsland.app" \
-            "publish/macos-final/MyIsland-${VER}-macos-arm64.zip"
-          ls -lh "publish/macos-final/MyIsland-${VER}-macos-arm64.zip"
+            "publish/osx-arm64/BrimPod.app" \
+            "publish/macos-final/BrimPod-${VER}-macos-arm64.zip"
+          ls -lh "publish/macos-final/BrimPod-${VER}-macos-arm64.zip"
 
       - name: Upload Final macOS Release Asset
         uses: actions/upload-artifact@v4
@@ -187,7 +187,7 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          $notes = "MyIsland v$ver"
+          $notes = "BrimPod v$ver"
           if (Test-Path CHANGELOG.md) {
             $text = Get-Content CHANGELOG.md -Raw -Encoding UTF8
             $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($ver))\][^\n]*\n(.*?)(?=^## \[|\z)")
@@ -207,14 +207,14 @@ jobs:
           mkdir -p dist
           cp dist-raw/release-windows/* dist/
           cp dist-raw/release-macos/* dist/
-          (cd dist && sha256sum MyIsland-* | sort -k2 > SHA256SUMS.txt)
+          (cd dist && sha256sum BrimPod-* | sort -k2 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: MyIsland ${{ steps.ver.outputs.tag }}
+          name: BrimPod ${{ steps.ver.outputs.tag }}
           body_path: release-notes.md
           make_latest: true
           files: dist/*

@@ -26,6 +26,7 @@ public sealed class SettingsWindow : Window
     public sealed class Host
     {
         public Action<string> SetTheme = _ => { };
+        public Action<string> SetLanguage = _ => { };
         public Action<string> SetEdge = _ => { };
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetCompactView = _ => { };
@@ -121,7 +122,7 @@ public sealed class SettingsWindow : Window
         _host = host;
 
         // ---------- 无边框圆角深色窗口 ----------
-        Title = "MyIsland 设置";
+        Title = I18n.T("BrimPod 设置");
         Width = 760; Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;
@@ -129,7 +130,7 @@ public sealed class SettingsWindow : Window
         ResizeMode = ResizeMode.NoResize;
         Topmost = true;
         Background = Brushes.Transparent;
-        FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI, Yu Gothic UI, Microsoft JhengHei UI");
         FontSize = 13;
 
         // 外壳改用双层半透明描边营造悬浮层次，去掉整窗 DropShadowEffect：
@@ -226,6 +227,7 @@ public sealed class SettingsWindow : Window
 
         Content = shadowHalo;
         ShowPage(_navItems.ContainsKey(initialPage) ? initialPage : "appearance");
+        FluentChrome.LocalizeTree(this);
         _ready = true;
     }
 
@@ -245,7 +247,7 @@ public sealed class SettingsWindow : Window
         });
         title.Children.Add(new TextBlock
         {
-            Text = "MyIsland 设置", FontSize = 15, FontWeight = FontWeights.SemiBold,
+            Text = "BrimPod 设置", FontSize = 15, FontWeight = FontWeights.SemiBold,
             Foreground = BrushOf(_p.Text), VerticalAlignment = VerticalAlignment.Center,
         });
         title.Children.Add(new Border
@@ -283,8 +285,8 @@ public sealed class SettingsWindow : Window
             {
                 // 写盘失败：问一句要不要仍然关闭（既不让用户以为存上了，也不把他困在窗口里）
                 var ans = System.Windows.MessageBox.Show(
-                    _statusText.Text + "\n\n仍然要关闭设置窗口吗？",
-                    "MyIsland", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
+                    _statusText.Text + "\n\n" + I18n.Pick("仍然要关闭设置窗口吗？", "Close Settings anyway?", "このまま設定ウィンドウを閉じますか？", "仍然要關閉設定視窗嗎？"),
+                    I18n.BrandName, System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
                     System.Windows.MessageBoxResult.Yes, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
                 if (ans != System.Windows.MessageBoxResult.Yes) return;
             }
@@ -370,6 +372,7 @@ public sealed class SettingsWindow : Window
             _ready = prevReady;
         }
         page.Visibility = Visibility.Collapsed;
+        FluentChrome.LocalizeTree(page);
         _pages[id] = page;
         _pageHost.Children.Add(page);
         return page;
@@ -416,7 +419,7 @@ public sealed class SettingsWindow : Window
             if (!_resetArmed)
             {
                 _resetArmed = true;
-                reset.Content = "再点一次确认重置";
+                reset.Content = I18n.T("再点一次确认重置");
                 _resetTimer.Start();
                 return;
             }
@@ -454,7 +457,7 @@ public sealed class SettingsWindow : Window
     {
         _resetTimer.Stop();
         _resetArmed = false;
-        if (_resetButton is not null) _resetButton.Content = "全部重置";
+        if (_resetButton is not null) _resetButton.Content = I18n.T("全部重置");
     }
 
     // ---------- 保存失败提示（S5） ----------
@@ -496,6 +499,7 @@ public sealed class SettingsWindow : Window
     private void ResetDefaults()
     {
         _settings.Theme = "Dark";
+        _settings.Language = "auto";
         _settings.Edge = "top";
         _settings.PosAlongEdge = 0.5;
         _settings.AlwaysOnTop = true;
@@ -529,6 +533,7 @@ public sealed class SettingsWindow : Window
         _settings.Save();
 
         _host.SetTheme("Dark");
+        _host.SetLanguage("auto");
         _host.SetEdge("top");
         _host.SetExpandMode("hover");
         _host.SetCompactView("combo");
@@ -597,6 +602,19 @@ public sealed class SettingsWindow : Window
             v => { _settings.PetStyle = v; _settings.RequestSave(); _host.SetPetStyle(v); }));
         Cell(2, 0, "小形象配色", Combo(PetColors, _settings.PetColor,
             v => { _settings.PetColor = v; _settings.RequestSave(); _host.SetPetColor(v); }));
+        ComboBox? langCb = null;
+        langCb = Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(_settings.Language),
+            v =>
+            {
+                _settings.Language = v;
+                _settings.RequestSave();
+                _host.SetLanguage(v);
+                Title = I18n.T("BrimPod 设置");
+                if (langCb is { Items.Count: > 0 } && langCb.Items[0] is ComboBoxItem autoItem)
+                    autoItem.Content = I18n.GetLanguageChoices()[0].Label;
+                FluentChrome.LocalizeTree(this);
+            });
+        Cell(2, 1, "界面语言", langCb);
 
         var card = Card("外观设置");
         card.Add(grid);
@@ -1258,16 +1276,16 @@ public sealed class SettingsWindow : Window
         checkBtn.Click += async (_, _) =>
         {
             checkBtn.IsEnabled = false;
-            checkBtn.Content = "检查中…";
+            checkBtn.Content = I18n.T("检查中…");
             updStatus.Foreground = BrushOf(_p.TextDim);
-            updStatus.Text = "正在连接 GitHub 检查最新版本…";
+            updStatus.Text = I18n.T("正在连接 GitHub 检查最新版本…");
             var res = await UpdateChecker.CheckLatestAsync(Settings.AppVersion);
             latestUrl = res.ReleaseUrl;
             updStatus.Text = res.Message;
             updStatus.Foreground = BrushOf(!res.Success ? _p.Warning : (res.HasUpdate ? _p.Accent : _p.Text));
-            openRelBtn.Content = res.HasUpdate ? $"下载 v{res.LatestVersion}" : "查看发布页";
+            openRelBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
             openRelBtn.Visibility = (res.HasUpdate || !res.Success) ? Visibility.Visible : Visibility.Collapsed;
-            checkBtn.Content = "检查更新";
+            checkBtn.Content = I18n.T("检查更新");
             checkBtn.IsEnabled = true;
         };
         var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -1772,7 +1790,7 @@ public sealed class SettingsWindow : Window
             if (!string.IsNullOrEmpty(error))
             {
                 status.Foreground = BrushOf(_p.Warning);
-                status.Text = $"设置失败：{error}";
+                status.Text = I18n.T($"设置失败：{error}");
                 status.Visibility = Visibility.Visible;
                 return;
             }
@@ -1781,12 +1799,12 @@ public sealed class SettingsWindow : Window
             {
                 case StartupMode.AdminTask:
                     status.Foreground = BrushOf(_p.Accent);
-                    status.Text = "已启用管理员计划任务：每次开机（及手动双击图标）均自动以管理员运行，免 UAC 弹窗、无需手动切换。";
+                    status.Text = I18n.T("已启用管理员计划任务：每次开机（及手动双击图标）均自动以管理员运行，免 UAC 弹窗、无需手动切换。");
                     status.Visibility = Visibility.Visible;
                     break;
                 case StartupMode.StandardRunKey:
                     status.Foreground = BrushOf(_p.Warning);
-                    status.Text = "当前为普通权限自启：开机无法直接读取 CPU 温度，建议开启「管理员权限自启」免去每次手动切换。";
+                    status.Text = I18n.T("当前为普通权限自启：开机无法直接读取 CPU 温度，建议开启「管理员权限自启」免去每次手动切换。");
                     status.Visibility = Visibility.Visible;
                     break;
                 default:

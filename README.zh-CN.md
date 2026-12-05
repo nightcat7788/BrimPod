@@ -1,0 +1,98 @@
+# BrimPod
+
+**🌐 语言切换：[English](README.md) · 简体中文 · [日本語](README.ja.md) · [繁體中文](README.zh-TW.md)**
+
+**BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
+
+**当前版本：1.4.0** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+
+Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
+
+## 界面预览
+
+### 收起态胶囊（复合 / 时间天气 / AI 额度嵌套环 / 媒体律动 / 灵动小形象）
+
+![BrimPod 收起态胶囊总览](docs/images/capsules.png)
+
+### 展开态功能面板
+
+| AI 开发工具额度与本地 Token 统计 | 系统监控与实时走势 |
+| :---: | :---: |
+| ![AI 额度与 Token 统计面板](docs/images/panel-ai-quota.png) | ![系统监控面板](docs/images/panel-monitor.png) |
+
+| 媒体控制与在线同步歌词 | 无线外设与电池电量 |
+| :---: | :---: |
+| ![媒体与同步歌词面板](docs/images/panel-media.png) | ![设备电量面板](docs/images/panel-devices.png) |
+
+<details>
+<summary>macOS 外接显示器 DDC/CI 控制面板</summary>
+
+![macOS 显示器控制面板](docs/images/panel-screens.png)
+
+</details>
+
+## 下载
+
+**最新版本 v1.4.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0>
+
+| 产物 | 平台 | 说明 |
+|---|---|---|
+| `BrimPod-Setup-1.4.0.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
+| `BrimPod-1.4.0-portable.zip` | Windows (x64) | 自包含便携版，解压即用（独立文件夹内同样支持开启免 UAC 管理员自启） |
+| `BrimPod-1.4.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `BrimPod.app` 应用（macOS 13+），解压后拖入 `/Applications` |
+| `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
+
+> **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/BrimPod.app
+> ```
+
+完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 核心特性
+
+- **双端四语言免重启实时切换（`简体中文` / `English` / `日本語` / `繁體中文`）**：
+  - 默认自动跟随系统语言，支持在设置中心「外观 → 界面语言」或托盘/菜单栏子菜单一键实时热切换，绝不改动用户剪贴板与歌曲原文。
+
+- **免 UAC 弹窗管理员开机自启（Windows）**：
+  - 安装包默认装入 `C:\Program Files\BrimPod` 并注册任务计划程序 XML（`ONLOGON` + `HighestAvailable`），关闭笔记本「电池供电禁启 / 拔电源强杀」与「72 小时限时」，设为 `Priority=4` 正常进程与 I/O 优先级。
+  - 开启后每次开机及平时手动双击桌面/开始菜单图标均**免 UAC 弹窗直接以管理员身份启动**（直接读取 CPU/GPU/SSD 温度，告别每次手动切换）；独立目录便携版自动加固仅管理员可写 NTFS ACL，杜绝本地提权风险。
+
+- **收起态灵动瞬态通知与全屏游戏 `<16ms` 秒隐**：
+  - **Live Activity 瞬态通知**：音量调节、切歌、无线外设低电（`≤20%`）、本机低电/高温及 AI 额度触及 `90%` 红线时，胶囊自动弹簧撑开并在到期后平滑回弹。
+  - **全屏游戏 `<16ms` 瞬时隐藏**：Windows 接入 `SetWinEventHook` 实时捕获前台窗口，精准识别独占全屏与带 `SW_MAXIMIZE` 的无边框全屏游戏，切入游戏秒隐且零后台悬停唤醒。
+
+- **AI 开发工具额度与本地 Token 统计（Windows & macOS）**：
+  - 覆盖 9 大工具：Claude Code、Codex、Kimi（Kimi Code / API / 开放平台）、OpenCode（含 OpenCode Go）、Antigravity（桌面检测 + 可选 `agy` CLI）、Qoder / Qoder CN、WorkBuddy、MiniMax Code、ZCode。
+  - 支持最多 4 列并排卡片、按模型拆解今日/7日/30日明细与占比条，以及最多 3 层同心嵌套环的收起态 `AI 额度` 胶囊；严格按需查询（离开零后台请求），凭据经 Windows DPAPI / macOS Keychain 本机加密保存。
+
+- **10 套收起胶囊、8×9 多彩迷你小形象与全能效率台**：
+  - 支持 10 套收起视图与 8 款小形象 × 9 套多彩主题（含浅色底对比度自适应），集成在线同步歌词（LRCLIB）、24 段实时音频频谱、剪贴板工作台、文件中转站、macOS 外接屏 DDC/CI 亮度控制，以及主流 2.4GHz HID / 蓝牙无线键鼠耳机电量读取。
+
+## 快速构建与测试
+
+需要 **.NET 8 SDK**。
+
+```powershell
+# 编译完整解决方案（0 警告 0 错误）
+dotnet build Island.sln -c Release
+
+# 运行单元测试套件
+dotnet run --project tests/Island.Tests -c Release
+
+# 发布 Windows 自包含产物
+dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained true
+```
+
+macOS（Apple Silicon）：
+
+```bash
+bash packaging/macos/publish.sh publish/osx-arm64
+bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
+```
+
+## 安全与许可
+
+- 本项目**不包含也不分发**任何未签名内核驱动（如 `inpoutx64.dll`），Windows 温度传感器依赖微软签名的 [PawnIO](https://pawnio.eu/) 驱动（兼容 Win11 内存完整性）。
+- 全部监控数据本地采集，零遥测上传。仅在以下五处按需联网：天气（Open-Meteo 及未设城市时的 IP 城市定位）、当前播放曲目在线歌词（LRCLIB）、展开监控页期间每 3 秒对 `223.5.5.5` 的延迟测试、查看 AI 额度页/胶囊时的官方配额与每日一次 OpenRouter 公开单价表同步、以及手动点击「检查更新」时请求官方 GitHub Releases 接口。
+- 第三方开源许可声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)，本项目基于 [MIT License](LICENSE) 开源。

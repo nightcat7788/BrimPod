@@ -76,7 +76,7 @@ public sealed class PanelData : INotifyPropertyChanged
         if (!force && (DateTime.Now - _lastClipboardAt).TotalSeconds < 2) return;
         _lastClipboardAt = DateTime.Now;
         var items = ClipboardService.Items;
-        string sig = _clipFilter + "|" + items.Count + "|"
+        string sig = Island.Core.Monitoring.I18n.Version + "|" + _clipFilter + "|" + items.Count + "|"
             + string.Join(';', items.Take(8).Select(x => $"{x.Sequence}:{x.Pinned}:{x.At.Ticks}"));
         if (!force && sig == _clipboardSig) return;
         _clipboardSig = sig;
@@ -129,13 +129,13 @@ public sealed class PanelData : INotifyPropertyChanged
             Clipboard.Add(new ClipboardRow
             {
                 Raw = i,
-                RelTime = FormatRelTime(i.At),
+                RelTime = Island.Core.Monitoring.I18n.T(FormatRelTime(i.At)),
                 Preview = i.Preview,
                 Full = i.Full,
                 Category = i.Category,
                 DotBrush = dot,
                 Font = i.Category == "code" ? MonoFont : UiFont,
-                LinesBadge = i.Lines > 1 && i.Kind == "text" ? $"+{i.Lines - 1} 行" : "",
+                LinesBadge = i.Lines > 1 && i.Kind == "text" ? "+" + Island.Core.Monitoring.I18n.T($"{i.Lines - 1} 行") : "",
                 Pinned = i.Pinned,
                 Thumb = thumb,
                 ColorSwatch = swatch,
@@ -288,21 +288,28 @@ public sealed class PanelData : INotifyPropertyChanged
     public void UpdateControls()
     {
         var b = ControlService.GetBrightness();
-        Brightness = b is null ? "不支持" : $"{b}%";
+        Brightness = b is null ? Island.Core.Monitoring.I18n.Pick("不支持", "Unsupported", "非対応", "不支援") : $"{b}%";
         if (b is { } v) BrightnessValue = v / 100.0;
         UpdateWlan();
-        BtState = ControlService.BluetoothEnabled ? "蓝牙服务运行中" : "蓝牙服务未运行";
+        BtState = ControlService.BluetoothEnabled
+            ? Island.Core.Monitoring.I18n.Pick("蓝牙服务运行中", "Bluetooth Active", "Bluetooth 稼働中", "藍牙服務執行中")
+            : Island.Core.Monitoring.I18n.Pick("蓝牙服务未运行", "Bluetooth Stopped", "Bluetooth 停止中", "藍牙服務未執行");
     }
 
     private void UpdateWlan()
     {
         var (adapter, connected) = ControlService.GetWlanState();
-        WlanState = connected switch { true => "已连接", false => "未连接", _ => "状态未知" };
+        WlanState = connected switch
+        {
+            true => Island.Core.Monitoring.I18n.T("已连接"),
+            false => Island.Core.Monitoring.I18n.T("未连接"),
+            _ => Island.Core.Monitoring.I18n.Pick("状态未知", "Unknown", "不明", "狀態未知"),
+        };
         WlanAdapterState = adapter switch
         {
-            true => "Wi-Fi 已开启",
-            false => "Wi-Fi 已关闭",
-            _ => "Wi-Fi 状态未知",
+            true => Island.Core.Monitoring.I18n.Pick("Wi-Fi 已开启", "Wi-Fi On", "Wi-Fi オン", "Wi-Fi 已開啟"),
+            false => Island.Core.Monitoring.I18n.Pick("Wi-Fi 已关闭", "Wi-Fi Off", "Wi-Fi オフ", "Wi-Fi 已關閉"),
+            _ => Island.Core.Monitoring.I18n.Pick("Wi-Fi 状态未知", "Wi-Fi Unknown", "Wi-Fi 不明", "Wi-Fi 狀態未知"),
         };
     }
 

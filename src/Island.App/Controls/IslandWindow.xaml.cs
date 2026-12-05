@@ -1448,7 +1448,7 @@ public partial class IslandWindow : Window
     {
         var t = _thermal.Current;
         string F(double? v) => v is { } x ? $"{Math.Round(x)}" : "--";
-        string key = $"{F(t?.CpuTemp)}|{F(t?.GpuTemp)}|{F(t?.SsdTemp)}|{F(t?.MotherboardTemp)}|{_tempNeedAdmin}|{_palette.GetHashCode()}";
+        string key = $"{Island.Core.Monitoring.I18n.Version}|{F(t?.CpuTemp)}|{F(t?.GpuTemp)}|{F(t?.SsdTemp)}|{F(t?.MotherboardTemp)}|{_tempNeedAdmin}|{_palette.GetHashCode()}";
         if (key != _tempTipKey || _cachedTempTip is null)
         {
             _tempTipKey = key;
@@ -1509,7 +1509,7 @@ public partial class IslandWindow : Window
                 Margin = new Thickness(0, 6, 0, 0),
             });
 
-        return new System.Windows.Controls.Border
+        var tipBorder = new System.Windows.Controls.Border
         {
             Background = RenderKit.BrushOf(pal.Surface),
             BorderBrush = RenderKit.BrushOf(pal.Track),
@@ -1518,6 +1518,18 @@ public partial class IslandWindow : Window
             Padding = new Thickness(12, 9, 12, 9),
             Child = panel,
         };
+        FluentChrome.LocalizeTree(tipBorder);
+        return tipBorder;
+    }
+
+    public void ApplyLanguage()
+    {
+        _tempTipKey = "";
+        _cachedTempTip = null;
+        islandCanvas.ResetCompactMeasure();
+        _lastAutoW = -1;
+        expandedPanel.ApplyLanguage();
+        islandCanvas.InvalidateVisual();
     }
 
     // ---------- 高温与低电量告警（BrimDeck compact-alert 同款思路：超阈值在收起态弹 4 秒浮条） ----------

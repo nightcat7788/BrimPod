@@ -41,5 +41,8 @@ internal static class UpdateCheckerTests
             fallback.Success && fallback.HasUpdate
             && fallback.ReleaseUrl == UpdateChecker.ReleasesPageUrl
             && !UpdateChecker.IsSafeOfficialReleaseUrl("javascript:alert(1)"));
+        check("UpdateChecker: 同时信任新仓库 BrimPod 与历史仓库 MyIsland 官方链接",
+            UpdateChecker.IsSafeOfficialReleaseUrl("https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0")
+            && UpdateChecker.IsSafeOfficialReleaseUrl("https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.7"));
     }
 }

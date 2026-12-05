@@ -2,6 +2,14 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.4.0]
+
+### 品牌升级 `BrimPod` 与四语言实时国际化（Windows & macOS）
+- **正式更名为 `BrimPod`**：告别 GitHub 上的 `MyIsland` 重名冲突，双端窗口、托盘提示、macOS `BrimPod.app` 应用包、Windows 安装包（`BrimPod-Setup-1.4.0.exe` / `C:\Program Files\BrimPod`）与自动发布产物全面统一为 `BrimPod`；升级时自动静默迁移并清理旧版 `MyIsland` 安装副本、旧桌面快捷方式与旧自启项，**100% 保留原有用户设置与加密 AI 凭据**。
+- **双端四语言界面支持（简体中文 / English / 日本語 / 繁體中文）**：在 `Island.Core` 新增零外部依赖的 `I18n` 本地化引擎，默认跟随系统语言（`auto`），并支持在设置中心「外观 → 界面语言」或托盘/菜单栏「界面语言」子菜单**免重启实时热切换**（全自绘监控/媒体/AI 额度/设备卡片、WPF 控制中心与剪贴板工作台、右键菜单、二级对话框与设置中心同步即时刷新，且绝不触碰用户剪贴板/歌名原文）。
+- **四语言 README 体系**：提供英文主文档 [README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)（简体中文）、[README.ja.md](README.ja.md)（日本語）、[README.zh-TW.md](README.zh-TW.md)（繁體中文）完整互链文档。
+- **平滑过渡的按需更新检查**：`UpdateChecker` 主查 `nightcat7788/BrimPod` 并在仓库改名过渡期内自动兼容回退 `nightcat7788/MyIsland`。
+
 ## [1.3.7]
 
 ### 免 UAC 弹窗管理员开机自启升级（Windows）

@@ -1,141 +1,129 @@
-# MyIsland
+# BrimPod
 
-MyIsland 是一款 Windows 与 macOS 双端轻量级灵动岛系统监控与效率工具，以悬浮圆角胶囊实时展示硬件指标、媒体播放与时间，并支持悬停展开面板、多主题切换与灵动小形象互动。
+**🌐 Language: English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [繁體中文](README.zh-TW.md)**
 
-**当前版本：1.3.7** · Windows WPF（.NET 8）· macOS Avalonia 11（Apple Silicon 原生）
+**BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-Windows 与 macOS 各自一套原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）及安全只读插件引擎（`JsonPluginEngine`），两端功能与视觉高度对齐。开发与目录约定详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
+**Current Version: 1.4.0** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
-## 界面预览
+Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
-### 收起态胶囊（复合 / 全新时间 / AI 额度嵌套环 / 媒体律动 / 灵动小形象）
+## Preview
 
-![MyIsland 收起态胶囊总览](docs/images/capsules.png)
+### Collapsed Capsules (Combo / Time & Weather / Nested AI Quota Rings / Media Wave / Mini Pet)
 
-### 展开态功能面板
+![BrimPod Collapsed Capsules](docs/images/capsules.png)
 
-| AI 开发工具额度与本地 Token 统计 | 系统监控与实时走势 |
+### Expanded Bento Panels
+
+| AI Quota & Local Token Accounting | System Monitor & Live Sparklines |
 | :---: | :---: |
-| ![AI 额度与 Token 统计面板](docs/images/panel-ai-quota.png) | ![系统监控面板](docs/images/panel-monitor.png) |
+| ![AI Quota & Token Panel](docs/images/panel-ai-quota.png) | ![System Monitor Panel](docs/images/panel-monitor.png) |
 
-| 媒体控制与在线同步歌词 | 无线外设与电池电量 |
+| Studio Media Player & Synced Lyrics | Wireless Peripherals & Battery |
 | :---: | :---: |
-| ![媒体与同步歌词面板](docs/images/panel-media.png) | ![设备电量面板](docs/images/panel-devices.png) |
+| ![Media & Lyrics Panel](docs/images/panel-media.png) | ![Device Battery Panel](docs/images/panel-devices.png) |
 
 <details>
-<summary>macOS 显示器 DDC/CI 控制面板</summary>
+<summary>macOS External Display DDC/CI Control Panel</summary>
 
-![macOS 显示器控制面板](docs/images/panel-screens.png)
+![macOS Display Control Panel](docs/images/panel-screens.png)
 
 </details>
 
-## 下载
+## Download
 
-**最新版本 v1.3.7（Windows & macOS）**：<https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.7>
+**Latest Release v1.4.0 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0>
 
-| 产物 | 平台 | 说明 |
+| Asset | Platform | Notes |
 |---|---|---|
-| `MyIsland-Setup-1.3.7.exe` | Windows (x64) | 官方安装包（默认安装至 Program Files 并支持免 UAC 管理员开机自启） |
-| `MyIsland-1.3.7-portable.zip` | Windows (x64) | 便携版，解压即用（独立目录同样支持开启免 UAC 管理员自启） |
-| `MyIsland-1.3.7-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `.app` 应用（macOS 13+），解压后拖入 `/Applications` |
-| `SHA256SUMS.txt` | — | 校验清单，下载后可核对 SHA256 |
+| `BrimPod-Setup-1.4.0.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
+| `BrimPod-1.4.0-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated folder) |
+| `BrimPod-1.4.0-macos-arm64.zip` | macOS (Apple Silicon) | Native `BrimPod.app` bundle (`macOS 13+`), drag into `/Applications` |
+| `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
-> **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若系统提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性后再启动即可：
+> **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:
 > ```bash
-> xattr -dr com.apple.quarantine /Applications/MyIsland.app
+> xattr -dr com.apple.quarantine /Applications/BrimPod.app
 > ```
 
-版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
-## 核心特性
+## Key Features
 
-- **免 UAC 弹窗管理员开机自启（Windows，v1.3.7 新增）**：
-  - 安装包默认安装至 `C:\Program Files\MyIsland` 并默认配置任务计划程序 XML（`ONLOGON` + `HighestAvailable`），关闭笔记本「电池供电禁止启动 / 拔电源强杀」与「72 小时运行限时」，设为 `Priority=4` 正常进程与 I/O 优先级
-  - 启用后每次开机、以及平时手动双击桌面/开始菜单图标均**免 UAC 弹窗直接以管理员身份启动**（直接读取 CPU/GPU/SSD 温度，告别每次手动切换）；便携版置于独立目录开启管理员自启时自动加固仅管理员可写 NTFS ACL，严防本地提权
+- **4-Language Live UI (`English` / `简体中文` / `日本語` / `繁體中文`)**:
+  - Automatically follows your OS language (`auto`) and supports instant, zero-restart hot-switching from Settings or the tray/menu bar menu without modifying user clipboard or media text.
 
-- **统一 Bento 视觉、灵动瞬态通知与全屏游戏秒隐**：
-  - **收起态灵动瞬态通知（Live Activity）**：音量调节、切歌、无线外设低电量（`≤20%`）、本机低电/高温及 AI 额度触及 `90%` 预警时，胶囊（含迷你小形象态）自动弹簧撑开展示瞬态通知并在到期后平滑回弹
-  - **全屏游戏 `<16ms` 瞬时隐藏**：Windows 接入 `SetWinEventHook` 实时捕获前台切换，精准识别独占全屏与带 `SW_MAXIMIZE` 的 DX12 / Unity / Unreal 无边框全屏游戏，切入游戏秒隐且后台零悬停打扰
-  - **全界面 Bento & Fluent 主题化**：展开面板（监控 / 额度 / 媒体 24 段频谱与黑胶 / 剪贴板·文件 / 设备电量 / 控制）、设置中心及所有右键菜单、二级对话框统一圆角主题化
+- **UAC-Free Administrator Auto-Start (Windows)**:
+  - Registers a Task Scheduler XML task (`ONLOGON` + `HighestAvailable`) with laptop battery restrictions disabled, 72-hour execution cap removed, and `Priority=4` normal CPU/I/O priority.
+  - Launches elevated automatically both at Windows login and when double-clicking the desktop/Start Menu shortcut—no UAC prompts, no manual switching, and protected by strict Admin-only NTFS ACL verification.
 
-- **AI 开发工具额度与本地 Token 统计（Windows & macOS 双端完整支持）**：
-  - 覆盖 9 大工具：Claude Code、Codex、Kimi（Kimi Code / Kimi Code API / Kimi 开放平台）、OpenCode（含 OpenCode Go）、Antigravity（桌面/IDE 检测 + 可选 `agy` CLI）、Qoder / Qoder CN、WorkBuddy / WorkBuddy AI、MiniMax Code、ZCode
-  - 展开面板提供「额度」页（每页最多 4 列并排、滚轮翻页、按模型拆解今日/7日/30日明细与占比条），收起态提供独立 `AI 额度` 胶囊（单环或 2~3 层同心嵌套环、已用/剩余切换、首字母标识）
-  - 严格按需省电模式：仅在查看 `AI 额度` 胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台轮询；凭据经 Windows DPAPI / macOS Keychain 加密保存，绝不写入 `settings.json`
+- **Live Activity Morphing & `<16ms` Fullscreen Game Auto-Hide**:
+  - **Live Activity Notifications**: Smoothly springs open from any collapsed view (including Mini Pet) on volume changes, track switches, low peripheral battery (`≤20%`), host thermal/battery alerts, and AI quota `≥90%` warnings.
+  - **Instant Game Auto-Hide**: Driven by `SetWinEventHook` on Windows with borderless `SW_MAXIMIZE` DX12/Unity/Unreal game detection—hides in `<16ms` with zero background hover wakeups.
 
-- **双端统一悬浮胶囊与多彩迷你小形象**：
-  - `combo` 复合胶囊与 Mac 视觉 1:1 对齐：`时间 | (C)CPU% (M)MEM% (G)GPU% (D)DISK% | (C)CPU° (G)GPU° (D)SSD° (B)BATT%⚡ | ↓ ↑`
-  - 统一三档温度配色：`≤60°C` 绿色（`#2FD06B`）、`60°C–90°C` 黄色（`#F5C242`）、`≥90°C` 红色（`#FF453A`）
-  - 支持 10 套收起态视图（时间胶囊 / 信息胶囊 / 仪表盘 / AI 额度 / 媒体律动 / 小形象 / 系统读数 / 设备电量 / 剪贴板 / 活动窗口）滚轮切换与自动轮换
-  - **8 款小形象 × 9 套多彩配色**：支持经典双眼、独眼、猫咪、机器人、幽灵、史莱姆、柴犬、兔子及 9 套主题色（含浅色底对比度自适应），支持自定义轮换时长与「长期小形象，鼠标移入展开信息」模式
+- **AI Coding Tool Quota & Local Token Accounting (Windows & macOS)**:
+  - Covers **9 AI tools**: Claude Code, Codex, Kimi (Kimi Code / API / Open Platform), OpenCode (incl. OpenCode Go), Antigravity (IDE + optional `agy` CLI), Qoder / Qoder CN, WorkBuddy, MiniMax Code, and ZCode.
+  - Up to 4 side-by-side Bento columns per page with per-model Today / 7d / 30d token & USD cost breakdowns, plus a dedicated collapsed `AI Quota` capsule with up to 3 nested concentric rings.
+  - Strictly on-demand polling (only refreshes when viewing the AI capsule or tab, 3-minute cooldown, zero background traffic); credentials encrypted via Windows DPAPI or macOS Keychain.
 
-- **工业级硬件监控与效率组件**：
-  - `ThermalSensorGuard` + `HardwareProbeGuard`：异常值过滤、`Distance to TjMax` 自动排除、多核/单核优先级仲裁、历史回退保护、`WriteThrough` 崩溃探测自动拉黑恢复，以及系统休眠唤醒（`PowerModes.Resume`）自动恢复
-  - **高刷动效与智能防误触**：`AnalyticSpring` 解析阻尼弹簧与「容器先于内容」`MotionCoupling` 耦合曲线；Windows 活跃态动态挂接 `CompositionTarget.Rendering` 高刷帧循环；macOS 120Hz ProMotion 帧节奏与横向橡皮筋切换
-  - **媒体控制与在线同步歌词**：Windows SMTC / macOS Apple Music & Spotify 播放控制、封面氛围光晕、LRCLIB 在线同步歌词、1.5s 切歌防抖与进度条点击/拖拽 Seek
-  - **2.4GHz HID 无线外设与只读 JSON 插件**：内置电池 + 原生蓝牙/BLE GATT + `HidPeripheralProtocol` 2.4G/USB 外设电量引擎（Logitech / Razer / Rapoo / ATK / VGN / WOBKEY / MCHOSE / Corsair / SteelSeries / HyperX / DualSense 等）与 `JsonPluginEngine`（`apiVersion: 1`）只读卡片扩展
-  - **按需检查更新与低占用**：设置中心支持手动点击查询官方 GitHub 最新版本（平时零后台请求）；收起静止时分层窗口紧包胶囊，实测数据见 [PERF.md](PERF.md)
+- **Unified Capsules, Hardware Telemetry & Studio Efficiency Deck**:
+  - **10 Collapsed Views** (Time, Info Combo, Dashboard, AI Quota, Media Wave, Mini Pet, System Stats, Battery, Clipboard, Active Window) + **8 Mini Pet Styles × 9 Color Themes**.
+  - **Hardware Guardrails**: Microsoft-signed [PawnIO](https://pawnio.eu/) driver integration on Windows (Win11 Core Isolation compatible), `ThermalSensorGuard` outlier/TjMax filtering, crash-proof probe guard, and sleep/resume recovery.
+  - **Studio Media & 2.4GHz HID Battery**: Windows SMTC / macOS Apple Music & Spotify controls, radial artwork aura, 24-bar audio spectrum, LRCLIB synced lyrics, clipboard workbench + file drop tray, macOS external monitor DDC/CI brightness/contrast control, and wireless battery reporting for Logitech, Razer, Rapoo, ATK/VGN, WOBKEY, MCHOSE, Corsair, SteelSeries, HyperX, DualSense, and Bluetooth LE devices.
 
-## 目录结构
+## Repository Layout
 
 ```text
 ├── src/
-│   ├── Island.Core/       跨平台监控模型、三态 Reading<T>、ThermalSensorGuard、帧调度决策
-│   ├── Island.Native/     Windows PDH / NVMe / powrprof / 进程快照 / 全屏检测底层采样
-│   ├── Island.App/        Windows WPF 主应用（.NET 8）
-│   └── Island.Avalonia/   macOS Avalonia 11 主应用（含显示器控制与原生工具桥接）
-├── tests/Island.Tests/    零依赖单元测试套件（262 项断言）
-├── packaging/             Windows 便携包 / 交叉构建脚本与 macOS .app 打包脚本
-├── installer/             Windows Inno Setup 安装包脚本（MyIsland.iss）
-├── tools/                 macOS 原生辅助工具源码、图标生成工具、性能采样脚本 perf-sample.ps1
-└── branding/              产品图标与品牌资源
+│   ├── Island.Core/       Shared models, Reading<T>, ThermalSensorGuard, AiQuotaEngine, I18n, UpdateChecker
+│   ├── Island.Native/     Windows PDH, NVMe IOCTL, powrprof, WinEvent & fullscreen classification
+│   ├── Island.App/        Windows WPF application (.NET 8)
+│   └── Island.Avalonia/   macOS Avalonia 11 application + DDC/CI display engine
+├── tests/Island.Tests/    Zero-dependency unit test suite (270+ assertions)
+├── packaging/             Windows portable scripts & macOS BrimPod.app packaging scripts
+├── installer/             Windows Inno Setup script
+├── tools/                 macOS native Swift/ObjC probes & performance sampling script
+└── branding/              Vector logos & icons
 ```
 
-## 快速构建与测试
+## Build & Test
 
-需要 **.NET 8 SDK**。
-
-### Windows
+Requires **.NET 8 SDK**.
 
 ```powershell
-# 编译完整解决方案（0 警告 0 错误）
+# Build entire solution (0 warnings, 0 errors)
 dotnet build Island.sln -c Release
 
-# 运行单元测试（262 项断言）
+# Run unit test suite
 dotnet run --project tests/Island.Tests -c Release
 
-# 发布 Windows 自包含产物
+# Publish self-contained Windows x64 binaries
 dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained true
-
-# 性能采样（先退出正在运行的 MyIsland）
-powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe publish\win-x64\Island.App.exe
 ```
 
-### macOS（Apple Silicon）
-
-详细步骤与原生工具编译说明见 [README-Mac.md](README-Mac.md)：
+For macOS (`Apple Silicon`):
 
 ```bash
-bash packaging/macos/publish.sh
-bash packaging/macos/make-app.sh
+bash packaging/macos/publish.sh publish/osx-arm64
+bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
 ```
 
-## 安全与许可
+## Security, Privacy & License
 
-- 本项目**不包含也不分发**任何未签名内核驱动（如 `inpoutx64.dll`），Windows 传感器底层依赖微软签名的 [PawnIO](https://pawnio.eu/) 驱动。
-- 全部监控数据本地采集，不上传任何本机数据。会联网的只有以下五处：
-  - 天气：Open-Meteo 天气与地理编码；未指定城市时，先用 IP 定位服务（freeipapi.com / ipapi.co / ipinfo.io / ipwho.is，依次回退）估算所在城市。在设置中指定城市即可不走 IP 定位；
-  - 在线歌词：LRCLIB，按当前播放的曲目查询；
-  - 网络延迟：展开监控页期间每 3 秒 ping 一次 `223.5.5.5`；
-  - AI 额度与公开单价（仅在查看「AI 额度」胶囊或展开「额度」页时按需触发，离开零请求）：仅向对应工具官方 HTTPS 域名查询配额，并每日最多静默同步一次 OpenRouter 公开模型价格目录（`openrouter.ai/api/v1/models`）。API 密钥与浏览器登录凭据仅经 Windows DPAPI / macOS Keychain 本机加密保存，绝不写入 `settings.json`；
-  - 按需检查更新：仅在设置中心手动点击「检查更新」时请求 GitHub 官方 Releases 接口（`api.github.com/repos/nightcat7788/MyIsland/releases/latest`），平时零后台请求。
-- 第三方开源组件许可声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
-- 本项目基于 [MIT License](LICENSE) 开源。
+- **No Unsigned Kernel Drivers**: BrimPod never bundles unsigned kernel drivers (such as `inpoutx64.dll`). Windows CPU thermal sensors rely on the Microsoft-signed [PawnIO](https://pawnio.eu/) driver.
+- **Zero Telemetry**: All hardware metrics, clipboard history, peripheral battery levels, and local AI session logs stay strictly on your machine. Network access occurs in only five places:
+  1. **Weather**: Open-Meteo weather/geocoding (with IP city fallback via `freeipapi.com` / `ipapi.co` / `ipinfo.io` / `ipwho.is` only when no city is configured);
+  2. **Synced Lyrics**: LRCLIB lookup for the currently playing track;
+  3. **Latency Ping**: ICMP/ping to `223.5.5.5` every 3s only while the Monitor tab is open;
+  4. **AI Quota & Pricing** *(strictly on-demand when viewing the AI Quota capsule or tab)*: HTTPS requests to each configured tool's official domain plus at most once-daily public pricing sync from `openrouter.ai/api/v1/models`;
+  5. **Update Check** *(manual click only)*: `api.github.com/repos/nightcat7788/BrimPod/releases/latest`.
+- Third-party open-source notices: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Licensed under the [MIT License](LICENSE).
 
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-- **Committers & Reviewers**: Repository maintainers of `nightcat7788/MyIsland`.
+- **Committers & Reviewers**: Repository maintainers of `nightcat7788/BrimPod`.
 - **Approvers**: Project owners approving release tags (`v*`) built reproducibly via GitHub Actions (`.github/workflows/release.yml`).
-- **Privacy**: MyIsland does not collect, transmit, or share any personal data or telemetry. All hardware monitoring, peripheral battery readings, and local AI session token accounting run strictly locally on the user's machine. The only network requests are weather (Open-Meteo forecast/geocoding, plus IP-based city lookup via freeipapi.com / ipapi.co / ipinfo.io / ipwho.is when no city is configured), synced lyrics lookups for the currently playing track (LRCLIB), a latency ping to `223.5.5.5` while the monitor page is open, strictly on-demand HTTPS quota queries to each configured AI tool's official domain plus a daily public model pricing catalog sync (`openrouter.ai/api/v1/models`) when viewing the AI Quota capsule or tab, and a manual on-demand version check against GitHub Releases (`api.github.com/repos/nightcat7788/MyIsland/releases/latest`) only when clicking "Check for Updates". Credentials are stored encrypted locally via Windows DPAPI or macOS Keychain and never saved in plaintext.
+- **Privacy**: BrimPod does not collect, transmit, or share any personal data or telemetry. All hardware monitoring, peripheral battery readings, and local AI session token accounting run strictly locally on the user's machine. The only network requests are weather (Open-Meteo forecast/geocoding, plus IP-based city lookup when no city is configured), synced lyrics lookups for the currently playing track (LRCLIB), a latency ping to `223.5.5.5` while the monitor page is open, strictly on-demand HTTPS quota queries to each configured AI tool's official domain plus a daily public model pricing catalog sync (`openrouter.ai/api/v1/models`) when viewing the AI Quota capsule or tab, and a manual on-demand version check against GitHub Releases when clicking "Check for Updates". Credentials are stored encrypted locally via Windows DPAPI or macOS Keychain and never saved in plaintext.

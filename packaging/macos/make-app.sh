@@ -23,8 +23,8 @@ BUILD_NUM=$((BUILD_NUM + 1))
 echo "$BUILD_NUM" > "$BUILD_NUM_FILE"
 echo "==> 版本 $VERSION · 构建号 $BUILD_NUM"
 
-APP="$OUT/MyIsland.app"
-rm -rf "$APP"
+APP="$OUT/BrimPod.app"
+rm -rf "$APP" "$OUT/MyIsland.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # 显示器与温度原生工具：强制从源码重新编译，保证协议一致
@@ -73,4 +73,4 @@ codesign --verify --deep --strict "$APP"
 echo "[ok] codesign 校验通过"
 
 echo "已生成：$APP"
-echo "安装：cp -R \"$APP\" /Applications/ && open -a MyIsland"
+echo "安装：cp -R \"$APP\" /Applications/ && open -a BrimPod"
