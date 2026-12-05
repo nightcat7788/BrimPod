@@ -1,8 +1,8 @@
 MyIsland 源码包说明
 ====================
 
-【版本】1.2.0 · 版本号集中定义在 Directory.Build.props。
-        改版本号需同步四处：Directory.Build.props / packaging/macos/Info.plist / packaging/macos/make-app.sh / installer/MyIsland.iss
+【版本】1.3.7 · 版本号集中定义在 Directory.Build.props。
+        改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / src/Island.Core/Monitoring/AiQuotaEngine.cs / README.md / CHANGELOG.md
         第三方开源许可声明集中维护于 THIRD-PARTY-NOTICES.txt。
 
 【结构】
@@ -65,7 +65,7 @@ MyIsland/
 【运行】
 普通：直接跑 publish 输出的 Island.App.exe（或分发目录的 Island.App.exe）
 WDAC 机器：pwsh -NoProfile -File run.ps1
-要温度（CPU/SSD）：以管理员启动（start-admin.ps1 或托盘菜单"以管理员重启"）
+要温度与免 UAC 自启：使用 MyIsland-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），或在设置中心「系统」页开启「管理员权限自启（免 UAC 弹窗）」
 
 【温度链路说明（ThermalService）】
 - 常规路径：LibreHardwareMonitor + PawnIO 驱动（微软签名，需管理员）→ 读不到再退 WMI 热区 → 都没有显示 "--"

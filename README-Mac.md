@@ -11,21 +11,11 @@ Windows 灵动岛 MyIsland 的 Mac 版本，基于 Avalonia 11 自绘界面。�
 需要：**Apple Silicon Mac**、macOS 13+、Xcode 命令行工具、.NET 8 SDK。
 
 ```bash
-cd 源码/MyIsland
+cd MyIsland
 
-# 0) 只编译（0 警告 0 错误是硬要求）
-dotnet build src/Island.Avalonia/Island.Avalonia.csproj -c Release
-
-# 1) 编译温度探针 —— 必须手动做。csproj 只负责"拷贝这个二进制"，不负责编译它
-( cd tools/thermal-probe && clang -O2 -framework IOKit -framework CoreFoundation -o island-thermal thermal.m )
-
-# 2) 发布到 publish/osx-arm64/
-#    csproj 的 BuildDisplayTools target 会自动编译 ddc-helper / screen-guardian / island-screens
-dotnet publish src/Island.Avalonia/Island.Avalonia.csproj \
-  -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o publish/osx-arm64
-
-# 3) 组装 .app + 图标 + Info.plist + 临时签名
-bash packaging/macos/make-app.sh
+# 一键发布 + 编译全部 7 个原生辅助工具 + 组装 MyIsland.app（含临时签名校验）
+bash packaging/macos/publish.sh publish/osx-arm64
+bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
 # → publish/osx-arm64/MyIsland.app
 ```
 
@@ -92,7 +82,7 @@ bash packaging/macos/make-app.sh
 
 - 采样失败保留上一帧，绝不让后台线程崩掉进程；
 - 读不到的数据显示 `--` 或"不支持"，**绝不伪造**（包括不画假的 0%）；
-- 全部监控数据本地采集，不上传本机数据。联网仅限：天气（Open-Meteo；未指定城市时先用 IP 定位服务估算城市）与在线歌词（LRCLIB，按当前播放曲目查询）。
+- 全部监控数据本地采集，不上传本机数据。联网仅限：天气（Open-Meteo；未指定城市时先用 IP 定位服务估算城市）、在线歌词（LRCLIB）、按需查看时的 AI 额度与模型公开单价、以及设置中心手动点击「检查更新」时的 GitHub Releases 查询。
 
 显示器控制额外几条（移植 LunarCN 时学到的，改动前务必读）：
 
