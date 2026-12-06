@@ -18,7 +18,9 @@ public static class Samplers
 {
     public static ISampler Create(int intervalMs) =>
         OperatingSystem.IsMacOS() ? new MacSampler(intervalMs)
+#if !MACOS_ONLY
         : OperatingSystem.IsWindows() ? new WinSampler(intervalMs)
+#endif
         : new NullSampler();
 }
 
@@ -29,6 +31,7 @@ internal sealed class NullSampler : ISampler
     public void Dispose() { }
 }
 
+#if !MACOS_ONLY
 /// <summary>Windows：直接复用 Island.Native.SystemMonitor（PDH 全套）+ WMI 电池 + LHM 温度。</summary>
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 public sealed class WinSampler : ISampler
@@ -111,6 +114,7 @@ public sealed class WinSampler : ISampler
     public void Start() => _inner.Start();
     public void Dispose() { _inner.Dispose(); _thermal.Dispose(); }
 }
+#endif
 
 /// <summary>
 /// macOS 采样器：
@@ -156,9 +160,10 @@ public sealed class MacSampler : ISampler
         _disposed = true;
         _timer.Stop();
         _timer.Dispose();
+        StopThermalDaemon();
     }
 
-    private SamplerDemand _demand = SamplerDemand.Collapsed;
+    private volatile SamplerDemand _demand = SamplerDemand.Collapsed;
     public void SetDemand(SamplerDemand demand) => _demand = demand;
 
     private void Sample()
@@ -232,12 +237,81 @@ public sealed class MacSampler : ISampler
 
     // ---------- 温度数值（IOHID 温度传感器；随包 island-thermal 探针，无 root） ----------
     // macOS 27.2 实测：SMC/IOReport/PMU UserClient 全部关闭，但 IOHID 温度传感器通道可用
-    // （macmon/Stats 同款）。探针走 IOHIDServiceClientCopyEvent，输出 "CPU=x GPU=x SSD=x"。
-    // 3 秒一采（子进程约 80ms）。传感器名映射见 tools/thermal-probe/thermal.m。
+    // （macmon/Stats 同款）。采用常驻 --serve 模式：首次扫描缓存 SMC 浮点键，后续每轮仅
+    // 经 stdin/stdout 问答（<2ms，~10 次内核调用），彻底消除每 3s fork/exec 与 2000+ SMC 键遍历。
     private Temps _temps = Temps.NotRequested;
     private DateTime _tempChecked = DateTime.MinValue;
     private string? _thermalProbePath;
     private string _tempError = "";
+    private readonly object _thermalGate = new();
+    private System.Diagnostics.Process? _thermalProc;
+
+    private void StopThermalDaemon()
+    {
+        System.Diagnostics.Process? p;
+        lock (_thermalGate)
+        {
+            p = _thermalProc;
+            _thermalProc = null;
+        }
+        if (p is null) return;
+        try { p.StandardInput.WriteLine("q"); p.StandardInput.Flush(); } catch { }
+        try { if (!p.HasExited && !p.WaitForExit(300)) { p.Kill(entireProcessTree: true); p.WaitForExit(300); } } catch { }
+        try { p.Dispose(); } catch { }
+    }
+
+    private string? QueryThermalDaemon(string probePath)
+    {
+        lock (_thermalGate)
+        {
+            if (_disposed) return null;
+            if (_thermalProc is null || _thermalProc.HasExited)
+            {
+                if (_thermalProc is not null)
+                {
+                    try { _thermalProc.Dispose(); } catch { }
+                    _thermalProc = null;
+                }
+                var psi = new System.Diagnostics.ProcessStartInfo(probePath)
+                {
+                    CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                psi.ArgumentList.Add("--serve");
+                var p = System.Diagnostics.Process.Start(psi);
+                if (p is null) return null;
+                // 异步排空 stderr，防管道阻塞
+                _ = Task.Run(async () => { try { await p.StandardError.ReadToEndAsync(); } catch { } });
+                _thermalProc = p;
+            }
+            try
+            {
+                _thermalProc.StandardInput.WriteLine();
+                _thermalProc.StandardInput.Flush();
+                var readTask = _thermalProc.StandardOutput.ReadLineAsync();
+                if (!readTask.Wait(1500))
+                {
+                    var stale = _thermalProc;
+                    _thermalProc = null;
+                    try { stale.Kill(entireProcessTree: true); stale.WaitForExit(300); } catch { }
+                    try { stale.Dispose(); } catch { }
+                    return null;
+                }
+                return readTask.Result;
+            }
+            catch
+            {
+                var broken = _thermalProc;
+                _thermalProc = null;
+                if (broken is not null)
+                {
+                    try { broken.Kill(entireProcessTree: true); broken.WaitForExit(300); } catch { }
+                    try { broken.Dispose(); } catch { }
+                }
+                return null;
+            }
+        }
+    }
 
     private Temps SampleTemps(double intervalSec = 3)
     {
@@ -256,24 +330,7 @@ public sealed class MacSampler : ISampler
                     return _temps = UnavailableTemps(_tempError);
                 }
             }
-            var psi = new System.Diagnostics.ProcessStartInfo(_thermalProbePath)
-            {
-                CreateNoWindow = true, UseShellExecute = false,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            };
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) { _tempChecked = DateTime.Now; return _temps = UnavailableTemps("探针无法启动"); }
-            // stderr 必须异步排空：探针若向 stderr 写超过管道缓冲(~4KB)会阻塞，导致永远超时。
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            bool exited = p.WaitForExit(1500);
-            if (!exited)
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
-                p.WaitForExit(500);   // Kill 后必须二次等待：回收进程 + 关闭 stdout 管道
-            }
-            string line = outTask.Wait(500) ? outTask.Result : "";
-            errTask.Wait(100);        // 排空 stderr，避免管道残留；内容不用于解析
+            string line = QueryThermalDaemon(_thermalProbePath) ?? "";
             // 解析 "CPU=48.4 GPU=60.1 SSD=32.0"
             double? cpu = ParseTempField(line, "CPU=");
             double? gpu = ParseTempField(line, "GPU=");
@@ -284,12 +341,11 @@ public sealed class MacSampler : ISampler
                     cpu is { } c ? Reading<double>.Of(c) : Reading<double>.Unavailable("传感器无 CPU 读数"),
                     gpu is { } g ? Reading<double>.Of(g) : Reading<double>.Unavailable("传感器无 GPU 读数"),
                     ssd is { } s ? Reading<double>.Of(s) : Reading<double>.Unavailable("传感器无 SSD 读数"));
-                _tempChecked = DateTime.Now;   // 只在成功时更新时间戳，失败后 3 秒内可重试
+                _tempChecked = DateTime.Now;
             }
             else
             {
-                string err = errTask.IsCompleted ? errTask.Result.Trim() : "";
-                _tempError = string.IsNullOrEmpty(line) ? (string.IsNullOrEmpty(err) ? "探针无输出" : err.Split('\n')[0]) : "输出无法解析";
+                _tempError = string.IsNullOrEmpty(line) ? "探针无输出" : "输出无法解析";
                 _temps = UnavailableTemps(_tempError);
             }
         }
@@ -650,29 +706,38 @@ public sealed class MacSampler : ISampler
     [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
     private static extern void CFRelease(IntPtr cf);
 
-    // 缓存 mach_host_self() 句柄与页大小：每次调用 mach_host_self() 都会递增内核 Mach port send-right 引用计数，
-    // 若不缓存在每秒多次采样下会造成内核端口泄漏。
+    // 缓存 mach_host_self() 句柄、页大小与总内存字节数：避免每秒重复 sysctl 与非托管堆分配
     private static readonly uint HostPort = mach_host_self();
     private static readonly uint CachedPageSize = InitPageSize();
+    private static readonly ulong CachedMemSize = InitMemSize();
     private static uint InitPageSize()
     {
         try { return host_page_size(HostPort, out uint ps) == 0 && ps > 0 ? ps : 16384u; }
         catch { return 16384u; }
     }
-
-    // ---------- CPU：host_statistics(HOST_CPU_LOAD_INFO=3)，4×u32 ----------
-    private Reading<double> SampleCpu()
+    private static ulong InitMemSize()
     {
-        var buf = Marshal.AllocHGlobal(16);
         try
         {
+            IntPtr len = (IntPtr)8;
+            return sysctlbyname("hw.memsize", out ulong m, ref len, IntPtr.Zero, (IntPtr)0) == 0 ? m : 0;
+        }
+        catch { return 0; }
+    }
+
+    // ---------- CPU：host_statistics(HOST_CPU_LOAD_INFO=3)，4×u32（stackalloc 零堆分配） ----------
+    private unsafe Reading<double> SampleCpu()
+    {
+        try
+        {
+            uint* buf = stackalloc uint[4];
             int count = 4;   // HOST_CPU_LOAD_INFO_COUNT
-            int kr = host_statistics(HostPort, 3, buf, ref count);
+            int kr = host_statistics(HostPort, 3, (IntPtr)buf, ref count);
             if (kr != 0) return Reading<double>.Unavailable($"host_statistics 失败（kr={kr}）");
-            uint user = (uint)Marshal.ReadInt32(buf, 0);
-            uint system = (uint)Marshal.ReadInt32(buf, 4);
-            uint idle = (uint)Marshal.ReadInt32(buf, 8);
-            uint nice = (uint)Marshal.ReadInt32(buf, 12);
+            uint user = buf[0];
+            uint system = buf[1];
+            uint idle = buf[2];
+            uint nice = buf[3];
             if (!_cpuInit)
             {
                 _lastCpuUser = user; _lastCpuSystem = system; _lastCpuIdle = idle; _lastCpuNice = nice;
@@ -690,37 +755,29 @@ public sealed class MacSampler : ISampler
             return Reading<double>.Of(Math.Clamp((total - dIdle) * 100.0 / total, 0, 100));
         }
         catch (Exception ex) { return Reading<double>.Unavailable(ex.Message); }
-        finally { Marshal.FreeHGlobal(buf); }
     }
 
-    // ---------- 内存：HOST_VM_INFO64=4（vm_statistics64_data_t） ----------
-    private (Reading<double> pct, double used, double total) SampleMemory()
+    // ---------- 内存：HOST_VM_INFO64=4（vm_statistics64_data_t，stackalloc 零堆分配） ----------
+    private unsafe (Reading<double> pct, double used, double total) SampleMemory()
     {
-        var buf = Marshal.AllocHGlobal(256);
         try
         {
+            uint* buf = stackalloc uint[64];
             int count = 64;   // 256 / 4：足够覆盖 160 字节的 vm_statistics64_data_t
-            int kr = host_statistics64(HostPort, 4, buf, ref count);
+            int kr = host_statistics64(HostPort, 4, (IntPtr)buf, ref count);
             if (kr != 0) return (Reading<double>.Unavailable($"host_statistics64 失败（kr={kr}）"), 0, 0);
             uint pageSize = CachedPageSize;
-            ulong active = (uint)Marshal.ReadInt32(buf, 4);
-            ulong wire = (uint)Marshal.ReadInt32(buf, 12);
+            ulong active = buf[1]; // offset 4
+            ulong wire = buf[3];   // offset 12
             double usedGb = (active + wire) * (double)pageSize / 1073741824.0;
 
-            ulong memsize = 0;
-            try
-            {
-                IntPtr len = (IntPtr)8;
-                if (sysctlbyname("hw.memsize", out memsize, ref len, IntPtr.Zero, (IntPtr)0) != 0) memsize = 0;
-            }
-            catch { /* sysctl 缺失：总量按 0 处理 */ }
+            ulong memsize = CachedMemSize;
             double totalGb = memsize / 1073741824.0;
             if (totalGb <= 0) return (Reading<double>.Unavailable("hw.memsize 读取失败"), usedGb, 0);
             double pct = Math.Clamp(usedGb / totalGb * 100, 0, 100);
             return (Reading<double>.Of(pct), usedGb, totalGb);
         }
         catch (Exception ex) { return (Reading<double>.Unavailable(ex.Message), 0, 0); }
-        finally { Marshal.FreeHGlobal(buf); }
     }
 
     // ---------- 网速：.NET NetworkInterface 差分（与 Windows 版同口径） ----------
@@ -759,36 +816,26 @@ public sealed class MacSampler : ISampler
     [DllImport("libSystem.dylib")] private static extern int host_statistics64(uint host, int flavor, IntPtr info, ref int count);
     [DllImport("libSystem.dylib")] private static extern int host_statistics(uint host, int flavor, IntPtr info, ref int count);
 
-    // ---------- 磁盘：statfs("/System/Volumes/Data")（无子进程） ----------
-    [DllImport("libSystem.dylib", EntryPoint = "statfs", SetLastError = true)]
-    private static extern int statfs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte[] buf);
-
     private DateTime _diskChecked = DateTime.MinValue;
     private Reading<double> _disk = Reading<double>.NotRequested;
     private double _driveUsedGB, _driveTotalGB;
 
-    /// <summary>根卷用量百分比与容量（GB）；30 秒一采。</summary>
+    /// <summary>根卷用量百分比与容量（GB）；30 秒一采，兼容 arm64 / x64。</summary>
     private Reading<double> SampleDisk()
     {
         if ((DateTime.Now - _diskChecked).TotalSeconds < 30) return _disk;
         _diskChecked = DateTime.Now;
         try
         {
-            var buf = new byte[4096];   // struct statfs 在 arm64 为 ~2168 字节，留足
-            int r = statfs("/System/Volumes/Data", buf);
-            if (r != 0) r = statfs("/", buf);
-            if (r != 0) { _disk = Reading<double>.Unavailable($"statfs 失败（errno={Marshal.GetLastWin32Error()}）"); return _disk; }
-            uint bsize = BitConverter.ToUInt32(buf, 0);
-            ulong blocks = BitConverter.ToUInt64(buf, 8);
-            ulong bfree = BitConverter.ToUInt64(buf, 16);
-            if (blocks == 0) { _disk = Reading<double>.Unavailable("statfs 返回 0 块"); return _disk; }
-            ulong used = blocks >= bfree ? blocks - bfree : 0;
-            if (bsize > 0)
-            {
-                _driveTotalGB = blocks * (double)bsize / 1073741824.0;
-                _driveUsedGB = used * (double)bsize / 1073741824.0;
-            }
-            _disk = Reading<double>.Of(Math.Clamp(used * 100.0 / blocks, 0, 100));
+            string mount = Directory.Exists("/System/Volumes/Data") ? "/System/Volumes/Data" : "/";
+            var di = new DriveInfo(mount);
+            long totalBytes = di.TotalSize;
+            long freeBytes = di.TotalFreeSpace;
+            if (totalBytes <= 0) { _disk = Reading<double>.Unavailable("磁盘容量返回 0"); return _disk; }
+            long usedBytes = totalBytes >= freeBytes ? totalBytes - freeBytes : 0;
+            _driveTotalGB = totalBytes / 1073741824.0;
+            _driveUsedGB = usedBytes / 1073741824.0;
+            _disk = Reading<double>.Of(Math.Clamp(usedBytes * 100.0 / totalBytes, 0, 100));
         }
         catch (Exception ex) { _disk = Reading<double>.Unavailable(ex.Message); }
         return _disk;

@@ -96,8 +96,17 @@ public sealed class MacSecretStore : ISecretStore
             foreach (string a in args) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi);
             if (p is null) return (false, "");
-            string output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(3000);
+            // 并发排空 stdout/stderr 并严格校验 WaitForExit 超时，防止 Keychain 弹窗或 stderr 满管道死锁
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(3000))
+            {
+                try { p.Kill(true); } catch { }
+                try { p.WaitForExit(300); } catch { }
+                return (false, "");
+            }
+            string output = outTask.Wait(300) ? outTask.Result : "";
+            errTask.Wait(100);
             return (p.ExitCode == 0, output);
         }
         catch
@@ -114,8 +123,6 @@ public sealed class MacSecretStore : ISecretStore
         {
             if (OperatingSystem.IsMacOS())
             {
-                string profile = Path.Combine(Path.GetTempPath(), "MyIsland-Login-" + Guid.NewGuid().ToString("N")[..10]);
-                Directory.CreateDirectory(profile);
                 string[] browsers =
                 {
                     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -124,6 +131,8 @@ public sealed class MacSecretStore : ISecretStore
                 string? bin = browsers.FirstOrDefault(File.Exists);
                 if (bin is not null)
                 {
+                    string profile = Path.Combine(Path.GetTempPath(), "BrimPod-Login-" + Guid.NewGuid().ToString("N")[..10]);
+                    Directory.CreateDirectory(profile);
                     var psi = new ProcessStartInfo
                     {
                         FileName = bin,
@@ -144,11 +153,12 @@ public sealed class MacSecretStore : ISecretStore
                         });
                         return true;
                     }
+                    try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
                 }
-                Process.Start(new ProcessStartInfo("/usr/bin/open", url) { UseShellExecute = false });
+                using var openProc = Process.Start(new ProcessStartInfo("/usr/bin/open", url) { UseShellExecute = false });
                 return true;
             }
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            using var winProc = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             return true;
         }
         catch

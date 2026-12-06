@@ -107,6 +107,7 @@ public sealed class ClipboardHistory : IDisposable
     private DispatcherTimer? _timer;
     private string? _last;
     private byte[]? _lastImg;   // 上一张图片的引用（去重）
+    private long? _lastChangeCount; // macOS NSPasteboard.changeCount 缓存，未变时 O(1) 跳过
     private int _polling;
 
     private void TrimExcessLocked()
@@ -134,9 +135,18 @@ public sealed class ClipboardHistory : IDisposable
             if (System.Threading.Interlocked.CompareExchange(ref _polling, 1, 0) != 0) return;
             try
             {
+                // macOS 优化：先用 O(1) NSPasteboard.changeCount 判断剪贴板是否变化，
+                // 彻底避免截图留在剪贴板时每 1.5s 在 UI 线程重复拷贝高达 50MB 的图片字节。
+                long? cc = MacInterop.GetPasteboardChangeCount();
+                if (cc.HasValue)
+                {
+                    if (_lastChangeCount == cc.Value) return;
+                    _lastChangeCount = cc.Value;
+                }
+
                 var clip = top.Clipboard;
                 if (clip is null) return;
-                string? text = await clip.GetTextAsync();
+                // 先查格式再读内容：密码管理器标记 Concealed/Transient 时绝不触发延迟读取或 Handoff 拉取
                 try
                 {
                     var fmts = await clip.GetFormatsAsync();
@@ -153,13 +163,24 @@ public sealed class ClipboardHistory : IDisposable
                     if (imgFmt.Length > 0)
                     {
                         var data = await clip.GetDataAsync(imgFmt);
-                        byte[]? png = data switch
+                        byte[]? png;
+                        if (data is System.IO.MemoryStream ms2)
                         {
-                            System.IO.MemoryStream ms2 => ms2.ToArray(),
-                            byte[] b => b,
-                            global::Avalonia.Media.Imaging.Bitmap bmp => EncodePng(bmp),
-                            _ => null,
-                        };
+                            png = ms2.ToArray();
+                            ms2.Dispose();
+                        }
+                        else if (data is byte[] b)
+                        {
+                            png = b;
+                        }
+                        else if (data is global::Avalonia.Media.Imaging.Bitmap bmp)
+                        {
+                            using (bmp) png = EncodePng(bmp);
+                        }
+                        else
+                        {
+                            png = null;
+                        }
                         if (png is { Length: > 0 })
                         {
                             if (png.Length > 50_000_000) return;   // 50MB 上限
@@ -178,6 +199,7 @@ public sealed class ClipboardHistory : IDisposable
                     }
                 }
                 catch { /* 图片格式不认识就按文本走 */ }
+                string? text = await clip.GetTextAsync();
                 if (string.IsNullOrWhiteSpace(text) || text == _last) return;
                 _lastImg = null;   // 来了新文本，图片指纹作废
                 _last = text;

@@ -60,7 +60,9 @@ public sealed partial class IslandCanvas : Control
             Dirty = true;
             bool countChanged = _clips.Count != value.Count;
             _clips = value;
+            PruneClipThumbs(value);
             if (countChanged) ClipsCountChanged?.Invoke();
+            Dirtied?.Invoke();
         }
     }
     /// <summary>剪贴板条数变化（宿主据此重算展开面板高度）。</summary>
@@ -74,8 +76,24 @@ public sealed partial class IslandCanvas : Control
 
     /// <summary>脏标记：内容变了需要重绘。Frame_Tick 据此决定是否 InvalidateVisual（静止时零重绘）。</summary>
     public bool Dirty { get; set; } = true;
+    /// <summary>有新内容或交互标脏时触发，供宿主即时唤醒低频帧循环。</summary>
+    public event Action? Dirtied;
     /// <summary>标脏（替代散落各处的 InvalidateVisual 直调）。</summary>
-    public void MarkDirty() => Dirty = true;
+    public void MarkDirty() { Dirty = true; Dirtied?.Invoke(); }
+
+    /// <summary>释放窗口关闭时持有的全部原生位图资源。</summary>
+    public void DisposeResources()
+    {
+        foreach (var img in _clipThumbs.Values)
+        {
+            if (img is IDisposable disp) { try { disp.Dispose(); } catch { } }
+        }
+        _clipThumbs.Clear();
+        try { _mediaArtBmp?.Dispose(); } catch { }
+        _mediaArtBmp = null;
+        _mediaArtBytes = null;
+        RenderKit.DisposeBitmaps();
+    }
 
     /// <summary>屏幕页热区（绘制时记录）。键：屏幕Id。</summary>
     public Dictionary<uint, Rect> ScreenBrightnessBars { get; } = new();
@@ -243,11 +261,21 @@ public sealed partial class IslandCanvas : Control
     public int DraggingVcp { get; private set; }
     public uint DraggingScreen { get; private set; }
 
-    /// <summary>监控页：按下。命中「CPU / 内存」排序切换返回 true。</summary>
+    /// <summary>监控页：按下。命中「CPU / 内存」分段按钮时按点击左/右半区精准选择排序依据。</summary>
     public bool HandleMonitorPress(Point pos)
     {
         if (!IsExpanded || Page != "monitor") return false;
-        if (ProcessSortButton.Contains(pos)) { ProcessSortToggled?.Invoke(); return true; }
+        if (ProcessSortButton.Contains(pos))
+        {
+            bool wantMem = pos.X >= ProcessSortButton.X + ProcessSortButton.Width / 2;
+            if (ProcessListByMemory != wantMem)
+            {
+                ProcessListByMemory = wantMem;
+                MarkDirty();
+                ProcessSortToggled?.Invoke();
+            }
+            return true;
+        }
         return false;
     }
 
@@ -615,7 +643,7 @@ public sealed partial class IslandCanvas : Control
             dc.DrawRectangle(RenderKit.Faint(Colors.White, 0.035), null,
                 new RoundedRect(SafeRect(r.X + 1, r.Y + 1, ear, r.Height * 0.34), corner - 1));
             dc.DrawRectangle(RenderKit.Faint(Colors.White, 0.035), null,
-                new RoundedRect(SafeRect(nr - 1, r.Y + 1, ear, r.Height * 0.34), corner - 1));
+                new RoundedRect(SafeRect(r.Right - 1 - ear, r.Y + 1, ear, r.Height * 0.34), corner - 1));
         }
         return true;
     }
@@ -1252,7 +1280,7 @@ public sealed partial class IslandCanvas : Control
         if (hasBuiltinScreen || BuiltinOff)
         {
             double cy = y;
-            Card(cy, 38 + 2 + (Screens.Any(t => t.Builtin) ? rowH : 0) + 24 + cardPad);     // 先画底
+            Card(cy, cardPad + 38 + 2 + (hasBuiltinScreen ? rowH : 0) + 24 + cardPad);     // 先画底（含上下 cardPad，防按钮贴底边）
             double inner = CardHead(cy, Glyph.Laptop, BuiltinOff ? "内建屏（已关闭）" : "笔记本屏幕",
                 BuiltinOff
                     ? (BuiltinOffCountdown is { } c && c > 0 ? $"{c} 秒后自动恢复 · 不确认会自动打开" : "已保持关闭 · 退出或拔掉外接屏会自动恢复")
@@ -1339,8 +1367,7 @@ public sealed partial class IslandCanvas : Control
                     double lx = x + cardPad + iconBox + iconGap;
                     dc.DrawText(RenderKit.Text("自动亮度 · 跟随内建屏", 11, pal.Text), new Point(lx, ry + 4));
                     ScreenFollowToggles[s.Id] = Toggle(x + w - cardPad - 36, ry + 4, follow);
-                    // 跟随开启时手动亮度禁用（避免和自动调节打架）
-                    if (follow) ScreenBrightnessBars.Remove(s.Id);
+                    // 保留亮度滑块热区：用户手动拖动时宿主 OnSliderDragged 会自动关闭「跟随内建屏」，避免滑块看起来可拖却无响应
                     ry += rowH;
                 }
 
@@ -1782,19 +1809,19 @@ public sealed partial class IslandCanvas : Control
                 }
             }
 
-            // 多行文本：末尾标「+N 行」（BrimDeck 同款 —— 预览只显示第一行，
-            // 剩余行数用小字标出来，让人知道这条不止一行）。
+            // 右侧先画相对时间与删除 ×，再按剩余空间排布「+N 行」避免重叠
             double right = cx + colW;
+            var tm = RenderKit.Text(RelTime(c.At), 9.5, pal.TextTertiary);
+            double tmX = right - 20 - tm.WidthIncludingTrailingWhitespace;
+            dc.DrawText(tm, new Point(tmX, cy + 2));
             if (c.Lines > 1 && c.Kind != ClipKind.Image)
             {
                 var more = RenderKit.Text($"+{c.Lines - 1} 行", 9.5, pal.TextTertiary);
                 double mx = textStart + Math.Min(textW, TextWidth(c, textW)) + 6;
-                dc.DrawText(more, new Point(Math.Min(mx, right - 24 - more.WidthIncludingTrailingWhitespace), cy + 2));
+                double maxMoreX = tmX - 6 - more.WidthIncludingTrailingWhitespace;
+                if (maxMoreX > textStart + 24)
+                    dc.DrawText(more, new Point(Math.Min(mx, maxMoreX), cy + 2));
             }
-
-            // 右侧：相对时间（参考图同款）+ 删除 ×
-            var tm = RenderKit.Text(RelTime(c.At), 9.5, pal.TextTertiary);
-            dc.DrawText(tm, new Point(right - 20 - tm.WidthIncludingTrailingWhitespace, cy + 2));
             var del = RenderKit.Text("×", 12, pal.TextDim);
             dc.DrawText(del, new Point(right - 4, cy + 1));
             var delRect = SafeRect(right - 10, cy - 2, 16, rowH - 4).Intersect(clipViewport);
@@ -1850,6 +1877,43 @@ public sealed partial class IslandCanvas : Control
 
     private readonly Dictionary<ClipItem, global::Avalonia.Media.IImage> _clipThumbs = new();
 
+    /// <summary>剪贴板条目被删或清空后，立即释放并移除对应缩略图缓存（防止已删截图滞留内存）。</summary>
+    private void PruneClipThumbs(IReadOnlyList<ClipItem> current)
+    {
+        if (_clipThumbs.Count == 0) return;
+        if (current.Count == 0)
+        {
+            foreach (var img in _clipThumbs.Values)
+                if (img is IDisposable disp) { try { disp.Dispose(); } catch { } }
+            _clipThumbs.Clear();
+            return;
+        }
+        List<ClipItem>? stale = null;
+        foreach (var k in _clipThumbs.Keys)
+        {
+            bool keep = false;
+            for (int i = 0; i < current.Count; i++)
+            {
+                if (current[i].At == k.At && ReferenceEquals(current[i].Image, k.Image))
+                {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!keep) (stale ??= new List<ClipItem>()).Add(k);
+        }
+        if (stale is not null)
+        {
+            foreach (var k in stale)
+            {
+                if (_clipThumbs.Remove(k, out var oldImg) && oldImg is IDisposable disp)
+                {
+                    try { disp.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
     /// <summary>图片剪贴项的缩略图（解码一次缓存；ClipItem 是 record，按值相等）。</summary>
     private global::Avalonia.Media.IImage? GetClipThumb(ClipItem c)
     {
@@ -1894,8 +1958,7 @@ public sealed partial class IslandCanvas : Control
 
         // 菜单项：BrimDeck 右键菜单的精简版（macOS 无焦点浮窗里放太多项反而难用）
         var target = _clipMenuTarget >= 0 && _clipMenuTarget < Clips.Count ? Clips[_clipMenuTarget] : null;
-        bool pinned = target is not null && Clips.OfType<ClipItem>()
-            .Any(it => it.At == target.At && it.Text == target.Text && it.Pinned);
+        bool pinned = target?.Pinned == true;
         _clipMenuItems.Add(new ClipMenuItem("paste", "粘贴到当前窗口"));
         _clipMenuItems.Add(new ClipMenuItem("copy", "只复制不粘贴"));
         _clipMenuItems.Add(new ClipMenuItem("pin", pinned ? "取消常驻" : "标记常驻", pinned));
@@ -2105,8 +2168,7 @@ public sealed partial class IslandCanvas : Control
             return cy0 + 44;
         }
 
-        // 曲线用的暂存数组（避免每帧分配）
-        double[] _curveBuf = new double[96];
+        // 复用类级 _curveBuf，避免每帧分配 new double[96]
 
         // 一行读数：图标 + 标签 + 右对齐数值 + 进度条 +（可选）历史曲线
         // 图标 / 数值 / 进度条 / 曲线**同色**（资源色），和收起态保持一致（对齐 BrimDeck）。
@@ -2485,12 +2547,10 @@ public sealed partial class IslandCanvas : Control
                          ClipBox }
 
     /// <summary>在 (x,cy) 处画一枚 12×12 图标，返回其宽度（恒 12）。</summary>
+    private readonly double[] _curveBuf = new double[96];
     // ---- 图标预构建缓存（性能优化）----
-    // 之前每次 DrawIcon 都 new brush + new pen + new StreamGeometry + Open()，时钟视图一帧 9 次。
-    // 现在每个 (Glyph, Color) 只建一次：描边几何 + 填充几何都以 (0,0)-(12,12) 为基准，
-    // 绘制时 PushTransform 平移/缩放。Geometry 本身不可变，缓存安全。
-    private static readonly Dictionary<(Glyph, uint), (Geometry stroke, Geometry fill)> _iconCache = new();
-    private static readonly Dictionary<(Color, double), ImmutablePen> _iconPens = new();
+    // 几何与颜色无关，仅按 Glyph 缓存（总计约 25 项，永不膨胀），描边复用 RenderKit.PenOf。
+    private static readonly Dictionary<Glyph, (Geometry stroke, Geometry fill)> _iconCache = new();
 
 
     /// <summary>把一个图标的描边段和填充形状构建成两个独立 Geometry（基准 12×12）。
@@ -2738,15 +2798,6 @@ public sealed partial class IslandCanvas : Control
         return (stroke, fills);
     }
 
-    private static ImmutablePen IconPen(Color color, double scale)
-    {
-        // 笔宽随 scale 变化，按 (颜色, scale) 缓存；scale 实际只有 1.0 和少数几档
-        var k = (color, Math.Round(scale * 10) / 10);
-        if (_iconPens.TryGetValue(k, out var p)) return p;
-        p = new ImmutablePen(new ImmutableSolidColorBrush(color, 1.0, null), 1.3 * scale, null, PenLineCap.Round, PenLineJoin.Round);
-        return _iconPens[k] = p;
-    }
-
     /// <summary>一条剪贴记录在预览区实际占用的宽度（用于把「+N 行」标在文本右侧）。</summary>
     private static double TextWidth(ClipItem c, double maxW)
     {
@@ -2782,19 +2833,13 @@ public sealed partial class IslandCanvas : Control
         dc.DrawLine(pen, new Point(x + 1.2, cy - 1), new Point(x + 1, cy + 3));
     }
 
-    /// <summary>在 (x,cy) 处画一枚 12×12 图标，返回其宽度（恒 12×scale）。几何按 (Glyph,Color) 缓存。</summary>
-    private static double DrawIcon(DrawingContext dc, Glyph g, double x, double cy, Color color, double scale = 1.0)    {
-        var key = (g, (uint)(color.A << 24 | color.R << 16 | color.G << 8 | color.B));
-        if (!_iconCache.TryGetValue(key, out var geos)) _iconCache[key] = geos = BuildIcon(g);
-        // ⚠ 乘法顺序：Avalonia 是行向量约定，A * B = 先 A 后 B。
-        //   写成 Translation * Scale 会把平移量 x 也放大 scale 倍 —— 图标被推到右边
-        //   （scale=1.05 时偏 5% 看不出来；时钟天气图标放大到 1.25 后偏了 84px，跑到城市名后面）。
-        //   正确写法：Scale * Translation = 先缩放图形，再平移到位。
+    /// <summary>在 (x,cy) 处画一枚 12×12 图标，返回其宽度（恒 12×scale）。几何按 Glyph 单例缓存。</summary>
+    private static double DrawIcon(DrawingContext dc, Glyph g, double x, double cy, Color color, double scale = 1.0)
+    {
+        if (!_iconCache.TryGetValue(g, out var geos)) _iconCache[g] = geos = BuildIcon(g);
         using (dc.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(x, cy - 6 * scale)))
         {
-            // 纯填充图标（云/太阳/雪/雾/闪电）没有描边段：空的 stroke 几何传给 DrawGeometry
-            // 会让 Skia 端报错并中断后续绘制——必须判断后再画。
-            if (geos.stroke.Bounds.Width > 0 && geos.stroke.Bounds.Height > 0) dc.DrawGeometry(null, IconPen(color, scale), geos.stroke);
+            if (geos.stroke.Bounds.Width > 0 && geos.stroke.Bounds.Height > 0) dc.DrawGeometry(null, RenderKit.PenOf(color, 1.3 * scale), geos.stroke);
             if (geos.fill.Bounds.Width > 0 && geos.fill.Bounds.Height > 0) dc.DrawGeometry(RenderKit.BrushOf(color), null, geos.fill);
         }
         return 12 * scale;
@@ -3116,7 +3161,7 @@ public sealed partial class IslandCanvas : Control
         if (Screens.Count == 0 && !BuiltinOff) return 60;
         double h = 0;
         bool hasBuiltin = Screens.Any(s => s.Builtin);
-        if (hasBuiltin || BuiltinOff) h += 38 + 2 + (hasBuiltin ? rowH : 0) + 24 + cardPad + cardGap;   // 笔记本屏幕卡（含内建屏亮度）
+        if (hasBuiltin || BuiltinOff) h += cardPad + 38 + 2 + (hasBuiltin ? rowH : 0) + 24 + cardPad + cardGap;   // 笔记本屏幕卡（含上下 cardPad）
         foreach (var s in Screens)
         {
             if (s.Builtin) continue;                                    // 已并入笔记本屏幕卡
@@ -3126,15 +3171,15 @@ public sealed partial class IslandCanvas : Control
         return h + 22;
     }
 
-    /// <summary>设备页高度：每行 150 + 间距 12。</summary>
+    /// <summary>设备页高度：与 DrawDevicesPage 严格一致（顶部汇总胶囊 30 + 每行 Bento 卡 162 + 间距 10）。</summary>
     public double MeasureDevicesHeight()
     {
-        const double cardH = 150, gap = 12;
-        double w = 520;                                  // 与 DrawDevicesPage 的可用宽度一致
-        int perRow = Math.Max(1, (int)((w + gap) / (132 + gap)));
+        const double cardW = 130, cardH = 162, gap = 10;
+        if (Devices.Count == 0) return 144;              // 空状态 Bento 引导卡（24 + 108 + 12）
+        double w = 524;                                  // 与 DrawDevicesPage 的 r.Width - 36（560 - 36）一致
+        int perRow = Math.Max(1, (int)((w + gap) / (cardW + gap)));
         int rows = (Devices.Count + perRow - 1) / perRow;
-        if (rows == 0) return 40;                        // 空状态提示一行
-        return rows * cardH + (rows - 1) * gap;
+        return 30 + rows * cardH + (rows - 1) * gap + 12;
     }
 
     /// <summary>dash 胶囊所需宽度（宿主用它设置窗口大小）。</summary>

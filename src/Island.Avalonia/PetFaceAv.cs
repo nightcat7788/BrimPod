@@ -11,20 +11,25 @@ namespace Island.Avalonia;
 /// </summary>
 public sealed class PetFaceAv
 {
-    // ---- 分配热点缓存（pet 视图跑 60fps，每帧十几个 new brush 是 GC 压力来源）----
-    private static readonly Dictionary<uint, RadialGradientBrush> _glowBrushes = new();
-    private static RadialGradientBrush GlowBrush(Color glow)
+    // ---- 分配热点缓存（pet 视图用 ImmutableRadialGradientBrush，零合成器引用计数开销）----
+    private static readonly Dictionary<uint, global::Avalonia.Media.Immutable.ImmutableRadialGradientBrush> _glowBrushes = new();
+    private static global::Avalonia.Media.Immutable.ImmutableRadialGradientBrush GlowBrush(Color glow)
     {
-        uint k = (uint)(glow.A << 24 | glow.R << 16 | glow.G << 8 | glow.B);
+        // alpha 按 8 级量化避免渐变透明度动画撑爆缓存
+        byte qa = (byte)(glow.A & 0xF8);
+        uint k = (uint)(qa << 24 | glow.R << 16 | glow.G << 8 | glow.B);
         if (_glowBrushes.TryGetValue(k, out var b)) return b;
-        b = new RadialGradientBrush
-        {
-            GradientStops = { new GradientStop(glow, 0), new GradientStop(Colors.Transparent, 1) },
-            Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            RadiusX = new RelativeScalar(0.5, RelativeUnit.Relative),
-            RadiusY = new RelativeScalar(0.5, RelativeUnit.Relative),
-        };
+        var qc = Color.FromArgb(qa, glow.R, glow.G, glow.B);
+        b = new global::Avalonia.Media.Immutable.ImmutableRadialGradientBrush(
+            new[]
+            {
+                new global::Avalonia.Media.Immutable.ImmutableGradientStop(0, qc),
+                new global::Avalonia.Media.Immutable.ImmutableGradientStop(1, Colors.Transparent),
+            },
+            center: new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            gradientOrigin: new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            radiusX: new RelativeScalar(0.5, RelativeUnit.Relative),
+            radiusY: new RelativeScalar(0.5, RelativeUnit.Relative));
         if (_glowBrushes.Count > 64) _glowBrushes.Clear();
         return _glowBrushes[k] = b;
     }
@@ -205,10 +210,11 @@ public sealed class PetFaceAv
         double tx, ty;
         if (!near && Math.Abs(look.X) > 420)
         {
-            // 扫视期间保持落点，结束后回正；只叠加很轻的呼吸式眼动。
+            // 扫视期间保持落点，结束后回正；静止时不再往 _ex/_ey 弹簧持续喂正弦波，
+            // 让弹簧真正落定（AtRest=true），使待机小形象顺畅降到 10fps 省电。
             bool glancing = now < _idleGlanceUntil;
-            tx = (glancing ? _idleLookX : 0) + Math.Sin(now * 0.43) * 0.025;
-            ty = (glancing ? _idleLookY : 0) + Math.Sin(now * 0.31) * 0.016;
+            tx = glancing ? _idleLookX : 0;
+            ty = glancing ? _idleLookY : 0;
         }
         else { tx = Easing.Clamp(look.X / 90, -1, 1); ty = Easing.Clamp(look.Y / 60, -1, 1); }
         if (m == "shy") { tx = tx * 0.3 + 0.5; ty = 0.75; }
@@ -634,12 +640,10 @@ public sealed class PetFaceAv
                 double zt = ((now / 2.4) + i * 0.33) % 1;
                 double zx = rp.X + 12 * s + i * 5.5 * s + Math.Sin(now * 2 + i) * 1.2 * s;
                 double zy = rp.Y - 12 * s - zt * 12 * s;
-                var zt2 = new FormattedText("z", System.Globalization.CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    new Typeface("Segoe UI, PingFang SC", FontStyle.Normal, FontWeight.Bold),
-                    (6 + 4 * zt) * s,
-                    RenderKit.BrushOf(Color.FromArgb((byte)(200 * alpha * (1 - zt * 0.5)), eyeColor.R, eyeColor.G, eyeColor.B)));
-                dc.DrawText(zt2, new Point(zx, zy));
+                double zSize = Math.Round((6 + 4 * zt) * s * 2) / 2;
+                var zt2 = RenderKit.Text("z", Math.Max(6, zSize), eyeColor, true);
+                using (dc.PushOpacity(Math.Clamp(0.78 * alpha * (1 - zt * 0.5), 0, 1)))
+                    dc.DrawText(zt2, new Point(zx, zy));
             }
         }
         else if (m == "dizzy")

@@ -38,7 +38,7 @@ public sealed class IslandWindow : Window
         "monitor" => 42 + 181 + 12 + 156 + 30 + 34,   // 页签 + 上排(3行×44+间距) + 间距 + 下排 + 状态行 + 边距
         "quota" => 420,                               // AI 额度与统计页（与 Windows 展开面板高度一致）
         "media" => 42 + 210 + 24,                     // 页签 + 媒体封面与频谱控制区 + 边距
-        "clips" => Math.Max(42 + 3 * 30 + 30, 42 + Math.Ceiling(_canvas.Clips.Count / 2.0) * 30 + 30)
+        "clips" => Math.Max(54 + 3 * 30 + 38, 54 + Math.Ceiling(_canvas.Clips.Count / 2.0) * 30 + 38)
                    + (_canvas.StagedFiles.Count > 0 ? Math.Min(3, _canvas.StagedFiles.Count) * 24 + 28 : 0),
         "screens" => 42 + _canvas.MeasureScreensHeight() + 24,   // 页签 + 实际内容高度 + 边距
         "devices" => 42 + _canvas.MeasureDevicesHeight() + 24,   // 页签 + 设备卡 + 边距
@@ -91,15 +91,16 @@ public sealed class IslandWindow : Window
         });
     }
 
-    /// <summary>后台批量取应用图标（探针 app-icon），取完标脏让界面刷新。</summary>
+    /// <summary>后台批量取应用图标（探针 app-icon），仅当有待取路径且确实取到新图标时才标脏刷新。</summary>
     private void FlushAppIcons()
     {
+        if (!_appIcons.HasPending) return;
         var s = _canvas.Snapshot;
         if (s?.TopProcesses is null && s?.TopProcessesByMem is null) return;
         RunBg(() =>
         {
-            _appIcons.Flush();
-            Dispatcher.UIThread.Post(() => _canvas.MarkDirty());
+            if (_appIcons.Flush())
+                Dispatcher.UIThread.Post(() => _canvas.MarkDirty());
         });
     }
     private readonly ISampler _sampler;
@@ -171,9 +172,11 @@ public sealed class IslandWindow : Window
             // spring 目标可能被后续的 Snap/ViewSize 覆盖 → 启动后仍是收起态。Opened 后幂等补一次。
             if (_expandMode == "always") SetExpanded(true);
             PositionTopCenter();
-            // 置顶层级：构造期 ApplyAlwaysOnTop 拿不到有效 NSWindow 句柄（窗口还没 Opened），
-            // 这里在窗口已创建后再补一次原生层级设置（NSStatusWindowLevel + collectionBehavior）。
+            // 置顶层级与点击穿透：构造期拿不到有效 NSWindow 句柄，Opened 后统一补齐
             ApplyAlwaysOnTop();
+            ApplyClickThrough();
+            // 监听显示器插拔/分辨率变化，及时重新居中贴顶
+            Screens.Changed += (_, _) => Dispatcher.UIThread.Post(PositionTopCenter);
             // 全局快捷键必须等平台初始化完成后再注册：Carbon 的
             // GetApplicationEventTarget() 在 Avalonia 初始化早期返回无效值，
             // InstallEventHandler 会直接崩掉整个进程（实测：注册即启动失败）。
@@ -203,6 +206,35 @@ public sealed class IslandWindow : Window
         _frame = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
         _frame.Tick += Frame_Tick;
         _frame.Start();
+        _canvas.Dirtied += WakeFrame;
+
+        // 展开态键盘快捷键（对齐 Windows 版）：Esc 关闭菜单或收起面板，数字键 1–6 直达页签
+        KeyDown += (_, e) =>
+        {
+            if (!_expanded) return;
+            if (e.Key == Key.Escape)
+            {
+                if (_canvas.ClipMenuVisible) _canvas.CloseClipMenu();
+                else SetExpanded(false);
+                e.Handled = true;
+                return;
+            }
+            string? keyPage = e.Key switch
+            {
+                Key.D1 => "monitor",
+                Key.D2 => "quota",
+                Key.D3 => "media",
+                Key.D4 => "clips",
+                Key.D5 => "screens",
+                Key.D6 => "devices",
+                _ => null,
+            };
+            if (keyPage is not null)
+            {
+                UserPickedPage(keyPage);
+                e.Handled = true;
+            }
+        };
 
         // 秒级心跳：仅在时钟胶囊（秒进环/秒数跳动）或展开态顶栏分钟变化时标脏，
         // 避免收起态 combo/ai/media/pet 或展开态静态面板每秒无谓重绘。
@@ -343,6 +375,7 @@ public sealed class IslandWindow : Window
             {
                 if (!_expanded)
                 {
+                    if (_canvas.View == "pet") _canvas.Pet.React("surprise");
                     _capsuleDragging = true;
                     _capsuleDragged = false;
                     _capsuleDragStart = pos0;
@@ -358,7 +391,6 @@ public sealed class IslandWindow : Window
                     return;
                 }
             }
-            if (!_expanded && _canvas.View == "pet") _canvas.Pet.React("surprise");
         };
         // 右键：在剪贴板条目上弹出自定义菜单（BrimDeck 同款交互）
         _canvas.PointerPressed += (_, e) =>
@@ -388,7 +420,7 @@ public sealed class IslandWindow : Window
         // 剪贴板条数变了 → 面板高度重算（高度按条数算，不再恒按 20 条满额）。
         // UpdateExpandHeight 内部有 `if (!_expanded) return`，收起态下不会误触发弹簧。
         _canvas.ClipsCountChanged += () => UpdateExpandHeight();
-        _canvas.ProcessSortToggled += () => { _canvas.ProcessListByMemory = !_canvas.ProcessListByMemory; _canvas.MarkDirty(); };
+        // ProcessSortButton 左/右半区点击已在 HandleMonitorPress 直接设置 ProcessListByMemory 并标脏
         // 颜色设置：RGB 增益拖动 —— 走与亮度相同的「目标合并 + 串行写入」通道。
         // 不能直接 Task.Run 立即写：DDC/CI over I2C 是单总线，读操作会打断写操作
         // （实测：屏幕页 3 秒轮询时写入被显示器拒绝，返回上一次残留值）。
@@ -540,7 +572,7 @@ public sealed class IslandWindow : Window
             {
                 try
                 {
-                    var preview = new ImagePreviewWindow(png, item.Preview);
+                    var preview = new ImagePreviewWindow(png, item.Preview, _canvas.Palette);
                     preview.Show(this);   // 非模态：用户可留着预览继续操作岛
                 }
                 catch (Exception ex) { Console.Error.WriteLine($"[clipboard] preview open: {ex.Message}"); }
@@ -735,13 +767,17 @@ public sealed class IslandWindow : Window
         _weatherTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMinutes(5) };
         _weatherTimer.Tick += async (_, _) =>
         {
-            var s = await System.Threading.Tasks.Task.Run(() => Island.App.Services.Settings.Load());
-            if (s.City != _weather.Settings.City)
+            try
             {
-                _settings.City = s.City;
-                _weather.Invalidate();
+                var s = await System.Threading.Tasks.Task.Run(() => Island.App.Services.Settings.Load());
+                if (s.City != _weather.Settings.City)
+                {
+                    _settings.City = s.City;
+                    _weather.Invalidate();
+                }
+                _canvas.Weather = _weather.Get();
             }
-            _canvas.Weather = _weather.Get();
+            catch (Exception ex) { Console.Error.WriteLine($"[weather] refresh: {ex.Message}"); }
         };
         _weatherTimer.Start();
 
@@ -796,13 +832,13 @@ public sealed class IslandWindow : Window
         var clipSaveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
         clipSaveTimer.Tick += (_, _) =>
         {
-            if (ClipboardHistory.RetentionDays(_clipRetention) <= 0) return;
-            try
+            string ret = _clipRetention;
+            if (ClipboardHistory.RetentionDays(ret) <= 0) return;
+            RunBg(() =>
             {
-                _clips.ApplyRetention(_clipRetention);
-                _clips.Save(_clipRetention);
-            }
-            catch (Exception ex) { Console.Error.WriteLine($"[clipboard] autosave: {ex.Message}"); }
+                _clips.ApplyRetention(ret);
+                _clips.Save(ret);
+            });
         };
         clipSaveTimer.Start();
         _clipSaveTimer = clipSaveTimer;
@@ -831,7 +867,8 @@ public sealed class IslandWindow : Window
         Width = WinW;
         Height = WinH;
         // Avalonia 的 Width 对**已显示**的窗口不生效 → 胶囊宽过窗口时两端被裁平。
-        // 直接走 AppKit 改 NSWindow 的 frame。
+        // 直接走 AppKit 改 NSWindow 的 frame，注意 AppKit 原点在左下角（y = 屏幕高 - WinH），
+        // 避免传 top-left Y=0 导致窗口每改一次尺寸先闪跳到屏幕底边再拉回顶部。
         try
         {
             if (TryGetNativeWindowHandle(this, out var h))
@@ -840,11 +877,12 @@ public sealed class IslandWindow : Window
                 if (scr is not null)
                 {
                     double px = scr.Bounds.X + (scr.Bounds.Width - WinW) / 2;
-                    MacInterop.SetWindowSize(h, px, scr.Bounds.Y, WinW, WinH);
-                    // 改 frame 后再确认一次层级：AppKit 偶尔会重置 collectionBehavior，
-                    // 导致胶囊在全屏应用后面消失。幂等，代价极小。
+                    double appKitY = Math.Max(0, scr.Bounds.Height - WinH);
+                    MacInterop.SetWindowSize(h, px, appKitY, WinW, WinH);
+                    // 改 frame 后再确认一次层级：AppKit 偶尔会重置 collectionBehavior
                     if (_alwaysOnTop)
-                        MacInterop.SetWindowLevel(h, MacInterop.NsStatusWindowLevel, MacInterop.CollectionAlwaysOnTop);
+                        MacInterop.SetWindowLevel(h, MacInterop.NsStatusWindowLevel,
+                            _hideFullscreen ? MacInterop.CollectionHideInFullscreen : MacInterop.CollectionAlwaysOnTop);
                 }
             }
         }
@@ -891,7 +929,14 @@ public sealed class IslandWindow : Window
         if (_expandMode == "always" && !_petHoverOnly) return;
         // never（仅点击展开）：禁止悬停触发自动展开；若开启「长期小形象（悬停展开信息）」则放行悬停展开
         if (_expandMode == "never" && !_petHoverOnly && (open || !_expanded)) return;
-        // 鼠标在窗口内每移动一下都会进来；意图没变就别重排定时器（Stop+改 Interval+Start 每次都 RescheduleTimers）
+        // 若目标态与当前展开态一致，直接停掉防抖计时器（消除展开后每次 PointerMoved 反复重启计时器）
+        if (open == _expanded)
+        {
+            _hoverOpen = open;
+            _hoverTimer.Stop();
+            return;
+        }
+        // 鼠标在窗口内每移动一下都会进来；意图没变就别重排定时器
         if (_hoverOpen == open && _hoverTimer.IsEnabled) return;
         _hoverOpen = open;
         _hoverTimer.Stop();
@@ -928,6 +973,7 @@ public sealed class IslandWindow : Window
             var s = ViewSize(_canvas.View);
             _bodyW.To(s.W + (hovering ? HoverGrowW : 0), null, SpringHoverRatio);
             _bodyH.To(s.H + (hovering ? HoverGrowH : 0), null, SpringHoverRatio);
+            WakeFrame();
         }
         // 触觉反馈：只在"进入"时给一次，离开不给（NotchBar 同款 .alignment）
         if (hovering) Haptics.Alignment();
@@ -963,6 +1009,7 @@ public sealed class IslandWindow : Window
             _bodyH.To(s.H + (_hoverGrow ? HoverGrowH : 0), null, SpringCloseRatio);
             StartPetCycle();   // 收起后恢复轮换计时
         }
+        WakeFrame();
         // 采样需求切换失败不该连累展开/收起本身 —— 记日志继续。
         try { UpdateDemand(); }
         catch (Exception ex) { Console.Error.WriteLine($"[demand] set failed: {ex.GetType().Name}: {ex.Message}"); }
@@ -977,6 +1024,7 @@ public sealed class IslandWindow : Window
     {
         if (!_expanded) return;
         _bodyH.To(ExpandHeight, null, SpringOpenRatio);
+        WakeFrame();
     }
 
     /// <summary>
@@ -1061,9 +1109,9 @@ public sealed class IslandWindow : Window
         _screensTimer.IsEnabled = expanded && page == "screens";
         if (expanded && page == "screens") RefreshScreens();
 
-        // 自动跟随引擎：屏幕页可见或任一外接屏开启了「跟随内建屏」时持续运行；macOS 专属
+        // 自动跟随引擎：仅当至少有一块外接屏开启「跟随内建屏」时运行（未开启时在屏幕页也零后台开销）
         bool anyFollow = _canvas.ScreenSettings.Any(s => s.FollowBuiltin);
-        if (OperatingSystem.IsMacOS() && ((expanded && page == "screens") || anyFollow)) _autoFollow?.Start();
+        if (OperatingSystem.IsMacOS() && anyFollow) _autoFollow?.Start();
         else _autoFollow?.Stop();
 
         // 天气轮询：只在时钟视图时跑
@@ -1228,6 +1276,18 @@ public sealed class IslandWindow : Window
     /// 之前每帧无条件 InvalidateVisual：静止的时钟视图也每 100ms 全量重排 50 段文本，
     /// 展开态更是每 16ms 重排 125 段——这是卡顿的主因。
     /// </summary>
+    /// <summary>立即把处于低频/待机档位的帧循环唤醒到 120Hz，消除 250ms 首次交互延迟。</summary>
+    private void WakeFrame()
+    {
+        if (_frameTier < 3)
+        {
+            _frameTier = 3;
+            _frame.Interval = TimeSpan.FromMilliseconds(8);
+            if (!_frame.IsEnabled) _frame.Start();
+            _lastFrame = DateTime.UtcNow;
+        }
+    }
+
     private void Frame_Tick(object? sender, EventArgs e)
     {
         var now = DateTime.UtcNow;
@@ -1235,51 +1295,43 @@ public sealed class IslandWindow : Window
         _lastFrame = now;
         _bodyW.Step(dt); _bodyH.Step(dt);
 
-        // 窗口宽度必须 ≥ 胶囊宽度 + 余量，否则胶囊两端会被窗口裁平
-        // （dash 内容宽时可到 874，窗口固定 800 时两端就被切了，看起来像"扁条"而不是胶囊）。
+        // 窗口尺寸一次到位：扩张时直接按 max(当前, 目标) + 过冲余量 合并单次 setFrame，
+        // 彻底消除展开/切换动画期间每 8ms 调 2–4 次 AppKit setFrame 引起的合成卡顿与底边闪跳。
         {
-            double need = _bodyW.Value + 24;
-            // 变宽：立即跟。变窄：**等内容稳定后再收**——
-            // 展开态收起时 _bodyW 是从 800 往回收的动画过程，中途收窗会让胶囊被裁。
-            // 阈值 24px：小于这个差值不值得改窗口（抖动）。
-            if (need > WinW && need <= WinWMax)
+            bool resized = false;
+            double wantW = Math.Clamp(Math.Max(_bodyW.Value, _bodyW.Target) + 40, 240, WinWMax);
+            double curNeedW = Math.Clamp(_bodyW.Value + 24, 240, WinWMax);
+            if (wantW > WinW)
             {
-                WinW = need;
-                ResizeCanvas();
-                PositionTopCenter();
+                WinW = wantW;
+                resized = true;
             }
-            else if (need < WinW - 24 && !_expanded && _bodyW.AtRest)
+            else if (curNeedW < WinW - 24 && !_expanded && _bodyW.AtRest && _bodyH.AtRest)
             {
-                // 收起态且内容明显更窄 → 收窗口。多余的透明区域虽不可见，
-                // 但它会吃掉底下 200+px 宽的鼠标事件（影响别的窗口交互），该收。
-                // 必须等弹簧静止（AtRest）再收：展开→收起的动画过程中 _bodyW 还在从
-                // 800 往回收，中途改窗口宽会把胶囊裁掉。
-                WinW = Math.Max(need, 240);
-                ResizeCanvas();
-                PositionTopCenter();
+                WinW = curNeedW;
+                resized = true;
             }
-            // 高度：内容比窗口高时加高（否则底部被裁）；比窗口矮**明显多**时收缩
-            // （否则从屏幕页切回监控页，底部留一大块空白）。回差 40px 防抖：
-            // 收缩只在"矮得多"时发生，小幅内容变化不引起窗口忽高忽矮。
-            double needH = _bodyH.Value + 16;
-            if (needH > WinH && needH <= WinHMax)
+
+            double wantH = Math.Clamp(Math.Max(_bodyH.Value, _bodyH.Target) + 32, 56, WinHMax);
+            double curNeedH = Math.Clamp(_bodyH.Value + 16, 56, WinHMax);
+            if (wantH > WinH)
             {
-                WinH = needH;
-                ResizeCanvas();
-                PositionTopCenter();   // 高度变了要重新贴顶（否则窗口会跑到屏幕下方）
+                WinH = wantH;
+                resized = true;
             }
-            else if (WinH - needH > 40 && needH >= 600)
+            else if (WinH - curNeedH > 40 && curNeedH >= 600 && _bodyH.AtRest)
             {
-                WinH = Math.Max(600, needH);
-                ResizeCanvas();
-                PositionTopCenter();
+                WinH = Math.Max(600, curNeedH);
+                resized = true;
             }
-            else if (WinH - needH > 40 && !_expanded && _bodyH.AtRest)
+            else if (WinH - curNeedH > 40 && !_expanded && _bodyW.AtRest && _bodyH.AtRest)
             {
-                // 收起态：高度同理收缩到内容实际高度（展开态的 600+ 高度在收起时是纯透明区域）。
-                // 下限 56px：胶囊 38px + 上下各留一点余量 —— 留太少会让 resize 过程
-                // 误触发 PointerExited，把正悬停在胶囊上的用户判成"鼠标已离开"。
-                WinH = Math.Max(needH, 56);
+                WinH = curNeedH;
+                resized = true;
+            }
+
+            if (resized)
+            {
                 ResizeCanvas();
                 PositionTopCenter();
             }
@@ -1446,15 +1498,15 @@ public sealed class IslandWindow : Window
         Add('M', () => SetExpanded(!_expanded), "展开/隐藏面板");
         Add('D', () =>
         {
-            // 收起样式轮换：时钟 → 信息胶囊 → 仪表盘 → 媒体律动 → 小形象
-            var order = new[] { "clock", "combo", "dash", "media", "pet" };
+            // 收起样式轮换：时钟 → 信息胶囊 → 仪表盘 → AI 额度 → 媒体律动 → 小形象
+            var order = new[] { "clock", "combo", "dash", "ai", "media", "pet" };
             int i = Array.IndexOf(order, _canvas.View);
             UserPickedView(order[(i + 1) % order.Length]);
         }, "切换收起样式");
         Add('S', () =>
         {
-            // 展开页轮换：监控 → 媒体 → 剪贴板 → 屏幕 → 设备
-            var pages = new[] { "monitor", "media", "clips", "screens", "devices" };
+            // 展开页轮换：监控 → AI 额度 → 媒体 → 剪贴板 → 屏幕 → 设备
+            var pages = new[] { "monitor", "quota", "media", "clips", "screens", "devices" };
             int i = Array.IndexOf(pages, _canvas.Page);
             UserPickedPage(pages[(i + 1) % pages.Length]);
         }, "切换展开页");
@@ -1480,15 +1532,22 @@ public sealed class IslandWindow : Window
                     RedirectStandardOutput = true, RedirectStandardError = true,
                 };
                 psi.ArgumentList.Add("-e");
-                psi.ArgumentList.Add("on run argv\ndisplay notification (item 1 of argv) with title \"MyIsland 快捷键\"\nend run");
+                psi.ArgumentList.Add("on run argv\ndisplay notification (item 1 of argv) with title \"BrimPod\"\nend run");
                 psi.ArgumentList.Add(err);
                 using var proc = System.Diagnostics.Process.Start(psi);
                 if (proc is not null)
                 {
                     var outTask = proc.StandardOutput.ReadToEndAsync();
                     var errTask = proc.StandardError.ReadToEndAsync();
-                    await proc.WaitForExitAsync(cts.Token);
-                    await System.Threading.Tasks.Task.WhenAll(outTask, errTask);
+                    try
+                    {
+                        await proc.WaitForExitAsync(cts.Token);
+                        await System.Threading.Tasks.Task.WhenAll(outTask, errTask);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { proc.Kill(true); } catch { }
+                    }
                 }
             }
             catch { /* 通知失败不影响运行 */ }
@@ -1548,13 +1607,13 @@ public sealed class IslandWindow : Window
     /// </summary>
     private void ExportClipsToDownloads()
     {
-        try
+        var items = _canvas.Clips.ToList();
+        if (items.Count == 0) return;
+        RunBg(() =>
         {
-            var items = _canvas.Clips;
-            if (items.Count == 0) return;
             string dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "Downloads", $"剪贴板导出-{DateTime.Now:yyyyMMdd-HHmmss}");
+                "Downloads", $"BrimPod-Clips-{DateTime.Now:yyyyMMdd-HHmmss}");
             Directory.CreateDirectory(dir);
             int img = 0, txt = 0;
             for (int i = 0; i < items.Count; i++)
@@ -1563,7 +1622,7 @@ public sealed class IslandWindow : Window
                 string stamp = c.At.ToString("HHmmss");
                 if (c.Kind == ClipKind.Image && c.Image is { } png)
                 {
-                    File.WriteAllBytes(Path.Combine(dir, $"{i + 1:00}-{stamp}-图片.png"), png);
+                    File.WriteAllBytes(Path.Combine(dir, $"{i + 1:00}-{stamp}-image.png"), png);
                     img++;
                 }
                 else if (!string.IsNullOrEmpty(c.Text))
@@ -1577,11 +1636,10 @@ public sealed class IslandWindow : Window
             Console.Error.WriteLine($"[clipboard] exported {items.Count} items ({txt} txt / {img} png) → {dir}");
             if (OperatingSystem.IsMacOS())
             {
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("open") { UseShellExecute = false, CreateNoWindow = true, ArgumentList = { dir } }); }
+                try { using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("open") { UseShellExecute = false, CreateNoWindow = true, ArgumentList = { dir } }); }
                 catch { /* Finder 打不开不影响已导出的文件 */ }
             }
-        }
-        catch (Exception ex) { Console.Error.WriteLine($"[clipboard] export failed: {ex.Message}"); }
+        });
     }
 
     // ---------- 每屏「自动色温」开关持久化（按 UUID，屏幕 Id 重启后会变） ----------
@@ -1628,8 +1686,11 @@ public sealed class IslandWindow : Window
             {
                 if (_alwaysOnTop)
                 {
-                    MacInterop.SetWindowLevel(h, MacInterop.NsStatusWindowLevel, MacInterop.CollectionAlwaysOnTop);
-                    Console.Error.WriteLine("[mac] window level -> statusBar(25), collectionBehavior set");
+                    ulong behavior = _hideFullscreen
+                        ? MacInterop.CollectionHideInFullscreen
+                        : MacInterop.CollectionAlwaysOnTop;
+                    MacInterop.SetWindowLevel(h, MacInterop.NsStatusWindowLevel, behavior);
+                    Console.Error.WriteLine($"[mac] window level -> statusBar(25), hideFullscreen={_hideFullscreen}");
                 }
                 else
                 {
@@ -1646,7 +1707,7 @@ public sealed class IslandWindow : Window
     {
         try
         {
-            var w = new ClipDetailWindow(item);
+            var w = new ClipDetailWindow(item, _canvas.Palette);
             w.Show(this);   // 非模态：用户可留着详情继续操作岛
         }
         catch (Exception ex) { Console.Error.WriteLine($"[clipboard] detail open: {ex.Message}"); }
@@ -1703,6 +1764,12 @@ public sealed class IslandWindow : Window
         _islandSwitchTimer.Stop();
         if (name == "IslandAuto") ScheduleIslandSwitch();
         UpdateSetting(s => s.Theme = name);
+        if (_settingsWin is not null)
+        {
+            try { _settingsWin.Close(); } catch { }
+            _settingsWin = null;
+            OpenSettingsWindow();
+        }
     }
 
     private void ApplyTheme()
@@ -1942,7 +2009,8 @@ public sealed class IslandWindow : Window
         if (!_expanded || _canvas.Page != "screens") return;
         // 拖动中 / 还有待写目标时不刷新：3 秒轮询的设备读数会把用户刚拖到的位置拽回去
         if (_canvas.DraggingVcp != 0) return;
-        if (_liveTargets.Values.Any(m => m.Values.Any(t => !t.Done))) return;
+        lock (_liveTargetsGate)
+            if (_liveTargets.Values.Any(m => m.Values.Any(t => !t.Done))) return;
         // 重入保护：切页 + 展开会连着触发两次 RefreshScreens，
         // 两次都去跑 DDC 读取还互相抢锁（实测列表迟迟不出现）。只让一个在跑。
         if (_refreshingScreens) return;
@@ -1957,11 +2025,14 @@ public sealed class IslandWindow : Window
             if (names.Count > 0 && _canvas.Screens.Count == 0)
             { _canvas.Screens = names; _canvas.MarkDirty(); UpdateExpandHeight(); }
 
-            // 第二阶段：后台补 DDC 读数
-            var withValues = await System.Threading.Tasks.Task.Run(() => DisplayControl.ReadValues(names));
+            // 第二阶段：后台补 DDC 读数（先将已有 RGB / 色温读数带入，防单次总线忙导致颜色区闪烁消失）
+            var prevById = _canvas.Screens.ToDictionary(s => s.Id);
+            var seed = names.Select(n => prevById.TryGetValue(n.Id, out var old)
+                ? n with { Red = old.Red, Green = old.Green, Blue = old.Blue, ColorTempPreset = old.ColorTempPreset }
+                : n).ToList();
+            var withValues = await System.Threading.Tasks.Task.Run(() => DisplayControl.ReadValues(seed));
             // 已有卡片的"状态消息"（如"亮度已实时调整并读取确认"）保留，不被例行轮询抹掉
-            var prev = _canvas.Screens.ToDictionary(s => s.Id, s => s.Message);
-            _canvas.Screens = withValues.Select(s => prev.TryGetValue(s.Id, out var pm) && pm.Length > 0 ? s with { Message = pm } : s).ToList();
+            _canvas.Screens = withValues.Select(s => prevById.TryGetValue(s.Id, out var old) && old.Message.Length > 0 ? s with { Message = old.Message } : s).ToList();
             RebuildColorTempOptions();
             // 恢复每屏「自动色温」开关（显示器自己不存这个逻辑状态，按 UUID 从 settings 读回）
             RestoreAutoColorState();
@@ -1991,19 +2062,26 @@ public sealed class IslandWindow : Window
     {
         public int Vcp, Percent; public bool Builtin; public long Seq; public bool InFlight, Done;
     }
+    private readonly object _liveTargetsGate = new();
     private readonly Dictionary<uint, Dictionary<int, PendingTarget>> _liveTargets = new();
-    private DateTime _lastWriteDone = DateTime.MinValue;
+    private long _lastWriteDoneMs;
 
-    /// <summary>某屏某项是否有待写/在写的目标（面板/自动跟随用：有则不覆盖用户的手动值）。</summary>
+    /// <summary>某屏某项是否有待写/在写的目标（面板/自动跟随后台线程共用，加锁保线程安全）。</summary>
     private bool HasLiveTarget(uint id, int vcp)
-        => _liveTargets.TryGetValue(id, out var m) && m.TryGetValue(vcp, out var t) && (t.InFlight || !t.Done);
+    {
+        lock (_liveTargetsGate)
+            return _liveTargets.TryGetValue(id, out var m) && m.TryGetValue(vcp, out var t) && (t.InFlight || !t.Done);
+    }
 
     /// <summary>把一次写入请求合并到该屏该项的待写目标（每项只保留最新），并排一次写入。</summary>
     private void QueueLiveTarget(uint id, int vcp, int pct, bool builtin)
     {
-        if (!_liveTargets.TryGetValue(id, out var map)) _liveTargets[id] = map = new Dictionary<int, PendingTarget>();
-        if (!map.TryGetValue(vcp, out var t)) map[vcp] = t = new PendingTarget { Vcp = vcp };
-        t.Percent = pct; t.Builtin = builtin; t.Seq++; t.Done = false;
+        lock (_liveTargetsGate)
+        {
+            if (!_liveTargets.TryGetValue(id, out var map)) _liveTargets[id] = map = new Dictionary<int, PendingTarget>();
+            if (!map.TryGetValue(vcp, out var t)) map[vcp] = t = new PendingTarget { Vcp = vcp };
+            t.Percent = pct; t.Builtin = builtin; t.Seq++; t.Done = false;
+        }
         ScheduleLiveWrite();
     }
 
@@ -2031,9 +2109,12 @@ public sealed class IslandWindow : Window
             pct = (int)Math.Clamp(pct, min, max);
         }
 
-        if (!_liveTargets.TryGetValue(id, out var map)) _liveTargets[id] = map = new Dictionary<int, PendingTarget>();
-        if (!map.TryGetValue(vcp, out var t)) map[vcp] = t = new PendingTarget { Vcp = vcp };
-        t.Percent = pct; t.Builtin = screen.Builtin; t.Seq++; t.Done = false;
+        lock (_liveTargetsGate)
+        {
+            if (!_liveTargets.TryGetValue(id, out var map)) _liveTargets[id] = map = new Dictionary<int, PendingTarget>();
+            if (!map.TryGetValue(vcp, out var t)) map[vcp] = t = new PendingTarget { Vcp = vcp };
+            t.Percent = pct; t.Builtin = screen.Builtin; t.Seq++; t.Done = false;
+        }
 
         _canvas.Screens = _canvas.Screens.Select(s => s.Id == id ? s with
         {
@@ -2048,49 +2129,71 @@ public sealed class IslandWindow : Window
     /// <summary>如果该屏该项没有在写的任务，且距上次写完已过冷却 → 排一次写入。</summary>
     private void ScheduleLiveWrite()
     {
-        foreach (var (id, map) in _liveTargets)
-        foreach (var t in map.Values)
+        uint dispatchId = 0; int dispatchVcp = 0, dispatchPct = 0; bool dispatchBuiltin = false; long dispatchSeq = 0;
+        long waitMs = 0;
+        lock (_liveTargetsGate)
         {
-            if (t.InFlight || t.Done) continue;
-            int cooldown = t.Builtin ? 50 : 150;
-            double since = (DateTime.Now - _lastWriteDone).TotalMilliseconds;
-            if (since < cooldown)
+            foreach (var (id, map) in _liveTargets)
+            foreach (var t in map.Values)
             {
-                // 还在冷却：一次性定时器到点再试
-                _flushTimer?.Stop();
-                _flushTimer ??= new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(cooldown - since) };
-                _flushTimer.Tick -= OnFlushTick; _flushTimer.Tick += OnFlushTick;
-                _flushTimer.Start();
-                return;
+                if (t.InFlight || t.Done) continue;
+                int cooldown = t.Builtin ? 50 : 150;
+                long since = _lastWriteDoneMs == 0 ? cooldown : Environment.TickCount64 - _lastWriteDoneMs;
+                if (since < cooldown)
+                {
+                    waitMs = Math.Max(10, cooldown - since);
+                    break;
+                }
+                t.InFlight = true;
+                dispatchId = id; dispatchVcp = t.Vcp; dispatchPct = t.Percent; dispatchBuiltin = t.Builtin; dispatchSeq = t.Seq;
+                break;
             }
-            t.InFlight = true;
-            long seq = t.Seq; int vcp = t.Vcp, pct = t.Percent; bool builtin = t.Builtin;
-            var scr = _canvas.Screens.FirstOrDefault(s => s.Id == id);
-            if (scr is null) { t.InFlight = false; t.Done = true; continue; }
-            string uuid = scr.Uuid; uint sid = id;
-            RunBg(() =>
-            {
-                var res = DisplayControl.SetPercentEx(uuid, sid, vcp, pct, builtin);
-                Dispatcher.UIThread.Post(() => CompleteLiveWrite(sid, vcp, seq, res));
-            });
-            return;   // 一次只派一个：DDC 是串行总线，派多了只会互相撞
         }
+        if (waitMs > 0)
+        {
+            _flushTimer?.Stop();
+            _flushTimer ??= new DispatcherTimer(DispatcherPriority.Normal);
+            _flushTimer.Interval = TimeSpan.FromMilliseconds(waitMs);
+            _flushTimer.Tick -= OnFlushTick; _flushTimer.Tick += OnFlushTick;
+            _flushTimer.Start();
+            return;
+        }
+        if (dispatchId == 0) return;
+        var scr = _canvas.Screens.FirstOrDefault(s => s.Id == dispatchId);
+        if (scr is null)
+        {
+            lock (_liveTargetsGate)
+            {
+                if (_liveTargets.TryGetValue(dispatchId, out var map) && map.TryGetValue(dispatchVcp, out var t))
+                { t.InFlight = false; t.Done = true; }
+            }
+            return;
+        }
+        string uuid = scr.Uuid;
+        RunBg(() =>
+        {
+            var res = DisplayControl.SetPercentEx(uuid, dispatchId, dispatchVcp, dispatchPct, dispatchBuiltin);
+            Dispatcher.UIThread.Post(() => CompleteLiveWrite(dispatchId, dispatchVcp, dispatchSeq, res));
+        });
     }
 
     /// <summary>一次写入完成：回读值刷新 UI；若期间有更新的目标则继续排。</summary>
     private void CompleteLiveWrite(uint id, int vcp, long seq, DisplayControl.DdcResult res)
     {
-        _lastWriteDone = DateTime.Now;
-        if (_liveTargets.TryGetValue(id, out var map) && map.TryGetValue(vcp, out var t))
+        _lastWriteDoneMs = Environment.TickCount64;
+        lock (_liveTargetsGate)
         {
-            t.InFlight = false;
-            // 写的时候用户又拖了（Seq 变了）→ 这个结果已过时，保留最新目标继续写
-            bool stale = t.Seq != seq;
-            t.Done = !stale;
-            if (res.Status == DisplayControl.DdcStatus.WriteUnconfirmed || res.Status == DisplayControl.DdcStatus.Unsupported)
+            if (_liveTargets.TryGetValue(id, out var map) && map.TryGetValue(vcp, out var t))
             {
-                // 未确认/不支持：丢弃该屏该项的待写目标（对齐参考版 liveBuffer.remove）
-                t.Done = true;
+                t.InFlight = false;
+                // 写的时候用户又拖了（Seq 变了）→ 这个结果已过时，保留最新目标继续写
+                bool stale = t.Seq != seq;
+                t.Done = !stale;
+                if (res.Status == DisplayControl.DdcStatus.WriteUnconfirmed || res.Status == DisplayControl.DdcStatus.Unsupported)
+                {
+                    // 未确认/不支持：丢弃该屏该项的待写目标（对齐参考版 liveBuffer.remove）
+                    t.Done = true;
+                }
             }
         }
 
@@ -2124,7 +2227,8 @@ public sealed class IslandWindow : Window
     /// <summary>取消所有待写目标（切页/收起/关闭内建屏时调；已发出的那一次写入可能完成）。</summary>
     private void CancelLiveWrites()
     {
-        foreach (var map in _liveTargets.Values) foreach (var t in map.Values) t.Done = true;
+        lock (_liveTargetsGate)
+            foreach (var map in _liveTargets.Values) foreach (var t in map.Values) t.Done = true;
     }
 
     private async void OnFollowToggled(uint id)
@@ -2214,7 +2318,10 @@ public sealed class IslandWindow : Window
         if (save)
         {
             // 对齐参考版：保存的是设备确认值；有任何待写目标时不保存
-            if (_liveTargets.TryGetValue(id, out var m) && m.Values.Any(t => !t.Done))
+            bool hasPending;
+            lock (_liveTargetsGate)
+                hasPending = _liveTargets.TryGetValue(id, out var m) && m.Values.Any(t => !t.Done);
+            if (hasPending)
             {
                 _canvas.Screens = _canvas.Screens.Select(s => s.Id == id ? s with { Message = "亮度调节完成后才能保存预设。" } : s).ToList();
                 _canvas.MarkDirty();
@@ -2449,9 +2556,12 @@ public sealed class IslandWindow : Window
                 {
                     _clipRetention = r;
                     UpdateSetting(s => s.ClipboardRetention = r);
-                    if (ClipboardHistory.RetentionDays(r) <= 0) _clips.Save(r);
-                    else { _clips.ApplyRetention(r); _clips.Save(r); }
-                    _canvas.Clips = _clips.Items;
+                    RunBg(() =>
+                    {
+                        if (ClipboardHistory.RetentionDays(r) > 0) _clips.ApplyRetention(r);
+                        _clips.Save(r);
+                        Dispatcher.UIThread.Post(() => _canvas.Clips = _clips.Items);
+                    });
                 },
                 SetWeatherCity = city =>
                 {
@@ -2461,11 +2571,20 @@ public sealed class IslandWindow : Window
                     _canvas.Weather = _weather.Get();
                 },
                 SetAlwaysOnTop = on => { _alwaysOnTop = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.AlwaysOnTop = on); },
+                SetHideFullscreen = on => { _hideFullscreen = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideFullscreen = on); },
                 SetClickThrough = on => { _clickThrough = on; ApplyClickThrough(); UpdateSetting(s => s.ClickThrough = on); },
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
                 AiQuota = _aiQuota,
                 AiSecrets = _aiSecrets,
                 ApplyAiQuotaConfig = () => { _settings.RequestSave(); ApplyMacAiQuotaConfig(); },
+                ApplyAiQuotaDisplayOnly = () =>
+                {
+                    _settings.RequestSave();
+                    var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+                    _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+                    SyncMacAiQuotaDisplay();
+                    _canvas.AiQuotaSnapshots = _aiQuota.GetSnapshots();
+                },
             }, initialSection);
             _settingsWin = win;
             win.Closed += (_, _) => { if (ReferenceEquals(_settingsWin, win)) _settingsWin = null; };
@@ -2503,17 +2622,10 @@ public sealed class IslandWindow : Window
             {
                 var lunarMenu = new NativeMenu();
                 lunarMenu.Items.Add(Item("打开屏幕控制面板", () => { UserPickedPage("screens"); SetExpanded(true); RefreshScreens(); }));
-                var settingsHost = new NativeMenuItem("屏幕设置") { Menu = new NativeMenu() };
+                var settingsHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("屏幕设置")) { Menu = new NativeMenu() };
                 lunarMenu.Items.Add(settingsHost);
                 lunarMenu.Items.Add(new NativeMenuItemSeparator());
-                // 内建屏开关：菜单里补上"关闭"入口。
-                // 原来菜单只有"恢复内建屏（紧急）"，关闭只能在屏幕页顶栏点——
-                // 而顶栏只在检测到内建屏时才出现，导致部分场景下"关闭屏幕"功能完全找不到
-                // （2026-11-24 用户反馈"关闭屏幕功能也没有了"）。
-                // 这里按当前状态二选一：有内建屏且未关 → "关闭"；已关 → "恢复"。
-                // 只有真的存在内建屏时才给"关闭"入口（台式机没有可关的内建屏，
-                // 摆一个必然报错的菜单项反而添乱）。探测走 ListNames（58ms，不读 DDC）。
-                var builtinActionItem = new NativeMenuItem("关闭内建屏");
+                var builtinActionItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("关闭内建屏"));
                 bool? hasBuiltinKnown = null;
                 RunBg(() =>
                 {
@@ -2577,10 +2689,10 @@ public sealed class IslandWindow : Window
                     RebuildLunarSettingsMenu(settingsHost.Menu!);
                     bool off = DisplayControl.IsBuiltinOff;
                     bool hb = off || _canvas.Screens.Any(s => s.Builtin) || (hasBuiltinKnown ?? true);
-                    builtinActionItem.Header = off ? "恢复内建屏" : "关闭内建屏";
+                    builtinActionItem.Header = Island.Core.Monitoring.I18n.T(off ? "恢复内建屏" : "关闭内建屏");
                     builtinActionItem.IsVisible = hb;
                 };
-                menu.Items.Add(new NativeMenuItem("显示器控制") { Menu = lunarMenu });
+                menu.Items.Add(new NativeMenuItem(Island.Core.Monitoring.I18n.T("显示器控制")) { Menu = lunarMenu });
             }
             // 主题子菜单（9 套，与 Windows 版同名；海岛假日拆成日/夜/自动三项）
             var themeMenu = new NativeMenu();
@@ -2590,11 +2702,11 @@ public sealed class IslandWindow : Window
                      ("Cyberpunk", "赛博朋克"), ("Pixel", "像素方块") })
             {
                 string n = t.Item1;
-                var mi = new NativeMenuItem(t.Item2) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _themeName == n };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(t.Item2)) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _themeName == n };
                 mi.Click += (_, _) => SetTheme(n);
                 themeMenu.Items.Add(mi);
             }
-            var themeHost = new NativeMenuItem("面板主题") { Menu = themeMenu };
+            var themeHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("面板主题")) { Menu = themeMenu };
             themeMenu.Opening += (_, _) =>
             {
                 int i = 0;
@@ -2604,85 +2716,95 @@ public sealed class IslandWindow : Window
             menu.Items.Add(themeHost);
 
             // ---------- 收起样式（单选）+ 自动轮换 ----------
-            // 三种收起视图本来就有，但此前用户无法切换 —— 这里给出入口。
             var styleMenu = new NativeMenu();
             var styleItems = new List<(string Name, string Label, NativeMenuItem Item)>();
             foreach (var (n, label) in new[] { ("clock", "时间胶囊"), ("combo", "信息胶囊"), ("dash", "仪表盘"), ("ai", "AI 额度"), ("media", "媒体律动"), ("pet", "小形象") })
             {
-                var mi = new NativeMenuItem(label) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _canvas.View == n };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(label)) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _canvas.View == n };
                 mi.Click += (_, _) => UserPickedView(n);   // 落盘 + 记录手选
                 styleItems.Add((n, label, mi));
                 styleMenu.Items.Add(mi);
             }
             styleMenu.Items.Add(new NativeMenuItemSeparator());
-            // 自动轮换（第六十轮）：小形象 ⇄ 信息胶囊，与「用哪款小形象」解耦。
-            var cycleItem = new NativeMenuItem("自动轮换（小形象 ⇄ 信息胶囊）")
-            { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _autoCycle };
+            // 自动轮换与长期小形象保持强互斥（对齐设置中心与 Windows 端）
+            var cycleItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("自动轮换（小形象 ⇄ 信息胶囊）"))
+            { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _autoCycle && !_petHoverOnly };
+            var hoverPetItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("长期小形象（悬停展开信息）"))
+            { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _petHoverOnly };
             cycleItem.Click += (_, _) =>
             {
-                _autoCycle = !_autoCycle;
+                bool next = !_autoCycle;
+                if (next && _petHoverOnly) SetPetHoverOnlyMode(false);
+                _autoCycle = next;
                 UpdateSetting(s => s.AutoCycleViews = _autoCycle);
                 cycleItem.IsChecked = _autoCycle;
-                if (_autoCycle) StartPetCycle();   // 立刻起轮换计时
+                hoverPetItem.IsChecked = _petHoverOnly;
+                if (_autoCycle) StartPetCycle();
                 else _cycleTimer.Stop();
             };
             styleMenu.Items.Add(cycleItem);
-            var hoverPetItem = new NativeMenuItem("长期小形象（悬停展开信息）")
-            { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _petHoverOnly };
             hoverPetItem.Click += (_, _) =>
             {
-                SetPetHoverOnlyMode(!_petHoverOnly);
+                bool next = !_petHoverOnly;
+                if (next && _autoCycle)
+                {
+                    _autoCycle = false;
+                    UpdateSetting(s => s.AutoCycleViews = false);
+                    _cycleTimer.Stop();
+                }
+                SetPetHoverOnlyMode(next);
                 hoverPetItem.IsChecked = _petHoverOnly;
+                cycleItem.IsChecked = _autoCycle;
             };
             styleMenu.Items.Add(hoverPetItem);
-            var styleHost = new NativeMenuItem("收起样式") { Menu = styleMenu };
+            var styleHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("收起样式")) { Menu = styleMenu };
             styleMenu.Opening += (_, _) =>
             {
                 foreach (var it in styleItems) it.Item.IsChecked = _canvas.View == it.Name;
-                cycleItem.IsChecked = _autoCycle;
+                cycleItem.IsChecked = _autoCycle && !_petHoverOnly;
                 hoverPetItem.IsChecked = _petHoverOnly;
             };
             menu.Items.Add(styleHost);
 
-            // ---------- 小形象款式（第六十轮）----------
+            // ---------- 小形象款式 ----------
             var petStyleMenu = new NativeMenu();
             var petStyleItems = new List<(string Id, NativeMenuItem Item)>();
             foreach (var (id, label) in PetFaceAv.Styles)
             {
-                var mi = new NativeMenuItem(label) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _canvas.Pet.Style == id };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(label)) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _canvas.Pet.Style == id };
                 mi.Click += (_, _) =>
                 {
-                    _canvas.Pet.Style = id;                 // 画布即时生效
+                    _canvas.Pet.Style = id;
                     _canvas.MarkDirty();
-                    UpdateSetting(s => s.PetStyle = id); // 落盘，重启保留
+                    UpdateSetting(s => s.PetStyle = id);
                 };
                 petStyleItems.Add((id, mi));
                 petStyleMenu.Items.Add(mi);
             }
-            var petStyleHost = new NativeMenuItem("小形象款式") { Menu = petStyleMenu };
+            var petStyleHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("小形象款式")) { Menu = petStyleMenu };
             petStyleMenu.Opening += (_, _) =>
             {
                 foreach (var it in petStyleItems) it.Item.IsChecked = _canvas.Pet.Style == it.Id;
             };
             menu.Items.Add(petStyleHost);
 
-            // ---------- 收起态装饰（参考 Vibe Island，两元素逐项开关）----------
+            // ---------- 收起态装饰 ----------
             var decorMenu = new NativeMenu();
             void AddDecor(string label, Func<bool> get, Action<bool> set, Action<Island.App.Services.Settings, bool> persist)
             {
-                var mi = new NativeMenuItem(label) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = get() };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(label)) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = get() };
                 mi.Click += (_, _) =>
                 {
                     bool next = !get();
-                    set(next);                                   // 画布即时生效（setter 标脏）
-                    UpdateSetting(s => persist(s, next));        // 落盘，重启保留
-                    RefreshCollapsedWidth();                     // 造型变了 → 胶囊要重新测宽
+                    set(next);
+                    UpdateSetting(s => persist(s, next));
+                    RefreshCollapsedWidth();
                 };
                 decorMenu.Items.Add(mi);
             }
             AddDecor("刘海融合造型", () => _canvas.DecorNotch, v => _canvas.DecorNotch = v, (s, v) => s.DecorNotch = v);
             AddDecor("字母标识环 C/M/G/D", () => _canvas.DecorLetters, v => _canvas.DecorLetters = v, (s, v) => s.DecorLetters = v);
-            var decorHost = new NativeMenuItem("收起态装饰") { Menu = decorMenu };
+            var decorHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("收起态装饰")) { Menu = decorMenu };
             decorMenu.Opening += (_, _) =>
             {
                 var items = decorMenu.Items.OfType<NativeMenuItem>().ToList();
@@ -2694,15 +2816,15 @@ public sealed class IslandWindow : Window
             };
             menu.Items.Add(decorHost);
 
-            // ---------- 信息胶囊样式（第五十四轮审美改造的开关：新版 ↔ 经典版）----------
+            // ---------- 信息胶囊样式 ----------
             var style2Menu = new NativeMenu();
-            var heroItem = new NativeMenuItem("数字主角") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _canvas.ComboNumericHero };
-            var classicItem = new NativeMenuItem("经典版（时间同级）") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = !_canvas.ComboNumericHero };
+            var heroItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("数字主角")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _canvas.ComboNumericHero };
+            var classicItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("经典版（时间同级）")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = !_canvas.ComboNumericHero };
             void SetComboStyle(bool hero)
             {
-                _canvas.ComboNumericHero = hero;              // 画布即时生效（setter 标脏）
-                UpdateSetting(s => s.ComboNumericHero = hero); // 落盘，重启保留
-                RefreshCollapsedWidth();                       // 字号变了 → 胶囊要重新测宽
+                _canvas.ComboNumericHero = hero;
+                UpdateSetting(s => s.ComboNumericHero = hero);
+                RefreshCollapsedWidth();
                 heroItem.IsChecked = hero;
                 classicItem.IsChecked = !hero;
             }
@@ -2710,7 +2832,7 @@ public sealed class IslandWindow : Window
             classicItem.Click += (_, _) => SetComboStyle(false);
             style2Menu.Items.Add(heroItem);
             style2Menu.Items.Add(classicItem);
-            var style2Host = new NativeMenuItem("胶囊样式") { Menu = style2Menu };
+            var style2Host = new NativeMenuItem(Island.Core.Monitoring.I18n.T("胶囊样式")) { Menu = style2Menu };
             style2Menu.Opening += (_, _) =>
             {
                 heroItem.IsChecked = _canvas.ComboNumericHero;
@@ -2720,8 +2842,7 @@ public sealed class IslandWindow : Window
 
             // ---------- 行为设置 ----------
             var behMenu = new NativeMenu();
-            // 常驻置顶
-            var topItem = new NativeMenuItem("常驻置顶") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _alwaysOnTop };
+            var topItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("常驻置顶")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _alwaysOnTop };
             topItem.Click += (_, _) =>
             {
                 _alwaysOnTop = !_alwaysOnTop;
@@ -2729,8 +2850,15 @@ public sealed class IslandWindow : Window
                 UpdateSetting(s => s.AlwaysOnTop = _alwaysOnTop);
             };
             behMenu.Items.Add(topItem);
-            // 鼠标穿透（游戏时不误触）
-            var thruItem = new NativeMenuItem("鼠标穿透") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _clickThrough };
+            var hideFsItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("全屏游戏/视频时自动隐藏")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _hideFullscreen };
+            hideFsItem.Click += (_, _) =>
+            {
+                _hideFullscreen = !_hideFullscreen;
+                ApplyAlwaysOnTop();
+                UpdateSetting(s => s.HideFullscreen = _hideFullscreen);
+            };
+            behMenu.Items.Add(hideFsItem);
+            var thruItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("鼠标穿透")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _clickThrough };
             thruItem.Click += (_, _) =>
             {
                 _clickThrough = !_clickThrough;
@@ -2739,12 +2867,11 @@ public sealed class IslandWindow : Window
             };
             behMenu.Items.Add(thruItem);
             behMenu.Items.Add(new NativeMenuItemSeparator());
-            // 展开方式
             var expMenu = new NativeMenu();
             var expItems = new List<(string Name, string Label, NativeMenuItem Item)>();
             foreach (var (n, label) in new[] { ("hover", "悬停展开"), ("always", "常驻展开"), ("never", "仅点击展开") })
             {
-                var mi = new NativeMenuItem(label) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _expandMode == n };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(label)) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _expandMode == n };
                 mi.Click += (_, _) =>
                 {
                     _expandMode = n;
@@ -2754,48 +2881,45 @@ public sealed class IslandWindow : Window
                 expItems.Add((n, label, mi));
                 expMenu.Items.Add(mi);
             }
-            var expHost = new NativeMenuItem("展开方式") { Menu = expMenu };
+            var expHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("展开方式")) { Menu = expMenu };
             expMenu.Opening += (_, _) =>
             {
                 foreach (var it in expItems) it.Item.IsChecked = _expandMode == it.Name;
             };
             behMenu.Items.Add(expHost);
 
-            // 剪贴板保留策略（第五十九轮）：退出时清除 / 1 天 / 7 天 / 30 天。
-            // 非「退出时清除」会把记录落到本机（%LOCALAPPDATA%/MyIsland/clipboard），过期自动清。
             var clipRetMenu = new NativeMenu();
             var clipRetItems = new List<(string Name, NativeMenuItem Item)>();
             foreach (var n in ClipboardHistory.RetentionOptions)
             {
-                var mi = new NativeMenuItem(ClipboardHistory.RetentionLabel(n)) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _clipRetention == n };
+                var mi = new NativeMenuItem(Island.Core.Monitoring.I18n.T(ClipboardHistory.RetentionLabel(n))) { ToggleType = NativeMenuItemToggleType.Radio, IsChecked = _clipRetention == n };
                 mi.Click += (_, _) =>
                 {
                     _clipRetention = n;
                     UpdateSetting(s => s.ClipboardRetention = n);
-                    // 立即按新策略处理：切到「退出时清除」→ 删档；切到 N 天 → 落盘当前记录
-                    if (ClipboardHistory.RetentionDays(n) <= 0) _clips.Save(n);
-                    else { _clips.ApplyRetention(n); _clips.Save(n); }
-                    _canvas.Clips = _clips.Items;
-                    _canvas.MarkDirty();
+                    RunBg(() =>
+                    {
+                        if (ClipboardHistory.RetentionDays(n) > 0) _clips.ApplyRetention(n);
+                        _clips.Save(n);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            _canvas.Clips = _clips.Items;
+                            _canvas.MarkDirty();
+                        });
+                    });
                 };
                 clipRetItems.Add((n, mi));
                 clipRetMenu.Items.Add(mi);
             }
-            var clipRetHost = new NativeMenuItem("剪贴板保留") { Menu = clipRetMenu };
+            var clipRetHost = new NativeMenuItem(Island.Core.Monitoring.I18n.T("剪贴板保留")) { Menu = clipRetMenu };
             clipRetMenu.Opening += (_, _) =>
             {
                 foreach (var it in clipRetItems) it.Item.IsChecked = _clipRetention == it.Name;
             };
             behMenu.Items.Add(clipRetHost);
 
-            // 启动时自动关闭内建屏（第六十四轮加开关）。
-            // 背景：2026-11-25 14:59 的 DCPEXT1 固件 panic（dual_pipe.c:321，双显示管道路径）
-            // 发生在本功能制造的「内建屏禁用 + 外接屏」拓扑下 —— 归因是苹果固件 bug，
-            // 但诱因关联无法排除。此前这个功能只有「用户在屏幕页主动关/恢复过」这一条
-            // 隐式设置路径，用户既不知道它存在、也没有总开关。现在给一个显式开关：
-            // 复发 dual_pipe panic 时可一键停用观察（参见 app.log 里的 [panic] 侦测输出）。
             bool autoClose = _settings.AutoCloseBuiltin;
-            var autoCloseItem = new NativeMenuItem("启动时关闭内建屏") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = autoClose };
+            var autoCloseItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("启动时关闭内建屏")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = autoClose };
             autoCloseItem.Click += (_, _) =>
             {
                 bool next = !autoCloseItem.IsChecked;
@@ -2809,6 +2933,7 @@ public sealed class IslandWindow : Window
             behMenu.Opening += (_, _) =>
             {
                 topItem.IsChecked = _alwaysOnTop;
+                hideFsItem.IsChecked = _hideFullscreen;
                 thruItem.IsChecked = _clickThrough;
                 autoCloseItem.IsChecked = _settings.AutoCloseBuiltin;
             };
@@ -2883,13 +3008,13 @@ public sealed class IslandWindow : Window
         _clips.Dispose();
         _media.Dispose();
         _hotKeys.Dispose();   // 热键探针：发 quit → 等待 → 兜底 Kill（确定性退出，不靠 stdin EOF 偶然生效）
-        // 退出前必须恢复内建屏：否则用户会面对一块黑掉的笔记本屏。
-        // 同步等最多 3 秒（进程要退出了，不能 fire-and-forget）；超时则守护进程靠 stdin 断开兜底。
-        if (OperatingSystem.IsMacOS())
+        // 仅当本次会话关闭过内建屏（或开启了自动关屏）时才执行退出恢复，平时零阻塞秒退
+        if (OperatingSystem.IsMacOS() && (DisplayControl.IsBuiltinOff || _settings.AutoCloseBuiltin))
         {
             var restore = System.Threading.Tasks.Task.Run(() => DisplayControl.RestoreBuiltin());
             restore.Wait(3000);
         }
+        _canvas.DisposeResources();
         _autoFollow?.Dispose();
         _weather.Dispose();
         _aiQuota.Dispose();

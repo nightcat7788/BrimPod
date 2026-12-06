@@ -19,9 +19,13 @@
         <string>zh-Hant</string>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
     <!-- 菜单栏应用：不在 Dock 显示图标、不显示窗口菜单，只有菜单栏入口 -->
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>BrimPod uses Apple Events to read playback status and control Apple Music and Spotify.</string>
     <key>NSHumanReadableCopyright</key><string>BrimPod · Desktop Dynamic Capsule</string>
 </dict>
 </plist>

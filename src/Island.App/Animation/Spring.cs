@@ -36,8 +36,8 @@ public sealed class Spring
     {
         if (!double.IsFinite(target)) return;
         Target = target;
-        if (stiffness.HasValue)
-            Tune(stiffness.Value, ratio ?? CurrentRatio());
+        if (stiffness.HasValue || ratio.HasValue)
+            Tune(stiffness ?? Stiffness, ratio ?? CurrentRatio());
     }
 
     /// <summary>未显式给 ratio 时按当前阻尼反推；刚度为 0 会除出 Infinity，这里兜一个默认值。</summary>

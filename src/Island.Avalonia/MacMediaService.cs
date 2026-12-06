@@ -130,9 +130,13 @@ public sealed class MacMediaService : IDisposable
         if (Interlocked.CompareExchange(ref _polling, 1, 0) != 0) return;
         try
         {
-            var snap = QueryAppleScriptPlayer("Music", "Apple Music")
-                    ?? QueryAppleScriptPlayer("Spotify", "Spotify")
-                    ?? new MacMediaSnapshot();
+            // 先通过 NSRunningApplication 进程内 O(1) 判断播放器是否运行，未运行时实现零 osascript 子进程
+            MacMediaSnapshot? snap = null;
+            if (MacInterop.IsAppRunningByBundleId("com.apple.Music"))
+                snap = QueryAppleScriptPlayer("Music", "Apple Music");
+            if (snap is null && MacInterop.IsAppRunningByBundleId("com.spotify.client"))
+                snap = QueryAppleScriptPlayer("Spotify", "Spotify");
+            snap ??= new MacMediaSnapshot();
 
             bool changed;
             lock (_gate)
@@ -320,12 +324,17 @@ public sealed class MacMediaService : IDisposable
             psi.ArgumentList.Add(script);
             using var proc = Process.Start(psi);
             if (proc is null) return null;
-            string stdout = proc.StandardOutput.ReadToEnd();
+            // 并发排空 stdout/stderr，防止 stderr 满缓冲或 osascript 阻塞导致永久卡死
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(1500))
             {
-                try { proc.Kill(); } catch { }
+                try { proc.Kill(true); } catch { }
+                try { proc.WaitForExit(300); } catch { }
                 return null;
             }
+            string stdout = outTask.Wait(300) ? outTask.Result : "";
+            errTask.Wait(100);
             return proc.ExitCode == 0 ? stdout : null;
         }
         catch { return null; }

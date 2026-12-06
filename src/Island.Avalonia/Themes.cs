@@ -62,7 +62,7 @@ public sealed record Palette
     /// 默认深色（Apple 风格）：接近 macOS 窗口底色的冷中性，强调色为系统蓝。
     /// 表面层级：#1C1C1E → #2C2C2E → #3A3A3C
     /// </summary>
-    public static Palette Dark => new()
+    public static Palette Dark { get; } = new()
     {
         Surface = Color.FromRgb(0x1C, 0x1C, 0x1E),
         Elevated = Color.FromRgb(0x2A, 0x2A, 0x2D),
@@ -84,7 +84,7 @@ public sealed record Palette
     /// <summary>
     /// 浅色（Apple 风格）：macOS 浅色窗口的暖白中性，几乎不用描边，靠极轻色调差分层。
     /// </summary>
-    public static Palette Light => new()
+    public static Palette Light { get; } = new()
     {
         Surface = Color.FromRgb(0xF2, 0xF2, 0xF5),
         Elevated = Color.FromRgb(0xFF, 0xFF, 0xFF),
@@ -104,7 +104,7 @@ public sealed record Palette
     };
 
     /// <summary>One Dark Pro：保持其标志性的蓝紫底色，但中性色阶重排成与其它主题一致的结构。</summary>
-    public static Palette OneDark => new()
+    public static Palette OneDark { get; } = new()
     {
         Surface = Color.FromRgb(0x23, 0x27, 0x2E),
         Elevated = Color.FromRgb(0x2E, 0x33, 0x3C),
@@ -124,7 +124,7 @@ public sealed record Palette
     };
 
     /// <summary>GitHub Dark：偏冷的中性 + GitHub 蓝。</summary>
-    public static Palette GitHubDark => new()
+    public static Palette GitHubDark { get; } = new()
     {
         Surface = Color.FromRgb(0x0D, 0x11, 0x17),
         Elevated = Color.FromRgb(0x1C, 0x23, 0x2C),
@@ -144,7 +144,7 @@ public sealed record Palette
     };
 
     /// <summary>Dracula：紫调底色 + 其标志性的粉紫强调。</summary>
-    public static Palette Dracula => new()
+    public static Palette Dracula { get; } = new()
     {
         Surface = Color.FromRgb(0x23, 0x25, 0x2E),
         Elevated = Color.FromRgb(0x31, 0x34, 0x40),
@@ -164,7 +164,7 @@ public sealed record Palette
     };
 
     /// <summary>Night Owl：深蓝底 + 其标志性的天蓝强调。</summary>
-    public static Palette NightOwl => new()
+    public static Palette NightOwl { get; } = new()
     {
         Surface = Color.FromRgb(0x01, 0x18, 0x2A),
         Elevated = Color.FromRgb(0x0D, 0x28, 0x40),
@@ -187,7 +187,7 @@ public sealed record Palette
     /// 海岛假日·白天：清爽的浅青灰底 + 海蓝强调。
     /// （原版是暖沙 #F4ECDD + 青绿强调——暖米白作"高级感"是规范明令避免的 Muddy Premium 做法）
     /// </summary>
-    public static Palette IslandDay => new()
+    public static Palette IslandDay { get; } = new()
     {
         Surface = Color.FromRgb(0xEE, 0xF3, 0xF6),
         Elevated = Color.FromRgb(0xFF, 0xFF, 0xFF),
@@ -207,7 +207,7 @@ public sealed record Palette
     };
 
     /// <summary>海岛假日·夜晚：深青灰底 + 与白天同色系的强调（继承白天的强调色，只换表面与文字）。</summary>
-    public static Palette IslandNight => IslandDay with
+    public static Palette IslandNight { get; } = IslandDay with
     {
         Surface = Color.FromRgb(0x14, 0x1E, 0x24),
         Elevated = Color.FromRgb(0x22, 0x32, 0x3B),
@@ -222,7 +222,7 @@ public sealed record Palette
     };
 
     /// <summary>赛博朋克：边缘行者 —— 近黑底 + 电光青强调（保留其个性，但中性色阶重排）。</summary>
-    public static Palette Cyberpunk => new()
+    public static Palette Cyberpunk { get; } = new()
     {
         Surface = Color.FromRgb(0x08, 0x0A, 0x0F),
         Elevated = Color.FromRgb(0x19, 0x1F, 0x28),
@@ -242,7 +242,7 @@ public sealed record Palette
     };
 
     /// <summary>像素方块：纯黑底 + 琥珀单色（Nothing OS 风格）。保留其单色个性。</summary>
-    public static Palette Pixel => new()
+    public static Palette Pixel { get; } = new()
     {
         Surface = Color.FromRgb(0x00, 0x00, 0x00),
         Elevated = Color.FromRgb(0x16, 0x16, 0x16),

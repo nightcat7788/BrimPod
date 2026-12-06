@@ -20,7 +20,7 @@ rm -rf "$OUT"
 
 echo "==> 完整 publish"
 "$DOTNET" publish src/Island.Avalonia/Island.Avalonia.csproj \
-    -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true \
+    -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:SkipDisplayToolsBuild=true \
     -o "$OUT" --nologo
 
 echo "==> 编译原生辅助工具"
@@ -29,10 +29,12 @@ bash "$ROOT/tools/display-tools/build.sh" "$OUT"
 echo "==> 校验产物"
 fail=0
 dylibs=$(ls "$OUT"/*.dylib 2>/dev/null | wc -l | tr -d ' ')
-if [[ "$dylibs" -lt 5 ]]; then
-    echo "[error] 只找到 $dylibs 个 .dylib（应至少 5 个）—— .app 会启动即崩" >&2
-    fail=1
-fi
+for lib in libAvaloniaNative.dylib libHarfBuzzSharp.dylib libSkiaSharp.dylib libe_sqlite3.dylib; do
+    if [[ ! -f "$OUT/$lib" ]]; then
+        echo "[error] 缺少必需运行库 $lib —— .app 会启动即崩" >&2
+        fail=1
+    fi
+done
 for tool in ddc-helper screen-guardian island-screens island-devices island-hotkey app-icon island-thermal; do
     if [[ ! -x "$OUT/$tool" ]]; then
         echo "[error] 缺少原生工具 $tool" >&2

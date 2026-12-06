@@ -35,11 +35,13 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetClipRetention = _ => { };
         public Action<string> SetWeatherCity = _ => { };
         public Action<bool> SetAlwaysOnTop = _ => { };
+        public Action<bool> SetHideFullscreen = _ => { };
         public Action<bool> SetClickThrough = _ => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
         public AiQuotaEngine? AiQuota;
         public ISecretStore? AiSecrets;
         public Action ApplyAiQuotaConfig = () => { };
+        public Action ApplyAiQuotaDisplayOnly = () => { };
     }
 
     private static readonly (string Id, string Label)[] Themes =
@@ -249,6 +251,7 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("小形象展示时长", petDurCombo));
         behavior.Children.Add(Row("信息胶囊展示时长", infoDurCombo));
         behavior.Children.Add(Row("常驻置顶", Switch(settings.AlwaysOnTop, host.SetAlwaysOnTop)));
+        behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
         if (OperatingSystem.IsMacOS())
             behavior.Children.Add(Row("启动时自动关闭内建屏", Switch(settings.AutoCloseBuiltin, host.SetAutoCloseBuiltin)));
@@ -263,7 +266,9 @@ public sealed class MacSettingsWindow : Window
             Watermark = I18n.T("留空自动定位"),
         };
         var cityApply = new Button { Content = I18n.T("应用"), Margin = new Thickness(6, 0, 0, 0) };
-        cityApply.Click += (_, _) => host.SetWeatherCity(cityBox.Text?.Trim() ?? "");
+        void CommitCity() => host.SetWeatherCity(cityBox.Text?.Trim() ?? "");
+        cityApply.Click += (_, _) => CommitCity();
+        cityBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitCity(); e.Handled = true; } };
         var cityPanel = new StackPanel { Orientation = Orientation.Horizontal };
         cityPanel.Children.Add(cityBox);
         cityPanel.Children.Add(cityApply);
@@ -329,9 +334,13 @@ public sealed class MacSettingsWindow : Window
                     if (host.AiQuota is null) return;
                     testBtn.IsEnabled = false;
                     statusTb.Text = I18n.T("正在测试…");
-                    var (_, msg, _) = await host.AiQuota.TestColumnAsync(col);
-                    statusTb.Text = I18n.T(msg);
-                    testBtn.IsEnabled = true;
+                    try
+                    {
+                        var (_, msg, _) = await host.AiQuota.TestColumnAsync(col);
+                        statusTb.Text = I18n.T(msg);
+                    }
+                    catch (Exception ex) { statusTb.Text = ex.Message; }
+                    finally { testBtn.IsEnabled = true; }
                 };
                 var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
                 rightBtns.Children.Add(testBtn);
@@ -351,27 +360,48 @@ public sealed class MacSettingsWindow : Window
                 inner.Children.Add(Row("配额来源", Combo(quotaOpts, col.QuotaSource, v => { col.QuotaSource = v; SaveAiCols(); RebuildAiCols(); })));
                 inner.Children.Add(Row("统计应用", Combo(statsOpts, col.StatsApp, v => { col.StatsApp = v; SaveAiCols(); })));
 
-                var targetBox = new TextBox { Width = 120, Text = col.TargetAmount?.ToString("0.##") ?? "", Watermark = "可选如 100" };
-                targetBox.TextChanged += (_, _) =>
+                // 目标金额仅在失焦或回车时提交并本地刷新，避免每次按键触发保存和网络拉取
+                var targetBox = new TextBox { Width = 120, Text = col.TargetAmount?.ToString("0.##") ?? "", Watermark = I18n.T("可选如 100") };
+                void CommitTarget()
                 {
-                    col.TargetAmount = double.TryParse(targetBox.Text?.Trim(), out double t) && t > 0 ? t : null;
-                    SaveAiCols();
-                };
+                    double? next = double.TryParse(targetBox.Text?.Trim(), out double t) && t > 0 ? t : null;
+                    if (col.TargetAmount == next) return;
+                    col.TargetAmount = next;
+                    settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(aiCols);
+                    host.ApplyAiQuotaDisplayOnly();
+                }
+                targetBox.LostFocus += (_, _) => CommitTarget();
+                targetBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitTarget(); e.Handled = true; } };
                 inner.Children.Add(Row("目标金额", targetBox));
 
                 if (desc.AuthKind is QuotaAuthKind.ApiKey or QuotaAuthKind.LocalOrApiKey)
                 {
                     string secKey = AiQuotaEngine.ApiKeySecretKey(col.Id);
-                    bool hasKey = host.AiSecrets?.Has(secKey) == true;
-                    var keyBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = hasKey ? "已保存在钥匙串" : "输入官方 API 密钥" };
-                    var saveBtn = new Button { Content = "保存", Margin = new Thickness(4, 0, 0, 0) };
-                    saveBtn.Click += (_, _) =>
+                    var keyBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = I18n.T("输入官方 API 密钥") };
+                    if (host.AiSecrets is { } secStore)
+                    {
+                        _ = System.Threading.Tasks.Task.Run(() => secStore.Has(secKey)).ContinueWith(t =>
+                        {
+                            if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && t.Result)
+                                global::Avalonia.Threading.Dispatcher.UIThread.Post(() => keyBox.Watermark = I18n.T("已保存在钥匙串"));
+                        });
+                    }
+                    var saveBtn = new Button { Content = I18n.T("保存"), Margin = new Thickness(4, 0, 0, 0) };
+                    saveBtn.Click += async (_, _) =>
                     {
                         if (host.AiSecrets is null || string.IsNullOrWhiteSpace(keyBox.Text)) return;
-                        host.AiSecrets.Set(secKey, keyBox.Text);
+                        string secret = keyBox.Text;
                         keyBox.Text = "";
-                        statusTb.Text = "✓ 已加密保存至系统钥匙串";
-                        host.ApplyAiQuotaConfig();
+                        saveBtn.IsEnabled = false;
+                        try
+                        {
+                            await System.Threading.Tasks.Task.Run(() => host.AiSecrets.Set(secKey, secret));
+                            keyBox.Watermark = I18n.T("已保存在钥匙串");
+                            statusTb.Text = I18n.T("✓ 已加密保存至系统钥匙串");
+                            host.ApplyAiQuotaConfig();
+                        }
+                        catch (Exception ex) { statusTb.Text = ex.Message; }
+                        finally { saveBtn.IsEnabled = true; }
                     };
                     var keyPanel = new StackPanel { Orientation = Orientation.Horizontal };
                     keyPanel.Children.Add(keyBox);
@@ -382,22 +412,29 @@ public sealed class MacSettingsWindow : Window
                 if (desc.AuthKind == QuotaAuthKind.BrowserLogin && !string.IsNullOrEmpty(desc.OfficialDomain))
                 {
                     string bKey = AiQuotaEngine.BrowserTokenSecretKey(col.QuotaSource);
-                    var loginBtn = new Button { Content = $"独立浏览器登录 {desc.OfficialDomain}" };
+                    var loginBtn = new Button { Content = $"{I18n.T("独立浏览器登录")} {desc.OfficialDomain}" };
                     loginBtn.Click += (_, _) =>
                     {
                         MacSecretStore.LaunchIsolatedLogin($"https://{desc.OfficialDomain}");
-                        statusTb.Text = "已在独立浏览器打开官网；登录后将凭据粘贴至下方保存。";
+                        statusTb.Text = I18n.T("已在独立浏览器打开官网；登录后将凭据粘贴至下方保存。");
                     };
                     inner.Children.Add(loginBtn);
-                    var ckBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = "粘贴登录凭据" };
-                    var ckSave = new Button { Content = "保存", Margin = new Thickness(4, 0, 0, 0) };
-                    ckSave.Click += (_, _) =>
+                    var ckBox = new TextBox { Width = 170, PasswordChar = '●', Watermark = I18n.T("粘贴登录凭据") };
+                    var ckSave = new Button { Content = I18n.T("保存"), Margin = new Thickness(4, 0, 0, 0) };
+                    ckSave.Click += async (_, _) =>
                     {
                         if (host.AiSecrets is null || string.IsNullOrWhiteSpace(ckBox.Text)) return;
-                        host.AiSecrets.Set(bKey, ckBox.Text);
+                        string secret = ckBox.Text;
                         ckBox.Text = "";
-                        statusTb.Text = $"✓ 已加密保存，仅发往 https://{desc.OfficialDomain}";
-                        host.ApplyAiQuotaConfig();
+                        ckSave.IsEnabled = false;
+                        try
+                        {
+                            await System.Threading.Tasks.Task.Run(() => host.AiSecrets.Set(bKey, secret));
+                            statusTb.Text = $"{I18n.T("✓ 已加密保存")} · https://{desc.OfficialDomain}";
+                            host.ApplyAiQuotaConfig();
+                        }
+                        catch (Exception ex) { statusTb.Text = ex.Message; }
+                        finally { ckSave.IsEnabled = true; }
                     };
                     var ckPanel = new StackPanel { Orientation = Orientation.Horizontal };
                     ckPanel.Children.Add(ckBox);
@@ -413,8 +450,7 @@ public sealed class MacSettingsWindow : Window
                         Switch(col.OnlineEnabled && (col.CliProbeEnabled || agyFound), v => { col.OnlineEnabled = v; col.CliProbeEnabled = v; SaveAiCols(); })));
                 }
 
-                if (!string.IsNullOrEmpty(statusTb.Text) || true)
-                    inner.Children.Add(statusTb);
+                inner.Children.Add(statusTb);
 
                 aiColsHost.Children.Add(new Border
                 {
@@ -467,7 +503,7 @@ public sealed class MacSettingsWindow : Window
             if (!UpdateChecker.IsSafeOfficialReleaseUrl(macRelUrl) && macRelUrl != UpdateChecker.ReleasesPageUrl) return;
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("open", macRelUrl) { UseShellExecute = false });
+                using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("open", macRelUrl) { UseShellExecute = false });
             }
             catch { }
         };
@@ -476,12 +512,16 @@ public sealed class MacSettingsWindow : Window
         {
             macCheckBtn.IsEnabled = false;
             updLabel.Text = I18n.T("正在连接 GitHub 检查最新版本…");
-            var res = await UpdateChecker.CheckLatestAsync(Island.App.Services.Settings.AppVersion);
-            macRelUrl = res.ReleaseUrl;
-            updLabel.Text = res.Message;
-            macOpenBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
-            macOpenBtn.IsVisible = res.HasUpdate || !res.Success;
-            macCheckBtn.IsEnabled = true;
+            try
+            {
+                var res = await UpdateChecker.CheckLatestAsync(Island.App.Services.Settings.AppVersion);
+                macRelUrl = res.ReleaseUrl;
+                updLabel.Text = res.Message;
+                macOpenBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
+                macOpenBtn.IsVisible = res.HasUpdate || !res.Success;
+            }
+            catch (Exception ex) { updLabel.Text = ex.Message; }
+            finally { macCheckBtn.IsEnabled = true; }
         };
         var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
         updBtns.Children.Add(macCheckBtn);

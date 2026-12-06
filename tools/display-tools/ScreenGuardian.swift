@@ -6,13 +6,21 @@ private final class Commands {
     private var confirmed = false
     private var connected = true
     private var restoring = false
+    let wake = DispatchSemaphore(value: 0)
 
     func accept(_ command: String?) {
         lock.lock()
-        defer { lock.unlock() }
         if command == "keep" { confirmed = true }
         if command == "restore" { restoring = true }
         if command == nil { connected = false }
+        lock.unlock()
+        wake.signal()
+    }
+
+    var isConfirmed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return confirmed
     }
 
     func shouldRestore(externalAvailable: Bool, expired: Bool) -> Bool {
@@ -71,7 +79,9 @@ enum ScreenGuardian {
             while CGDisplayIsOnline(id) == 0 {
                 if commands.shouldRestore(externalAvailable: !BuiltinDisplayEngine.visibleExternalIDs().isEmpty,
                                           expired: DispatchTime.now() >= deadline) { break }
-                Thread.sleep(forTimeInterval: 0.25)
+                // 未确认前每 0.5s 检查 15 秒倒计时；确认常驻后拉长到 1.5s，信号/stdin/父进程退出通过 semaphore 毫秒级唤醒
+                let waitSec: Double = commands.isConfirmed ? 1.5 : 0.5
+                _ = commands.wake.wait(timeout: .now() + waitSec)
             }
         } catch {
             print("ERROR:\(error.localizedDescription)")

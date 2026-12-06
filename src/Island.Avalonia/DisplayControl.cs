@@ -306,6 +306,19 @@ public static class DisplayControl
     public static DdcResult SetPercentEx(string uuid, uint id, int code, int percent, bool builtin = false)
     {
         if (IsWritePaused(uuid, code)) return new(DdcStatus.Paused, null, "此项写入已暂停，请检查连接后点\"允许重试\"。");
+        // 内建屏走 DisplayServices 私有框架（<1ms），无需争抢外接屏 DDC 总线锁或 400ms I2C 冷却
+        if (builtin)
+        {
+            if (code == VcpBrightness)
+            {
+                var (min, max) = GetBrightnessRange(uuid);
+                percent = (int)Math.Clamp(percent, min, max);
+            }
+            var br = BuiltinBrightness.Set(percent, id);
+            if (br.Ok) _failedWrites.TryRemove((uuid, code), out _);
+            else if (br.Status == DdcStatus.WriteUnconfirmed) _failedWrites[(uuid, code)] = 1;
+            return br;
+        }
         _refreshGate.Wait();      // 与"整轮刷新"互斥：写事务不能被读事务打断
         try
         {
@@ -313,16 +326,17 @@ public static class DisplayControl
             if (last != 0)
             {
                 long elapsed = Environment.TickCount64 - last;
-                if (elapsed >= 0 && elapsed < 400) Thread.Sleep((int)(400 - elapsed));
+                // 统一单次 350ms 写后/读写间隔冷却，避免 SetPercentEx 与 Core 双重睡眠累计 720ms
+                if (elapsed >= 0 && elapsed < 350) Thread.Sleep((int)(350 - elapsed));
             }
-            var r = SetPercentExCore(uuid, id, code, percent, builtin);
+            var r = SetPercentExCore(uuid, id, code, percent);
             Volatile.Write(ref _lastDdcTick, Environment.TickCount64);
             return r;
         }
         finally { _refreshGate.Release(); }
     }
 
-    private static DdcResult SetPercentExCore(string uuid, uint id, int code, int percent, bool builtin)
+    private static DdcResult SetPercentExCore(string uuid, uint id, int code, int percent)
     {
         if (code == VcpBrightness)
         {
@@ -333,20 +347,9 @@ public static class DisplayControl
         _ddcGate.Wait();
         try
         {
-            if (builtin)
-            {
-                r = BuiltinBrightness.Set(percent, id);
-                if (r.Ok) _failedWrites.TryRemove((uuid, code), out _);
-                else if (r.Status == DdcStatus.WriteUnconfirmed) _failedWrites[(uuid, code)] = 1;
-            }
-            else
-            {
-                r = SetPercentUnlocked(uuid, id, code, percent);
-                // 写后冷却：ddc-helper 的 set 内部做 3 次确认读取，刚结束时总线仍忙（实测 300ms 才稳）
-                if (r.Ok || r.Status == DdcStatus.WriteUnconfirmed) Thread.Sleep(320);
-                if (r.Ok) _failedWrites.TryRemove((uuid, code), out _);
-                else if (r.Status == DdcStatus.WriteUnconfirmed) _failedWrites[(uuid, code)] = 1;
-            }
+            r = SetPercentUnlocked(uuid, id, code, percent);
+            if (r.Ok) _failedWrites.TryRemove((uuid, code), out _);
+            else if (r.Status == DdcStatus.WriteUnconfirmed) _failedWrites[(uuid, code)] = 1;
         }
         finally { _ddcGate.Release(); }
         return r;
@@ -555,7 +558,11 @@ public static class DisplayControl
                 BuiltinOffKept = false;
                 _ = Task.Run(async () =>
                 {
-                    try { await p.StandardOutput.ReadToEndAsync(); await p.StandardError.ReadToEndAsync(); }
+                    try
+                    {
+                        // 并发排空 stdout 与 stderr，防止守护进程长时运行期间 stderr 写满管道引发死锁
+                        await Task.WhenAll(p.StandardOutput.ReadToEndAsync(), p.StandardError.ReadToEndAsync());
+                    }
                     catch { /* 探针退出时读流中断 */ }
                 });
                 return null;
@@ -616,9 +623,8 @@ public static class DisplayControl
             uint builtinId = FindBuiltinViaSkyLight();
             if (builtinId == 0) return;       // 这台机器没有内建屏（台式 Mac）
 
-            string? lister = Locate(ListName);
-            bool builtinVisible = lister is not null && Run(lister, 2500).Contains("|builtin", StringComparison.Ordinal);
-            if (!builtinVisible)
+            // 直接通过 CoreGraphics 查询内建屏是否在线，避免每次退出都起 island-screens 子进程拖慢退出
+            if (CGDisplayIsOnline(builtinId) == 0)
             {
                 RestoreBuiltinDirect(builtinId);
             }
@@ -649,6 +655,8 @@ public static class DisplayControl
         catch (Exception ex) { Log("restore direct", ex); }
     }
 
+    [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", EntryPoint = "CGDisplayIsOnline")]
+    private static extern int CGDisplayIsOnline(uint display);
     [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", EntryPoint = "CGBeginDisplayConfiguration")]
     private static extern int CGBeginDisplayConfiguration(ref IntPtr config);
     [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", EntryPoint = "CGCancelDisplayConfiguration")]

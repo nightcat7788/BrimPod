@@ -1,5 +1,5 @@
 #!/bin/bash
-# 把 publish/osx-arm64 产物组装成 MyIsland.app（带图标、可放 /Applications、菜单栏显示）
+# 把 publish/osx-arm64 产物组装成 BrimPod.app（带图标、可放 /Applications、菜单栏显示）
 # 用法：bash packaging/macos/make-app.sh [publish目录] [输出目录]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -27,9 +27,26 @@ APP="$OUT/BrimPod.app"
 rm -rf "$APP" "$OUT/MyIsland.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# 显示器与温度原生工具：强制从源码重新编译，保证协议一致
-bash "$ROOT/tools/display-tools/build.sh" "$SRC"
-echo "[ok] 原生辅助工具已从源码重新编译"
+# 显示器与温度原生工具：若缺失或任一源码比产物新则重新编译，避免紧跟 publish.sh 重复编译 3 遍
+TOOLS=(island-thermal island-screens ddc-helper screen-guardian app-icon island-devices island-hotkey)
+need_tools_build=0
+for t in "${TOOLS[@]}"; do
+    if [[ ! -x "$SRC/$t" ]]; then
+        need_tools_build=1
+        break
+    fi
+done
+if [[ "$need_tools_build" -eq 0 ]]; then
+    if find "$ROOT/tools" -type f \( -name '*.m' -o -name '*.h' -o -name '*.swift' -o -name 'build.sh' \) -newer "$SRC/island-thermal" | grep -q .; then
+        need_tools_build=1
+    fi
+fi
+if [[ "$need_tools_build" -ne 0 ]]; then
+    bash "$ROOT/tools/display-tools/build.sh" "$SRC"
+    echo "[ok] 原生辅助工具已从源码重新编译"
+else
+    echo "[ok] 原生辅助工具已是最新，跳过重复编译"
+fi
 
 cp "$SRC"/Island.Avalonia "$APP/Contents/MacOS/"
 shopt -s nullglob
@@ -41,7 +58,6 @@ if [ ${#_dylibs[@]} -eq 0 ]; then
 fi
 cp "${_dylibs[@]}" "$APP/Contents/MacOS/"
 
-TOOLS=(island-thermal island-screens ddc-helper screen-guardian app-icon island-devices island-hotkey)
 for t in "${TOOLS[@]}"; do
     if [ -f "$SRC/$t" ]; then
         cp "$SRC/$t" "$APP/Contents/MacOS/"
@@ -68,7 +84,15 @@ cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.
     printf "\n"
 } > "$APP/Contents/Resources/NOTICE.txt"
 
-codesign --force --deep --sign - "$APP"
+# 自底向上签名（替代已废弃的 codesign --deep）：先签全部 dylib 与原生工具，再签主程序与 .app 包
+for bin in "$APP/Contents/MacOS/"*.dylib; do
+    codesign --force --sign - "$bin"
+done
+for t in "${TOOLS[@]}"; do
+    codesign --force --sign - "$APP/Contents/MacOS/$t"
+done
+codesign --force --sign - "$APP/Contents/MacOS/Island.Avalonia"
+codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 echo "[ok] codesign 校验通过"
 

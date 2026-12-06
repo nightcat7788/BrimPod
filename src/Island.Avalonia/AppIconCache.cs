@@ -41,18 +41,22 @@ public sealed class AppIconCache
         return null;
     }
 
-    /// <summary>把待取的路径批量问一次探针（后台线程调用）。</summary>
-    public void Flush()
+    /// <summary>是否有待拉取的应用图标路径。</summary>
+    public bool HasPending { get { lock (_gate) return _pending.Count > 0; } }
+
+    /// <summary>把待取的路径批量问一次探针（后台线程调用）。有新增或变更时返回 true。</summary>
+    public bool Flush()
     {
         string[] batch;
         lock (_gate)
         {
-            if (_pending.Count == 0) return;
+            if (_pending.Count == 0) return false;
             batch = _pending.ToArray();
             _pending.Clear();
         }
-        if (_toolPath is null || !File.Exists(_toolPath)) { MarkAllUnknown(batch); return; }
+        if (_toolPath is null || !File.Exists(_toolPath)) { MarkAllUnknown(batch); return false; }
 
+        bool fetchedAny = false;
         try
         {
             var psi = new ProcessStartInfo(_toolPath)
@@ -61,7 +65,7 @@ public sealed class AppIconCache
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             };
             using var p = Process.Start(psi);
-            if (p is null) { MarkAllUnknown(batch); return; }
+            if (p is null) { MarkAllUnknown(batch); return false; }
             // 先挂起异步读取 stdout/stderr，再向 stdin 写入批量路径，防止输出填满管道缓冲引发死锁
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
@@ -83,7 +87,7 @@ public sealed class AppIconCache
                 string path = line[..tab].Trim();
                 string b64 = line[(tab + 1)..].Trim();
                 if (b64.Length == 0) { _known[path] = true; continue; }
-                try { _cache[path] = Convert.FromBase64String(b64); }
+                try { _cache[path] = Convert.FromBase64String(b64); fetchedAny = true; }
                 catch { _known[path] = true; }
             }
             // 探针没回的（超时/崩溃）标记为已知取不到，避免每帧重复排队
@@ -94,6 +98,7 @@ public sealed class AppIconCache
             Console.Error.WriteLine($"[app-icon] {ex.GetType().Name}: {ex.Message}");
             MarkAllUnknown(batch);
         }
+        return fetchedAny;
     }
 
     private void MarkAllUnknown(IEnumerable<string> paths)

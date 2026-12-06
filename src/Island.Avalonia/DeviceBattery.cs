@@ -33,7 +33,7 @@ public static class DeviceBattery
             if (p is null) return list;
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { /* 失败降级：保留默认值/上次值 */ } }
+            if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { /* 失败降级：保留默认值/上次值 */ } try { p.WaitForExit(300); } catch { } }
             string text = outTask.Wait(500) ? outTask.Result : "";
             errTask.Wait(100);
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))

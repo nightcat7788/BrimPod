@@ -223,9 +223,9 @@ public sealed partial class IslandCanvas
             rx -= 26;
         }
 
-        // 结构化去重总计胶囊（对齐 Windows v1.3.5）
+        // 结构化去重总计胶囊（对齐 Windows v1.3.5 与 I18n 动态翻译正则）
         var totals = QuotaDeduplicator.ComputeUniqueTotals(snaps);
-        string summaryStr = $"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)})  │  7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})";
+        string summaryStr = $"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)}) · 7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})";
         var sumFt = RenderKit.Trimmed(summaryStr, 10.2, pal.Text, Math.Max(110, rx - left - 24), true);
         var sumPill = SafeRect(left, contentY + 1, Math.Min(Math.Max(110, rx - left - 6), sumFt.WidthIncludingTrailingWhitespace + 20), 22);
         dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(sumPill, 11));
@@ -269,9 +269,10 @@ public sealed partial class IslandCanvas
         double innerW = Math.Max(40, box.Width - pad * 2);
         double y = box.Y + 10;
 
-        var nameFt = RenderKit.Trimmed(snap.Config.EffectiveName, 12, pal.Text, innerW - (snap.IsStale ? 14 : 0), true);
+        bool hasBadgeDot = snap.IsStale || !string.IsNullOrEmpty(snap.ErrorMessage);
+        var nameFt = RenderKit.Trimmed(snap.Config.EffectiveName, 12, pal.Text, innerW - (hasBadgeDot ? 14 : 0), true);
         dc.DrawText(nameFt, new Point(box.X + pad, y));
-        if (snap.IsStale || !string.IsNullOrEmpty(snap.ErrorMessage))
+        if (hasBadgeDot)
         {
             var dotCol = snap.NextAllowedFetchUtc is not null ? pal.Up : pal.Warning;
             dc.DrawEllipse(RenderKit.BrushOf(dotCol), null, new Point(box.Right - pad - 4, y + nameFt.Height / 2), 3.2, 3.2);

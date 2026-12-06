@@ -10,14 +10,15 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // 先获取单实例锁再轮转日志：避免二次启动在退出前覆盖/截断运行中实例的 app.log 与 app.log.1（PanicWatch 基线）
+        if (!TryAcquireSingleInstance())
+        {
+            Console.Error.WriteLine("[startup] 已有 BrimPod 实例在运行，本次启动退出。");
+            return;
+        }
         // 日志落盘：代码里有 31 处 Console.Error 诊断点（DDC 失败原因 / 热键注册 / 布局告警），
         // 但 .app 双击启动时 stderr 无人接收 → 用户报障时无现场。重定向到固定文件，滚动保留 3 份。
         RedirectLogs();
-        if (!TryAcquireSingleInstance())
-        {
-            Console.Error.WriteLine("[startup] 已有 MyIsland 实例在运行，本次启动退出。");
-            return;
-        }
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Console.Error.WriteLine($"[fatal] UnhandledException: {e.ExceptionObject}");
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -115,12 +116,20 @@ internal static class Program
         public static void Release(IntPtr p) { if (p != IntPtr.Zero) CFRelease(p); }
     }
 
+    [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
+    private static extern uint CGMainDisplayID();
+
+    [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
+    private static extern int CGDisplayIsAsleep(uint display);
+
     private static void WakeDisplays()
     {
         if (!OperatingSystem.IsMacOS()) return;
         IntPtr name = IntPtr.Zero;
         try
         {
+            // 主屏已唤醒时无需触发系统唤醒断言与 350ms 同步阻塞（冷启动立省 350ms）
+            if (CGDisplayIsAsleep(CGMainDisplayID()) == 0) return;
             uint id = 0;
             name = CFString.CreateNative(IOPMAssertionName);
             if (name == IntPtr.Zero) return;

@@ -110,8 +110,10 @@ public sealed class HotKeyClient : IDisposable
         }
         if (line.StartsWith("ERR "))
         {
-            // 探针的 RegisterEventHotKey 失败（-9878 = 已被占用）
-            LastError = line.Length > 8 ? $"快捷键注册失败：{line.Substring(8)}（-9878 表示已被其他应用占用）" : "快捷键注册失败";
+            // 格式："ERR <id> <code>"（-9878 = 已被其他应用占用），按空格切分避免截断负号与首位数字
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string code = parts.Length >= 3 ? parts[2] : (parts.Length == 2 ? parts[1] : "");
+            LastError = code.Length > 0 ? $"快捷键注册失败：{code}（-9878 表示已被其他应用占用）" : "快捷键注册失败";
             Console.Error.WriteLine($"[hotkey] {LastError}");
         }
     }

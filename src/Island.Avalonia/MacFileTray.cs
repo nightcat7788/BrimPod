@@ -73,11 +73,11 @@ public sealed class MacFileTray
                 var psi = new ProcessStartInfo("open") { UseShellExecute = false, CreateNoWindow = true };
                 psi.ArgumentList.Add("-R");
                 psi.ArgumentList.Add(fullPath);
-                Process.Start(psi);
+                using var _ = Process.Start(psi);
             }
             else if (OperatingSystem.IsWindows())
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true });
+                using var _ = Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true });
             }
         }
         catch { }

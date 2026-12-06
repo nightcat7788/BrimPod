@@ -16,9 +16,18 @@ public static class LunarSettings
     private const string Domain = "local.lunarcn.displaycontrol";
     private const string Key = "screenSettings.v1";
     private static readonly object Gate = new();
+    private static List<ScreenSetting>? _cachedList;
+    private static long _cachedPlistTicks;
+    private static long _cachedAtMs;
     private static string PlistPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "Library", "Preferences", Domain + ".plist");
+
+    private static long GetPlistWriteTicks()
+    {
+        try { return File.Exists(PlistPath) ? File.GetLastWriteTimeUtc(PlistPath).Ticks : 0; }
+        catch { return 0; }
+    }
 
     public sealed record ScreenSetting(
         string Uuid, bool FollowBuiltin, int Min, int Max,
@@ -69,34 +78,44 @@ public static class LunarSettings
         return null;
     }
 
-    /// <summary>读取所有屏幕设置；解析失败返回空（绝不猜测/伪造）。</summary>
+    /// <summary>读取所有屏幕设置；带内存缓存（plist mtime 未变且 30s 内直接命中，零子进程）。</summary>
     public static List<ScreenSetting> Read()
     {
-        var result = new List<ScreenSetting>();
-        if (!OperatingSystem.IsMacOS()) return result;
+        if (!OperatingSystem.IsMacOS()) return new List<ScreenSetting>();
         lock (Gate)
         {
+            long nowMs = Environment.TickCount64;
+            long ticks = GetPlistWriteTicks();
+            if (_cachedList is not null && ticks == _cachedPlistTicks && nowMs - _cachedAtMs < 30_000)
+                return new List<ScreenSetting>(_cachedList);
+
+            var result = new List<ScreenSetting>();
             var doc = LoadDocUnlocked();
-            if (doc is null) return result;
-            try
+            if (doc is not null)
             {
-                foreach (var kv in doc)
+                try
                 {
-                    if (kv.Value is not JsonObject o) continue;
-                    var range = o["range"] as JsonObject;
-                    var preset = o["preset"] as JsonObject;
-                    result.Add(new ScreenSetting(
-                        kv.Key,
-                        o["followBuiltin"]?.GetValue<bool>() ?? false,
-                        range?["minimum"]?.GetValue<int>() ?? 0,
-                        range?["maximum"]?.GetValue<int>() ?? 100,
-                        preset?["brightness"]?.GetValue<double>(),
-                        preset?["contrast"]?.GetValue<double>(),
-                        preset?["volume"]?.GetValue<double>()));
+                    foreach (var kv in doc)
+                    {
+                        if (kv.Value is not JsonObject o) continue;
+                        var range = o["range"] as JsonObject;
+                        var preset = o["preset"] as JsonObject;
+                        result.Add(new ScreenSetting(
+                            kv.Key,
+                            o["followBuiltin"]?.GetValue<bool>() ?? false,
+                            range?["minimum"]?.GetValue<int>() ?? 0,
+                            range?["maximum"]?.GetValue<int>() ?? 100,
+                            preset?["brightness"]?.GetValue<double>(),
+                            preset?["contrast"]?.GetValue<double>(),
+                            preset?["volume"]?.GetValue<double>()));
+                    }
                 }
+                catch (Exception ex) { Console.Error.WriteLine($"[lunar-settings] parse entry: {ex.Message}"); }
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[lunar-settings] parse entry: {ex.Message}"); }
-            return result;
+            _cachedList = result;
+            _cachedPlistTicks = GetPlistWriteTicks();
+            _cachedAtMs = nowMs;
+            return new List<ScreenSetting>(result);
         }
     }
 
@@ -144,6 +163,7 @@ public static class LunarSettings
                 string json = doc.ToJsonString();
                 Run("defaults", "write", Domain, Key, "-data",
                     Convert.ToHexString(Encoding.UTF8.GetBytes(json)));
+                _cachedList = null; // 写入后立即失效缓存，下次 Read 读最新值
                 return true;
             }
             catch (Exception ex) { Console.Error.WriteLine($"[lunar-settings] mutate {uuid}: {ex.Message}"); return false; }
@@ -164,6 +184,7 @@ public static class LunarSettings
         if (!p.WaitForExit(3000))
         {
             try { p.Kill(true); } catch { }
+            try { p.WaitForExit(300); } catch { }
             throw new TimeoutException($"{file} 执行超时");
         }
         string err = errTask.Wait(200) ? errTask.Result.Trim() : "";

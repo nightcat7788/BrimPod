@@ -6,7 +6,20 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 菜单栏常驻工具使用低占用并发 Workstation GC -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <!-- Mac 版：dotnet publish -c Release -r osx-arm64（self-contained） -->
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
+    <DefineConstants>$(DefineConstants);MACOS_ONLY</DefineConstants>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <!-- 与 Island.App.csproj 同样的守卫：重定向 BaseIntermediateOutputPath 时，
@@ -22,10 +35,14 @@
     <PackageReference Include="Avalonia" Version="11.2.2" />
     <PackageReference Include="Avalonia.Desktop" Version="11.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.2" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+
+  <!-- Windows 专属系统采样依赖：macOS (osx-*) 发布时完全剔除，减小单文件体积并消除无关程序集加载 -->
+  <ItemGroup Condition="!$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="10.0.2" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
   <!-- 与 Windows 版共享：数据模型 / 配额（纯 .NET 跨平台）/ 弹簧 / Windows 采样器 -->
@@ -44,20 +61,21 @@
     <Compile Include="..\Island.Core\Monitoring\AiQuotaEngine.cs" Link="Merged\AiQuotaEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\UpdateChecker.cs" Link="Merged\UpdateChecker.cs" />
     <Compile Include="..\Island.Core\Monitoring\I18n.cs" Link="Merged\I18n.cs" />
-    <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
-    <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
-    <!-- 采样层通配符 PDH 查询器（SystemMonitor/GpuUsageReader 依赖它，必须一起链进来，
-         否则跨平台工程编译不过：CS0246 找不到 PdhWildcardQuery） -->
-    <Compile Include="..\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />
-    <Compile Include="..\Island.Native\GpuUsageReader.cs" Link="Merged\GpuUsageReader.cs" />
     <Compile Include="..\Island.App\Animation\Spring.cs" Link="Merged\Spring.cs" />
-    <!-- 温度服务是纯 .NET + LHM（无 WPF 依赖）：Windows 上经 PawnIO 提供 Intel/AMD 温度；Mac 上走原生 IOHID 探针 -->
-    <Compile Include="..\Island.App\Services\ThermalService.cs" Link="Merged\ThermalService.cs" />
-    <Compile Include="..\Island.App\Services\PawnIoDetector.cs" Link="Merged\PawnIoDetector.cs" />
     <!-- 天气/设置是纯 .NET（Open-Meteo + JSON），跨平台直接复用 -->
     <Compile Include="..\Island.App\Services\WeatherService.cs" Link="Merged\WeatherService.cs" />
     <Compile Include="..\Island.App\Services\Settings.cs" Link="Merged\Settings.cs" />
     <Compile Include="..\Island.App\Services\SqliteReadOnlyRunner.cs" Link="Merged\SqliteReadOnlyRunner.cs" />
+  </ItemGroup>
+
+  <!-- Windows 专属采样源码：仅非 osx-* 目标编译（macOS 原生走 Mach/IOKit/IOHID 探针） -->
+  <ItemGroup Condition="!$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
+    <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
+    <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
+    <Compile Include="..\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />
+    <Compile Include="..\Island.Native\GpuUsageReader.cs" Link="Merged\GpuUsageReader.cs" />
+    <Compile Include="..\Island.App\Services\ThermalService.cs" Link="Merged\ThermalService.cs" />
+    <Compile Include="..\Island.App\Services\PawnIoDetector.cs" Link="Merged\PawnIoDetector.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -67,21 +85,9 @@
     <AvaloniaResource Include="..\..\branding\island-logo-32.png" Link="island-logo-32.png" />
   </ItemGroup>
 
-  <!-- macOS 温度探针（预编译 arm64 二进制，随 publish 一起输出并赋可执行位）。
-       源码见 tools/thermal-probe/thermal.m；无 root 走 IOHID 温度传感器。
-       仅在 macOS RID 发布时复制；Windows 构建自动跳过。 -->
-  <ItemGroup Condition="('$(RuntimeIdentifier)' == 'osx-arm64' Or '$(RuntimeIdentifier)' == 'osx-x64') And Exists('..\..\tools\thermal-probe\island-thermal')">
-    <None Include="..\..\tools\thermal-probe\island-thermal" Link="island-thermal" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-  <Target Name="ChmodThermalProbe" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-arm64' Or '$(RuntimeIdentifier)' == 'osx-x64'">
-    <Exec Command="chmod +x &quot;$(PublishDir)island-thermal&quot;" Condition="Exists('$(PublishDir)island-thermal')" />
-  </Target>
-
-  <!-- 显示器控制工具（内置月光功能，不再依赖 /Applications/LunarCN.app）：
-       ddc-helper（DDC 读写）/ screen-guardian（内建屏守护）/ island-screens（枚举）/ app-icon（应用图标）。
-       源码在 tools/display-tools/（LunarCN + m1ddc，MIT），发布时从源码编译进 publish 目录。
-       仅 osx-arm64；其它平台/未装 Xcode CLT 时跳过（屏幕页显示"未检测到通道"）。 -->
-  <Target Name="BuildDisplayTools" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">
+  <!-- 显示器控制与系统原生工具（均由 tools/display-tools/build.sh 从源码统一编译）：
+       若通过 publish.sh 传入 -p:SkipDisplayToolsBuild=true，则由外层脚本统一编译一次，避免重复编译。 -->
+  <Target Name="BuildDisplayTools" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And '$(SkipDisplayToolsBuild)' != 'true'">
     <Exec Command="bash &quot;$(MSBuildProjectDirectory)/../../tools/display-tools/build.sh&quot; &quot;$(PublishDir)&quot;"
           IgnoreExitCode="true" ContinueOnError="warnAndContinue" />
   </Target>

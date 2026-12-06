@@ -18,6 +18,10 @@ enum BuiltinDisplayEngine {
     private typealias List = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>?) -> Int32
     private typealias Configure = @convention(c) (CGDisplayConfigRef?, UInt32, Bool) -> Int32
     private typealias DisplayInfo = @convention(c) (UInt32) -> Unmanaged<CFDictionary>?
+    private static let displayInfoFn: DisplayInfo? = {
+        guard let coreDisplay, let symbol = dlsym(coreDisplay, "CoreDisplay_DisplayCreateInfoDictionary") else { return nil }
+        return unsafeBitCast(symbol, to: DisplayInfo.self)
+    }()
 
     private static func symbol(_ name: String, fallback: String) throws -> UnsafeMutableRawPointer {
         guard let skyLight, let pointer = dlsym(skyLight, name) ?? dlsym(skyLight, fallback) else {
@@ -55,8 +59,7 @@ enum BuiltinDisplayEngine {
     }
 
     private static func externalIDs(activeOnly: Bool) -> [UInt32] {
-        guard let coreDisplay, let symbol = dlsym(coreDisplay, "CoreDisplay_DisplayCreateInfoDictionary") else { return [] }
-        let info = unsafeBitCast(symbol, to: DisplayInfo.self)
+        guard let info = displayInfoFn else { return [] }
         var ids = [UInt32](repeating: 0, count: 128)
         var count: UInt32 = 0
         let result = activeOnly ? CGGetActiveDisplayList(128, &ids, &count) : CGGetOnlineDisplayList(128, &ids, &count)

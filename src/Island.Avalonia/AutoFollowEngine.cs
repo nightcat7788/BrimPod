@@ -139,5 +139,9 @@ internal sealed class AutoFollowEngine : IDisposable
         }
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _enabled = false;
+        _timer.Dispose();
+    }
 }

@@ -44,11 +44,23 @@ static uint32_t fourcc(const char *s) {
     return ((uint32_t)s[0] << 24) | ((uint32_t)s[1] << 16) | ((uint32_t)s[2] << 8) | s[3];
 }
 
-// 单遍扫描 SMC 温度键：同时统计 Tg*（GPU）与 Tp*（CPU 备用），避免翻倍遍历开销
-static void smc_read_temps(double *gpuOut, double *cpuOut) {
-    *gpuOut = 0;
-    *cpuOut = 0;
-    if (!smcConn) return;
+typedef struct {
+    uint32_t key;
+    KeyInfo info;
+    int isGpu;
+} CachedSmcKey;
+
+#define MAX_CACHED_SMC_KEYS 128
+static CachedSmcKey cachedKeys[MAX_CACHED_SMC_KEYS];
+static int cachedKeyCount = 0;
+static int smcKeysDiscovered = 0;
+
+// 首次扫描发现所有 Tg*（GPU）与 Tp*（CPU 备用）浮点键并缓存 KeyInfo，
+// 常驻 --serve 模式下后续采样从 ~2000 次内核调用降至 ~10 次。
+static void smc_discover_keys(int includeCpu) {
+    if (!smcConn || smcKeysDiscovered) return;
+    smcKeysDiscovered = 1;
+    cachedKeyCount = 0;
     const uint32_t FLT = 1718383648;  // "flt " (macmon)
     uint32_t hashKey = fourcc("#KEY");
     KeyData q = {0}, qi = {0};
@@ -60,25 +72,40 @@ static void smc_read_temps(double *gpuOut, double *cpuOut) {
     uint32_t count = ((uint32_t)cv.bytes[0] << 24) | ((uint32_t)cv.bytes[1] << 16) |
                      ((uint32_t)cv.bytes[2] << 8)  | (uint32_t)cv.bytes[3];
     if (count == 0 || count > 20000) return;
-    double gSum = 0, pSum = 0;
-    int gCount = 0, pCount = 0;
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t i = 0; i < count && cachedKeyCount < MAX_CACHED_SMC_KEYS; i++) {
         KeyData in = {0}, out = {0};
         in.data8 = 8; in.data32 = i;
         if (smc_call(&in, &out) != 0) continue;
         char c0 = (char)(out.key >> 24);
         char c1 = (char)(out.key >> 16);
-        if (c0 != 'T' || (c1 != 'g' && c1 != 'p')) continue;
+        if (c0 != 'T') continue;
+        if (c1 != 'g' && !(includeCpu && c1 == 'p')) continue;
         KeyData iq = {0}, ii = {0};
         iq.data8 = 9; iq.key = out.key;
         if (smc_call(&iq, &ii) != 0) continue;
         if (ii.info.size != 4 || ii.info.type != FLT) continue;
+        cachedKeys[cachedKeyCount].key = out.key;
+        cachedKeys[cachedKeyCount].info = ii.info;
+        cachedKeys[cachedKeyCount].isGpu = (c1 == 'g');
+        cachedKeyCount++;
+    }
+}
+
+static void smc_read_temps(double *gpuOut, double *cpuOut, int includeCpu) {
+    *gpuOut = 0;
+    *cpuOut = 0;
+    if (!smcConn) return;
+    if (!smcKeysDiscovered) smc_discover_keys(includeCpu);
+    double gSum = 0, pSum = 0;
+    int gCount = 0, pCount = 0;
+    for (int i = 0; i < cachedKeyCount; i++) {
+        if (!cachedKeys[i].isGpu && !includeCpu) continue;
         KeyData rd = {0}, val = {0};
-        rd.data8 = 5; rd.key = out.key; rd.info = ii.info;
+        rd.data8 = 5; rd.key = cachedKeys[i].key; rd.info = cachedKeys[i].info;
         if (smc_call(&rd, &val) != 0) continue;
         float t; memcpy(&t, val.bytes, 4);
         if (t > 0 && t < 150) {
-            if (c1 == 'g') { gSum += t; gCount++; }
+            if (cachedKeys[i].isGpu) { gSum += t; gCount++; }
             else { pSum += t; pCount++; }
         }
     }
@@ -98,21 +125,10 @@ static void accum_hid(const char *name, double t, double *cpu, int *nc,
     }
 }
 
-int main(void) {
+static void sample_once(HidClient sys) {
     double cpu = 0, ssd = 0; int nc = 0, ns = 0;
 
-    // ---- 通道 1：IOHID（CPU + SSD） ----
-    CFNumberRef numPage = cfnum(0xff00);
-    CFNumberRef numUsage = cfnum(0x0005);
-    const void *keys[] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
-    const void *vals[] = { numPage, numUsage };
-    CFDictionaryRef match = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (numPage) CFRelease(numPage);
-    if (numUsage) CFRelease(numUsage);
-    HidClient sys = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
     if (sys) {
-        IOHIDEventSystemClientSetMatching(sys, match);
         CFArrayRef svcs = IOHIDEventSystemClientCopyServices(sys);
         if (svcs) {
             for (CFIndex i = 0; i < CFArrayGetCount(svcs); i++) {
@@ -131,7 +147,38 @@ int main(void) {
             }
             CFRelease(svcs);
         }
-        CFRelease(sys);
+    }
+
+    double gpu = 0, smcCpu = 0;
+    smc_read_temps(&gpu, &smcCpu, nc == 0);
+    if (!nc && smcCpu > 0) {
+        cpu = smcCpu;
+        nc = 1;
+    }
+
+    char cbuf[32] = "", gbuf[32] = "", sbuf[32] = "";
+    if (nc) snprintf(cbuf, sizeof(cbuf), "%.1f", cpu / nc);
+    if (gpu > 0) snprintf(gbuf, sizeof(gbuf), "%.1f", gpu);
+    if (ns) snprintf(sbuf, sizeof(sbuf), "%.1f", ssd / ns);
+    printf("CPU=%s GPU=%s SSD=%s\n", cbuf, gbuf, sbuf);
+    fflush(stdout);
+}
+
+int main(int argc, char **argv) {
+    int serve = (argc > 1 && strcmp(argv[1], "--serve") == 0);
+
+    // ---- 通道 1：IOHID（CPU + SSD） ----
+    CFNumberRef numPage = cfnum(0xff00);
+    CFNumberRef numUsage = cfnum(0x0005);
+    const void *keys[] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
+    const void *vals[] = { numPage, numUsage };
+    CFDictionaryRef match = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (numPage) CFRelease(numPage);
+    if (numUsage) CFRelease(numUsage);
+    HidClient sys = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+    if (sys && match) {
+        IOHIDEventSystemClientSetMatching(sys, match);
     }
     if (match) CFRelease(match);
 
@@ -152,18 +199,18 @@ int main(void) {
         }
         IOObjectRelease(it);
     }
-    double gpu = 0, smcCpu = 0;
-    smc_read_temps(&gpu, &smcCpu);
-    if (!nc && smcCpu > 0) {
-        cpu = smcCpu;
-        nc = 1;
+
+    if (serve) {
+        char line[64];
+        while (fgets(line, sizeof(line), stdin) != NULL) {
+            if (line[0] == 'q' || line[0] == 'Q') break;
+            sample_once(sys);
+        }
+    } else {
+        sample_once(sys);
     }
 
-    char cbuf[32] = "", gbuf[32] = "", sbuf[32] = "";
-    if (nc) snprintf(cbuf, sizeof(cbuf), "%.1f", cpu / nc);
-    if (gpu > 0) snprintf(gbuf, sizeof(gbuf), "%.1f", gpu);
-    if (ns) snprintf(sbuf, sizeof(sbuf), "%.1f", ssd / ns);
-    printf("CPU=%s GPU=%s SSD=%s\n", cbuf, gbuf, sbuf);
+    if (sys) CFRelease(sys);
     if (smcConn) IOServiceClose(smcConn);
     return 0;
 }

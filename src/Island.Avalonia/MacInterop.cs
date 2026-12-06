@@ -24,6 +24,31 @@ internal static class MacInterop
     [DllImport(ObjcLib, EntryPoint = "objc_msgSend")]
     private static extern IntPtr objc_msgSend_IntPtr(IntPtr obj, IntPtr sel);
 
+    [DllImport(ObjcLib, EntryPoint = "objc_msgSend")]
+    private static extern IntPtr objc_msgSend_IntPtr_IntPtr(IntPtr obj, IntPtr sel, IntPtr arg1);
+
+    [DllImport(ObjcLib, EntryPoint = "objc_msgSend")]
+    private static extern long objc_msgSend_LongRet(IntPtr obj, IntPtr sel);
+
+    [DllImport(ObjcLib, EntryPoint = "objc_autoreleasePoolPush")]
+    private static extern IntPtr objc_autoreleasePoolPush();
+
+    [DllImport(ObjcLib, EntryPoint = "objc_autoreleasePoolPop")]
+    private static extern void objc_autoreleasePoolPop(IntPtr pool);
+
+    [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", EntryPoint = "CFStringCreateWithCString")]
+    private static extern IntPtr CFStringCreateWithCString(IntPtr alloc, [MarshalAs(UnmanagedType.LPUTF8Str)] string cStr, uint encoding);
+
+    [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", EntryPoint = "CFRelease")]
+    private static extern void CFRelease(IntPtr cf);
+
+    private const uint kCFStringEncodingUTF8 = 0x08000100;
+
+    // 缓存常用 ObjC 类与 selector，避免高频调用重复查表
+    private static IntPtr _clsPasteboard, _selGeneralPasteboard, _selChangeCount;
+    private static IntPtr _clsRunningApp, _selRunningAppsByBundleId, _selCount;
+    private static IntPtr _selSetFrameDisplay, _selSetIgnoresMouseEvents, _selSetLevel, _selSetCollectionBehavior;
+
     /// <summary>
     /// 设置「鼠标穿透」：NSWindow.ignoresMouseEvents = true 时，鼠标点击会穿过窗口
     /// （面板还能被看见，但点不到 —— 游戏时就不会误触展开）。
@@ -34,8 +59,9 @@ internal static class MacInterop
         if (!OperatingSystem.IsMacOS() || window == IntPtr.Zero) return;
         try
         {
-            IntPtr sel = sel_registerName("setIgnoresMouseEvents:");
-            objc_msgSend_Bool(window, sel, ignore);
+            if (_selSetIgnoresMouseEvents == IntPtr.Zero)
+                _selSetIgnoresMouseEvents = sel_registerName("setIgnoresMouseEvents:");
+            objc_msgSend_Bool(window, _selSetIgnoresMouseEvents, ignore);
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] ignoresMouseEvents: {ex.Message}"); }
     }
@@ -59,10 +85,64 @@ internal static class MacInterop
         if (!OperatingSystem.IsMacOS() || window == IntPtr.Zero) return;
         try
         {
-            IntPtr sel = sel_registerName("setFrame:display:");
-            objc_msgSend_Rect_Bool(window, sel, new CGRect { X = x, Y = y, Width = w, Height = h }, true);
+            if (_selSetFrameDisplay == IntPtr.Zero)
+                _selSetFrameDisplay = sel_registerName("setFrame:display:");
+            objc_msgSend_Rect_Bool(window, _selSetFrameDisplay, new CGRect { X = x, Y = y, Width = w, Height = h }, true);
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] setFrame: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// 读取 [[NSPasteboard generalPasteboard] changeCount]（O(1) 整数读取）。
+    /// 剪贴板内容未变化时直接跳过 Avalonia 异步读图/读文，彻底消除 50MB 截图每 1.5s 重复拷贝。
+    /// </summary>
+    public static long? GetPasteboardChangeCount()
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+        IntPtr pool = IntPtr.Zero;
+        try
+        {
+            pool = objc_autoreleasePoolPush();
+            if (_clsPasteboard == IntPtr.Zero) _clsPasteboard = objc_getClass("NSPasteboard");
+            if (_selGeneralPasteboard == IntPtr.Zero) _selGeneralPasteboard = sel_registerName("generalPasteboard");
+            if (_selChangeCount == IntPtr.Zero) _selChangeCount = sel_registerName("changeCount");
+            if (_clsPasteboard == IntPtr.Zero) return null;
+            IntPtr pb = objc_msgSend_IntPtr(_clsPasteboard, _selGeneralPasteboard);
+            if (pb == IntPtr.Zero) return null;
+            return objc_msgSend_LongRet(pb, _selChangeCount);
+        }
+        catch { return null; }
+        finally { if (pool != IntPtr.Zero) objc_autoreleasePoolPop(pool); }
+    }
+
+    /// <summary>
+    /// O(1) 检查指定 Bundle ID 的应用是否正在运行（NSRunningApplication.runningApplicationsWithBundleIdentifier:）。
+    /// 用于媒体轮询前预判 Music/Spotify 是否在运行，未运行时实现零 osascript 子进程。
+    /// </summary>
+    public static bool IsAppRunningByBundleId(string bundleId)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(bundleId)) return false;
+        IntPtr pool = IntPtr.Zero;
+        IntPtr cfStr = IntPtr.Zero;
+        try
+        {
+            pool = objc_autoreleasePoolPush();
+            if (_clsRunningApp == IntPtr.Zero) _clsRunningApp = objc_getClass("NSRunningApplication");
+            if (_selRunningAppsByBundleId == IntPtr.Zero) _selRunningAppsByBundleId = sel_registerName("runningApplicationsWithBundleIdentifier:");
+            if (_selCount == IntPtr.Zero) _selCount = sel_registerName("count");
+            if (_clsRunningApp == IntPtr.Zero) return false;
+            cfStr = CFStringCreateWithCString(IntPtr.Zero, bundleId, kCFStringEncodingUTF8);
+            if (cfStr == IntPtr.Zero) return false;
+            IntPtr arr = objc_msgSend_IntPtr_IntPtr(_clsRunningApp, _selRunningAppsByBundleId, cfStr);
+            if (arr == IntPtr.Zero) return false;
+            return objc_msgSend_LongRet(arr, _selCount) > 0;
+        }
+        catch { return false; }
+        finally
+        {
+            if (cfStr != IntPtr.Zero) CFRelease(cfStr);
+            if (pool != IntPtr.Zero) objc_autoreleasePoolPop(pool);
+        }
     }
 
     /// <summary>取 NSApp（应用对象）。</summary>
@@ -87,9 +167,13 @@ internal static class MacInterop
     public const ulong CollectionIgnoresCycle = 1UL << 6;          // 不出现在 Cmd+Tab 切换列表
     public const ulong CollectionFullScreenAuxiliary = 1UL << 8;   // 全屏应用在前时仍然显示
 
-    /// <summary>「最高可见层级」的完整行为组合。</summary>
+    /// <summary>「最高可见层级」的完整行为组合（含全屏空间叠加）。</summary>
     public const ulong CollectionAlwaysOnTop =
         CollectionCanJoinAllSpaces | CollectionStationary | CollectionIgnoresCycle | CollectionFullScreenAuxiliary;
+
+    /// <summary>「全屏自动隐藏」行为组合：桌面全空间置顶，但在全屏应用空间内由 macOS 原生隐身。</summary>
+    public const ulong CollectionHideInFullscreen =
+        CollectionCanJoinAllSpaces | CollectionStationary | CollectionIgnoresCycle;
 
     [DllImport(ObjcLib, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_Long(IntPtr obj, IntPtr sel, long value);
@@ -106,8 +190,10 @@ internal static class MacInterop
         if (!OperatingSystem.IsMacOS() || window == IntPtr.Zero) return;
         try
         {
-            objc_msgSend_Long(window, sel_registerName("setLevel:"), level);
-            objc_msgSend_ULong(window, sel_registerName("setCollectionBehavior:"), collectionBehavior);
+            if (_selSetLevel == IntPtr.Zero) _selSetLevel = sel_registerName("setLevel:");
+            if (_selSetCollectionBehavior == IntPtr.Zero) _selSetCollectionBehavior = sel_registerName("setCollectionBehavior:");
+            objc_msgSend_Long(window, _selSetLevel, level);
+            objc_msgSend_ULong(window, _selSetCollectionBehavior, collectionBehavior);
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] setLevel: {ex.Message}"); }
     }

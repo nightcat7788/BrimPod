@@ -144,6 +144,9 @@ internal static class RenderKit
     }
 
     // ---- 位图缓存：应用图标（PNG 字节 → Avalonia Bitmap）----
+    // 快路径按 byte[] 引用直查（ConditionalWeakTable），O(1) 零哈希零分配；
+    // 仅在首次遇到新数组时回退 SHA-256 去重解码。
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Bitmap> _bitmapByRef = new();
     private static readonly Dictionary<string, Bitmap> _bitmaps = new();
     private static readonly object _bitmapGate = new();
 
@@ -154,10 +157,15 @@ internal static class RenderKit
     public static Bitmap? Bitmap(byte[]? png)
     {
         if (png is null || png.Length == 0) return null;
+        if (_bitmapByRef.TryGetValue(png, out var fastHit)) return fastHit;
         string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png));
         lock (_bitmapGate)
         {
-            if (_bitmaps.TryGetValue(key, out var hit)) return hit;
+            if (_bitmaps.TryGetValue(key, out var hit))
+            {
+                _bitmapByRef.AddOrUpdate(png, hit);
+                return hit;
+            }
             try
             {
                 using var ms = new MemoryStream(png);
@@ -173,9 +181,22 @@ internal static class RenderKit
                     }
                 }
                 _bitmaps[key] = bmp;
+                _bitmapByRef.AddOrUpdate(png, bmp);
                 return bmp;
             }
             catch { return null; }
+        }
+    }
+
+    public static void DisposeBitmaps()
+    {
+        lock (_bitmapGate)
+        {
+            foreach (var bmp in _bitmaps.Values)
+            {
+                try { bmp.Dispose(); } catch { }
+            }
+            _bitmaps.Clear();
         }
     }
 
@@ -200,6 +221,9 @@ internal static class RenderKit
     private const double DialStart = Math.PI * 1.25;
     private const double DialSweep = Math.PI * 1.5;
 
+    // 缓存以原点为圆心的 360° 进度弧几何（按量化百分比 + 半径 0.1px 桶），消除 120Hz 动画每帧 StreamGeometry 分配
+    private static readonly Dictionary<(int pct, int r10), StreamGeometry> _ringArcs = new();
+
     /// <summary>
     /// 360° 圆环（对齐 BrimDeck 收起态的"环包图标"）：底环 + 按占比的彩色弧，开口从正上方顺时针。
     /// 和 <see cref="Dial"/>（270° 表盘 + 字母）不同，这个环里放图标、环外放数字。
@@ -208,32 +232,41 @@ internal static class RenderKit
         double share, Color track, Color arc)
     {
         double radius = diameter / 2 - thickness / 2;
+        if (radius <= 0.5) return;
         // 底环：整圈
         dc.DrawEllipse(null, PenOf(track, thickness, 0.9), center, radius, radius);
         double f = double.IsNaN(share) ? 0 : Math.Clamp(share, 0, 1);
         if (f > 0.004)
         {
-            // 弧：从顶部（-90°）顺时针。用 StreamGeometry + ArcTo（>180° 要拆成两段）
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
+            int pct = Math.Clamp((int)Math.Round(f * 200), 1, 200);
+            int r10 = (int)Math.Round(radius * 10);
+            var key = (pct, r10);
+            if (!_ringArcs.TryGetValue(key, out var geo))
             {
-                Point At(double a) => new(center.X + radius * Math.Sin(a), center.Y - radius * Math.Cos(a));
-                double sweep = f * 2 * Math.PI;
-                if (sweep <= Math.PI)
+                if (_ringArcs.Count >= 512) _ringArcs.Clear();
+                geo = new StreamGeometry();
+                using (var ctx = geo.Open())
                 {
-                    ctx.BeginFigure(At(0), false);
-                    ctx.ArcTo(At(sweep), new Size(radius, radius), 0, false, SweepDirection.Clockwise);
+                    double r = r10 / 10.0;
+                    Point At(double a) => new(r * Math.Sin(a), -r * Math.Cos(a));
+                    double sweep = (pct / 200.0) * 2 * Math.PI;
+                    if (sweep <= Math.PI)
+                    {
+                        ctx.BeginFigure(At(0), false);
+                        ctx.ArcTo(At(sweep), new Size(r, r), 0, false, SweepDirection.Clockwise);
+                    }
+                    else
+                    {
+                        ctx.BeginFigure(At(0), false);
+                        ctx.ArcTo(At(Math.PI), new Size(r, r), 0, false, SweepDirection.Clockwise);
+                        ctx.ArcTo(At(sweep), new Size(r, r), 0, sweep - Math.PI > Math.PI, SweepDirection.Clockwise);
+                    }
+                    ctx.EndFigure(false);
                 }
-                else
-                {
-                    // 两段：0 → π → sweep
-                    ctx.BeginFigure(At(0), false);
-                    ctx.ArcTo(At(Math.PI), new Size(radius, radius), 0, false, SweepDirection.Clockwise);
-                    ctx.ArcTo(At(sweep), new Size(radius, radius), 0, sweep - Math.PI > Math.PI, SweepDirection.Clockwise);
-                }
-                ctx.EndFigure(false);
+                _ringArcs[key] = geo;
             }
-            dc.DrawGeometry(null, PenOf(arc, thickness), geo);
+            using (dc.PushTransform(Matrix.CreateTranslation(center.X, center.Y)))
+                dc.DrawGeometry(null, PenOf(arc, thickness), geo);
         }
     }
 

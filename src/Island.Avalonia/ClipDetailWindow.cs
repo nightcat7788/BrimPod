@@ -2,7 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using System.Diagnostics;
+using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
@@ -13,14 +14,18 @@ namespace Island.Avalonia;
 /// </summary>
 public sealed class ClipDetailWindow : Window
 {
-    public ClipDetailWindow(ClipItem item)
+    public ClipDetailWindow(ClipItem item, Palette? palette = null)
     {
-        Title = "剪贴板详情";
+        var pal = palette ?? Palette.Dark;
+        Title = I18n.T("剪贴板详情");
         Width = 720; Height = 520;
         MinWidth = 380; MinHeight = 240;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(28, 28, 32));
-        Foreground = Brushes.White;
+        Background = new SolidColorBrush(pal.Surface);
+        Foreground = new SolidColorBrush(pal.Text);
+
+        var textBrush = new SolidColorBrush(pal.Text);
+        var dimBrush = new SolidColorBrush(pal.TextDim);
 
         // ---- 元信息栏：类型 / 时间 / 行数 / 字符数 ----
         var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Margin = new Thickness(16, 12, 16, 0) };
@@ -31,46 +36,46 @@ public sealed class ClipDetailWindow : Window
             {
                 Text = label,
                 FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x88, 0x8C, 0x98)),
+                Foreground = dimBrush,
             });
             sp.Children.Add(new TextBlock
             {
                 Text = value,
                 FontSize = 13,
-                Foreground = Brushes.White,
+                Foreground = textBrush,
             });
             meta.Children.Add(sp);
         }
-        Meta("类型", KindLabel(item.Kind));
-        Meta("复制时间", item.At.ToString("yyyy-MM-dd HH:mm:ss"));
+        Meta(I18n.T("类型"), I18n.T(KindLabel(item.Kind)));
+        Meta(I18n.T("复制时间"), item.At.ToString("yyyy-MM-dd HH:mm:ss"));
         if (item.Kind == ClipKind.Text || item.Kind == ClipKind.Code)
         {
-            Meta("行数", item.Lines.ToString());
-            Meta("字符数", item.Text.Length.ToString());
+            Meta(I18n.T("行数"), item.Lines.ToString());
+            Meta(I18n.T("字符数"), item.Text.Length.ToString());
         }
         else if (item.Kind == ClipKind.Image && item.Image is { } img)
         {
-            Meta("大小", $"{img.Length / 1024} KB");
+            Meta(I18n.T("大小"), $"{img.Length / 1024} KB");
         }
         else if (item.Kind == ClipKind.Link)
         {
-            Meta("链接", item.Text);
+            Meta(I18n.T("链接"), item.Text);
         }
-        if (item.Pinned) Meta("状态", "常驻（不按保留期清除）");
+        if (item.Pinned) Meta(I18n.T("状态"), I18n.T("常驻（不按保留期清除）"));
 
         // ---- 正文：等宽字体、保留原始换行与缩进 ----
         var body = new TextBox
         {
             Text = item.Kind == ClipKind.Image && item.Image is { } png2
-                ? $"（图片条目，{png2.Length / 1024} KB）"
+                ? $"{I18n.T("图片")} · {png2.Length / 1024} KB"
                 : item.Text,
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             FontFamily = new FontFamily("Menlo, SF Mono, Consolas, Monaco, monospace"),
             FontSize = 13,
-            Background = new SolidColorBrush(Color.FromRgb(20, 20, 24)),
-            Foreground = Brushes.White,
+            Background = new SolidColorBrush(pal.SurfaceAlt),
+            Foreground = textBrush,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(16, 12),
             Margin = new Thickness(16, 10, 16, 16),
