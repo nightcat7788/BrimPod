@@ -2,6 +2,14 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.4.1]
+
+### macOS 专项性能优化、交互精修与轻量打包（Apple Silicon）
+- **应用包减重 45% 与单次高速构建**：`osx-*` 发布自动剔除 Windows 专属 NuGet 依赖与原生源码，开启单文件压缩与低占用并发 Workstation GC，移除冗余运行库，`BrimPod.app` 体积由 ~102 MB 降至 **56 MB**（主程序 `81 MB → 36 MB`）；`publish.sh` + `make-app.sh` 去重 7 个原生辅助工具的 3 次重复编译，改为按源码时间戳增量编译与自底向上 `codesign` 签名，完善 `Info.plist`（自动显卡切换、AppleEvents 权限说明、应用分类）。
+- **温度探针 11.6× 提速与待机零冗余子进程**：`island-thermal` 新增 `--serve` 常驻模式，首次扫描缓存 SMC 浮点键后单次采样耗时从 `1,075 ms` 降至 **`93 ms`**（待机 `0.0% CPU`，零 fork/exec）；剪贴板轮询接入 `NSPasteboard.changeCount` O(1) 变更检测（消除截图留存剪贴板时每 1.5s 重复拷贝 50 MB 内存的抖动）并先验敏感格式；媒体轮询通过 `NSRunningApplication` 预检 Music/Spotify 运行态，未运行时零 `osascript` 派生；`LunarSettings` 新增 mtime 内存缓存；`ScreenGuardian` 由 250ms 忙轮询升级为信号量即时唤醒（待机 `0.0% CPU`）；内建屏亮度写入直走 `<1ms` DisplayServices 快路径。
+- **120Hz 零抖动动画与热路径渲染优化**：修复 `ResizeCanvas` AppKit 左下角 Y 坐标并在动画前一次性预分配过冲窗口尺寸，彻底消除展开/切换期间每 8ms 触发 `setFrame` 导致的卡顿与底边闪跳；新增 `WakeFrame()` 消除待机 250ms 首次交互延迟；修复 `Spring.To(target, null, ratio)` 阻尼失效与小形象待机 30fps 无法落定 10fps 的问题；`RenderKit.Bitmap` 新增引用快路径消除每帧 SHA-256，缓存 360° 进度弧与 `Glyph` 单例几何，释放截图预览窗与已删剪贴板缩略图原生内存。
+- **原生全屏隐藏、交互补全与多语言收官**：macOS 正式支持「全屏游戏/视频时自动隐藏」（通过 `NSWindow.collectionBehavior` 原生在全屏空间隐身），开机恢复点击穿透，监听显示器插拔重居中；修复设备页/内建屏卡/剪贴板高度裁切、`+N 行` 与时间重叠、右刘海高光不对称、`CPU | 内存` 分段点击与热键错误码截断；新增展开态 `Esc` / `1–6` 快捷键与 `⌘⌥D`/`⌘⌥S` 全视图/全页签覆盖；补齐 50+ macOS 托盘/二级弹窗/设置中心四语言词条，统一二级弹窗深浅主题并消除子进程管道死锁与启动无条件 350ms 休眠。
+
 ## [1.4.0]
 
 ### 品牌升级 `BrimPod` 与四语言实时国际化（Windows & macOS）

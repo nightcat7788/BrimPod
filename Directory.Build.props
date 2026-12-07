@@ -15,11 +15,11 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.4.0 —— 品牌升级为 BrimPod + 四语言实时国际化（简中 / 英 / 日 / 繁中） + 四语言 README -->
-    <Version>1.4.0</Version>
+    <!-- 语义化版本：1.4.1 —— macOS 专项性能优化（-45% 体积 / 温度探针 11.6× 提速 / 120Hz 零抖动 / 全屏自动隐藏 / 多语言补全） -->
+    <Version>1.4.1</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.0.0</FileVersion>
-    <InformationalVersion>1.4.0</InformationalVersion>
+    <FileVersion>1.4.1.0</FileVersion>
+    <InformationalVersion>1.4.1</InformationalVersion>
   </PropertyGroup>
 </Project>

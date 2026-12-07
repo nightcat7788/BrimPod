@@ -14,6 +14,32 @@ powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.
 - 基线版本用 `git worktree` 检出旧提交单独 publish，两边都从 publish 目录直接运行。
 - 默认设置开了「小形象 ⇄ 信息胶囊」自动轮换（pet 30 秒 / combo 15 秒），所以单个 10 秒窗口的波动很大（大约 25–240 ms/s）。**看多轮均值，不看单个窗口。**
 
+## 2026-12-07 · 1.4.1 macOS 专项性能、体积与功耗优化（Apple Silicon，对比 0f3bb85）
+
+测试环境：Apple Silicon（`arm64`）、macOS 27.2.1、`.NET 8.0.100`，对比 `publish.sh` + `make-app.sh` 产物与实机运行指标：
+
+| 指标 | 优化前（`0f3bb85`） | 优化后（`1.4.1`） | 变化 |
+|---|---|---|---|
+| `BrimPod.app` 应用包总体积 | ~102 MB | **56 MB** | **−45%** |
+| `Island.Avalonia` 主程序体积 | 81.0 MB | **36 MB** | **−55.5%** |
+| 随包 `.dylib` 数量 | 6 个（含 2 个无用 Windows 传递库） | **4 个** | 移除 2 个冗余库 |
+| `island-thermal` 单次采样耗时 | 1,075 ms + 每次 fork/exec | **93 ms**（`--serve` 缓存 SMC 键） | **−91%（11.6×）** |
+| 随包原生辅助工具待机 CPU（`island-thermal` / `island-hotkey` / `screen-guardian`） | 持续轮询（`ScreenGuardian` 250ms 忙轮询） | **0.0% / 0.0% / 0.0%** | 信号量 + 常驻待机 |
+| 启动冷等待（屏幕已唤醒） | 同步 `Thread.Sleep(350)` | **0 ms**（`CGDisplayIsAsleep` 检测） | **−350 ms** |
+| 发布构建原生工具重复编译次数 | 3 次 | **1 次**（增量跳过） | 构建耗时大幅缩短 |
+
+### 改动清单（全部保留）
+
+| 改动 | 说明 |
+|---|---|
+| `Island.Avalonia.csproj` 条件剔除 Windows 专属依赖与源码 + `EnableCompressionInSingleFile` + 低占用并发 GC | 去掉 `LibreHardwareMonitorLib` / `System.Management` / `PerformanceCounter` 与 6 份 Windows 采样源码，包体直降 45% |
+| `island-thermal --serve` 常驻模式 + 首次发现缓存 SMC 浮点键 | 消除每 3–6s 的 fork/exec 与 2,000+ 次 SMC 键遍历（`1,075 ms → 93 ms`） |
+| `ClipboardHistory` 接入 `NSPasteboard.changeCount` O(1) 变更检测 + 敏感格式前置跳过 | 消除截图滞留剪贴板时每 1.5s 在 UI 线程重复拷贝高达 50 MB 的 LOH 分配 |
+| `MacMediaService` 通过 `NSRunningApplication` 预检播放器运行态 | 未运行 Apple Music / Spotify 时零 `osascript` 子进程 |
+| `ResizeCanvas` 修复 AppKit 左下角 Y 坐标 + 动画前一次性预分配过冲窗口尺寸 + `WakeFrame()` | 消除展开期间 120Hz `setFrame` 抖动、底边闪跳与待机 250ms 首次交互延迟 |
+| `RenderKit.Bitmap` `ConditionalWeakTable` 快路径 + 360° 弧缓存 + `Glyph` 单例图标 + 缩略图/预览大图即时释放 | 消除监控页每帧 SHA-256 与截图原生内存/隐私滞留 |
+| `LunarSettings` mtime 内存缓存 + `ScreenGuardian` 信号量唤醒 + `DisplayControl` 内建屏 `<1ms` 快路径 | 消除每 2s `defaults export` 与 250ms WindowServer/IOKit 忙轮询 |
+
 ## 2026-12-02 · 1.3.1 切页、设置中心与高频渲染优化（对比 dff1d07）
 
 测试环境：14 逻辑核、200% DPI（3072×1920）、同一份用户 `settings.json`，用独立 WPF 计时探针实测展开面板 6 页签切换及设置中心打开/切页（`ui` = UI 线程同步耗时，`toIdle` = 渲染落定至 `ApplicationIdle` 耗时）：

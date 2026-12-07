@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.4.0** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.4.1** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,13 +33,13 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.4.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0>
+**最新版本 v1.4.1（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.1>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.4.0.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
-| `BrimPod-1.4.0-portable.zip` | Windows (x64) | 自包含便携版，解压即用（独立文件夹内同样支持开启免 UAC 管理员自启） |
-| `BrimPod-1.4.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `BrimPod.app` 应用（macOS 13+），解压后拖入 `/Applications` |
+| `BrimPod-Setup-1.4.1.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
+| `BrimPod-1.4.1-portable.zip` | Windows (x64) | 自包含便携版，解压即用（独立文件夹内同样支持开启免 UAC 管理员自启） |
+| `BrimPod-1.4.1-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `BrimPod.app` 应用（macOS 13+，单文件压缩约 56 MB），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
@@ -60,7 +60,8 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 - **收起态灵动瞬态通知与全屏游戏 `<16ms` 秒隐**：
   - **Live Activity 瞬态通知**：音量调节、切歌、无线外设低电（`≤20%`）、本机低电/高温及 AI 额度触及 `90%` 红线时，胶囊自动弹簧撑开并在到期后平滑回弹。
-  - **全屏游戏 `<16ms` 瞬时隐藏**：Windows 接入 `SetWinEventHook` 实时捕获前台窗口，精准识别独占全屏与带 `SW_MAXIMIZE` 的无边框全屏游戏，切入游戏秒隐且零后台悬停唤醒。
+  - **全屏自动隐藏**：Windows 接入 `SetWinEventHook` 实时捕获前台窗口（`<16ms` 识别独占与无边框全屏游戏）；macOS 通过 `NSWindow.collectionBehavior` 在全屏空间原生自动隐身。
+  - **Apple Silicon 深度优化（macOS）**：约 `56 MB` 轻量单文件应用包（−45% 体积）、常驻 `island-thermal --serve` 缓存 SMC 键（温度采样提速 `11.6×`、待机 `0.0% CPU`）、`NSPasteboard.changeCount` O(1) 剪贴板轮询、媒体未运行零 `osascript` 子进程、120Hz 零抖动动画与完整快捷键（`⌘⌥M`/`D`/`S`、`1–6`/`Esc`），详见 [README-Mac.md](README-Mac.md)。
 
 - **AI 开发工具额度与本地 Token 统计（Windows & macOS）**：
   - 覆盖 9 大工具：Claude Code、Codex、Kimi（Kimi Code / API / 开放平台）、OpenCode（含 OpenCode Go）、Antigravity（桌面检测 + 可选 `agy` CLI）、Qoder / Qoder CN、WorkBuddy、MiniMax Code、ZCode。
