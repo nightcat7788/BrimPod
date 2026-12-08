@@ -24,31 +24,21 @@
   </PropertyGroup>
 
   <!--
-    【自包含发布：钉运行时补丁版本】2026-12-08
+    【不要在这里钉 RuntimeFrameworkVersion】2026-12-08 的教训
 
-    背景：macOS 自包含单文件包启动后有一定概率直接 abort，崩溃栈为
-      System.AccessViolationException @ SocketAsyncContext.ReceiveFromAsync / CreatePipeSocket
-    （读子进程管道时）。用**真实应用**连续实测的结论：
+    曾经为了修 macOS 自包含包的启动崩溃，在这里钉过 RuntimeFrameworkVersion=8.0.34（限定 SelfContained=true）。
+    它 macOS 侧没帮上忙（那个崩溃的根因是「运行时被打包进单文件」这个形态，最终靠改 framework-dependent
+    发布解决，见 packaging/macos/publish.sh），却在 v1.4.6 发版时把 Windows 构建弄挂了：
 
-      · 自包含单文件 · 运行时 8.0.0（原始） ......... 6 次崩 2
-      · 自包含单文件 · 运行时 8.0.34 ............... 12 次崩 2（明显改善但未归零）
-      · framework-dependent · 运行时 8.0.34 ........ 60 次崩 0
-      · framework-dependent · 运行时 8.0.0 ........ 30 次崩 0
+      error NU1102: Unable to find package Microsoft.Windows.SDK.NET.Ref with version (= 8.0.34)
 
-    也就是说触发条件是「运行时被**打包进单文件可执行文件**」这个形态，而不是某个具体版本。
-    同一份 8.0.0 代码独立安装时完全正常。自包含钉到新补丁版只是降低触发概率，不是修复。
-    macOS 已改为 framework-dependent 发布（见 packaging/macos/publish.sh），
-    那条路径不走这段属性。本段只服务仍为自包含的 Windows 两个发布目标。
+    原因：Island.App 的 TargetFramework 是 net8.0-windows10.0.19041.0，SDK 会隐式引入
+    Microsoft.Windows.SDK.NET.Ref 并把版本对齐到 RuntimeFrameworkVersion——而 NuGet 上这个包
+    **没有任何 8.0.x 正式版**（只有 10.x）。所以只要钉了 8.0.x，Windows 自包含发布必挂。
+    注意 dotnet build 阶段不会暴露（ci.yml 是绿的），只在 dotnet publish 时才炸。
 
-    注意：合成负载的探针**无法稳定复现**此问题（同一探针前后结果不一致），
-    以上数据均来自真实应用。想验证请用真实应用多次启动。
-
-    改这里的版本时：需确认 NuGet 上 Microsoft.NETCore.App.Runtime.win-x64 有同名版本。
-    严格限定 SelfContained=true：若放宽到「有 RuntimeIdentifier 就生效」，会把
-    framework-dependent 产物的最低运行时要求一起抬高，装了旧补丁版的用户会被拒绝启动。
+    现在的做法：不钉。自包含发布用打包机 / CI 的 SDK 自带运行时（CI 配 8.0.x 浮动到最新补丁），
+    与 v1.4.1 及更早版本一致。如果将来真要钉，必须同时确认 Microsoft.NETCore.App.Runtime.<rid>
+    **和** Microsoft.Windows.SDK.NET.Ref 都有该版本——后者大概率没有。
   -->
-  <PropertyGroup Condition="'$(SelfContained)' == 'true'">
-    <RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
-    <TargetLatestRuntimePatch>false</TargetLatestRuntimePatch>
-  </PropertyGroup>
 </Project>
