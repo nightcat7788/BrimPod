@@ -3011,7 +3011,7 @@ public sealed class IslandWindow : Window
             }
             menu.Items.Add(new NativeMenuItem(Island.Core.Monitoring.I18n.T("界面语言")) { Menu = langMenu });
 
-            menu.Items.Add(Item("退出", Close));
+            menu.Items.Add(Item("退出", QuitGracefully));
             _tray.Menu = menu;
             _tray.IsVisible = true;
         }
@@ -3044,6 +3044,36 @@ public sealed class IslandWindow : Window
     /// <summary>显示器插拔/分辨率变化时重新居中贴顶（P3-4：具名处理器，便于 OnClosed 成对退订）。</summary>
     private void OnScreensChanged(object? sender, EventArgs e)
         => Dispatcher.UIThread.Post(PositionTopCenter);
+
+    /// <summary>
+    /// 托盘「退出」的入口：先让渲染彻底停下来，再关窗口。
+    ///
+    /// 【N-5 兜底】Avalonia 11.2.2 的原生库在进程退出时，若渲染线程还在 present 最后一帧，
+    /// 会在已释放的调度器上解引用（上游 Issue #21519 / PR #22926）。主修复是补丁版
+    /// libAvaloniaNative.dylib（见 packaging/macos/build-avalonia-patched.sh）；这里再加一层：
+    /// 停帧循环、清脏标记，然后让 UI 线程空转几拍——期间 compositor 的 present 回调能正常
+    /// 投递并消费掉——再 Close()。即便将来升级 Avalonia 后补丁丢失，也能把竞争窗口压到最小。
+    ///
+    /// 等待必须是异步的：在 UI 线程上 Sleep 会阻塞回调投递，反而制造竞争。
+    /// 150ms ≈ pet 视图 10fps 的 1.5 个帧间隔，足够让在途的那一帧收尾。
+    /// </summary>
+    private async void QuitGracefully()
+    {
+        try
+        {
+            // 停掉一切会触发重绘的源
+            _frame.Stop();
+            _cycleTimer.Stop();
+            _hoverTimer.Stop();
+            _canvas.Dirty = false;
+            _canvas.Alert = null;
+            // 让弹簧立刻归位，避免 AtRest 为 false 时还有人去动它
+            _bodyW.Snap(_bodyW.Target); _bodyH.Snap(_bodyH.Target);
+        }
+        catch { }
+        await Task.Delay(150);
+        try { Close(); } catch { }
+    }
 
     protected override void OnClosed(EventArgs e)
     {

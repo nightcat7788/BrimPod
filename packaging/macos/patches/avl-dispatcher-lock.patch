@@ -1,0 +1,53 @@
+diff --git a/native/Avalonia.Native/src/OSX/main.mm b/native/Avalonia.Native/src/OSX/main.mm
+index d1dbe9d..898aac4 100644
+--- a/native/Avalonia.Native/src/OSX/main.mm
++++ b/native/Avalonia.Native/src/OSX/main.mm
+@@ -1,6 +1,13 @@
+ //This file will contain actual IID structures
+ #define COM_GUIDS_MATERIALIZE
+ #include "common.h"
++#include <os/lock.h>
++
++// [BrimPod 本地补丁，对应上游 PR #22926 / Issue #21519]
++// 渲染线程在进程退出时仍可能 present 一帧：~AvaloniaNative() 已把 _dispatcher 置空，
++// PostDispatcherCallback 若此时无保护地解引用 → SIGSEGV。用锁 + 空检查让回调在调度器
++// 消失后被安全丢弃。单靠空检查仍会与析构竞争，所以必须配锁。
++static os_unfair_lock _dispatcherLock = OS_UNFAIR_LOCK_INIT;
+ 
+ static NSString* s_appTitle = @"Avalonia";
+ static int disableSetProcessName = 0;
+@@ -201,8 +208,10 @@ - (void) do
+     virtual ~AvaloniaNative() override
+     {
+         ReleaseAvnAppEvents();
++        os_unfair_lock_lock(&_dispatcherLock);
+         _deallocator = nullptr;
+         _dispatcher = nullptr;
++        os_unfair_lock_unlock(&_dispatcherLock);
+     }
+     
+     virtual HRESULT Initialize(IAvnGCHandleDeallocatorCallback* deallocator,
+@@ -211,8 +220,10 @@ virtual HRESULT Initialize(IAvnGCHandleDeallocatorCallback* deallocator,
+     {
+         START_COM_CALL;
+         
++        os_unfair_lock_lock(&_dispatcherLock);
+         _deallocator = deallocator;
+         _dispatcher = dispatcher;
++        os_unfair_lock_unlock(&_dispatcherLock);
+         @autoreleasepool{
+             [[ThreadingInitializer new] do];
+         }
+@@ -485,7 +496,11 @@ extern void FreeAvnGCHandle(void* handle)
+ 
+ extern void PostDispatcherCallback(IAvnActionCallback* cb)
+ {
+-    _dispatcher->Post(cb);
++    // [BrimPod 本地补丁] 调度器已释放则丢弃回调（进程正在退出），而不是空指针解引用
++    os_unfair_lock_lock(&_dispatcherLock);
++    if (_dispatcher)
++        _dispatcher->Post(cb);
++    os_unfair_lock_unlock(&_dispatcherLock);
+ }
+ 
+ NSSize ToNSSize (AvnSize s)

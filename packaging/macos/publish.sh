@@ -35,6 +35,20 @@ echo "==> 完整 publish（framework-dependent）"
 echo "==> 编译原生辅助工具"
 bash "$ROOT/tools/display-tools/build.sh" "$OUT"
 
+# 【N-5】用补丁版 libAvaloniaNative.dylib 覆盖 NuGet 包里的原版。
+# 原版在进程退出、渲染线程还在 present 时有空指针崩溃（Avalonia 11.2.2，上游 PR #22926 未合并）。
+# 补丁版由 build-avalonia-patched.sh 编出，产物已随仓库提交——这里只做覆盖，不需要 Xcode。
+# 校验产物时会确认覆盖成功，防止 patched/ 目录缺失时悄悄退回有 bug 的版本。
+echo "==> 替换 libAvaloniaNative.dylib 为补丁版（修复退出段错误 N-5）"
+PATCHED="$ROOT/packaging/macos/patched/libAvaloniaNative.dylib"
+if [[ -f "$PATCHED" ]]; then
+    cp "$PATCHED" "$OUT/libAvaloniaNative.dylib"
+else
+    echo "[error] 缺少补丁版原生库 $PATCHED" >&2
+    echo "        运行 bash packaging/macos/build-avalonia-patched.sh 生成并提交（需要 Xcode）" >&2
+    exit 1
+fi
+
 echo "==> 校验产物"
 fail=0
 dylibs=$(ls "$OUT"/*.dylib 2>/dev/null | wc -l | tr -d ' ')
@@ -44,6 +58,11 @@ for lib in libAvaloniaNative.dylib libHarfBuzzSharp.dylib libSkiaSharp.dylib lib
         fail=1
     fi
 done
+# 补丁版必须引用 _os_unfair_lock（修复的证据）；原版没有这个引用
+if ! nm -u "$OUT/libAvaloniaNative.dylib" 2>/dev/null | grep -q '_os_unfair_lock'; then
+    echo "[error] libAvaloniaNative.dylib 不是补丁版（无 _os_unfair_lock 引用）——退出段错误 N-5 会复现" >&2
+    fail=1
+fi
 for tool in ddc-helper screen-guardian island-screens island-devices island-hotkey app-icon island-thermal; do
     if [[ ! -x "$OUT/$tool" ]]; then
         echo "[error] 缺少原生工具 $tool" >&2
