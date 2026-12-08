@@ -47,13 +47,29 @@ internal static class StartupServiceTests
 
             if (!string.IsNullOrEmpty(pf) && Directory.Exists(pf))
             {
-                check("Program Files 目录通过仅管理员可写 ACL 校验",
-                    StartupService.HasAdminOnlyWriteAcl(pf));
+                check("Program Files 目录通过仅管理员可写 ACL 与祖先防劫持校验",
+                    StartupService.HasAdminOnlyWriteAcl(pf)
+                    && StartupService.HasProtectedAncestors(pf));
             }
             if (!string.IsNullOrEmpty(localAppData) && Directory.Exists(localAppData))
             {
                 check("普通用户 LocalAppData 目录不通过管理员独占写 ACL 校验",
-                    !StartupService.HasAdminOnlyWriteAcl(localAppData));
+                    !StartupService.HasAdminOnlyWriteAcl(localAppData)
+                    && !StartupService.HasProtectedAncestors(localAppData));
+            }
+
+            string writableParent = Path.Combine(Path.GetTempPath(), "BrimPod-Audit-" + Guid.NewGuid().ToString("N")[..8]);
+            string childDir = Path.Combine(writableParent, "BrimPod");
+            try
+            {
+                Directory.CreateDirectory(childDir);
+                check("普通用户可写父目录下的子目录拒绝通过祖先防调包校验（防重命名父目录提权）",
+                    !StartupService.HasProtectedAncestors(writableParent)
+                    && !StartupService.IsAdminProtectedLocation(Path.Combine(childDir, "Island.App.exe")));
+            }
+            finally
+            {
+                try { if (Directory.Exists(writableParent)) Directory.Delete(writableParent, recursive: true); } catch { }
             }
 
             check("严禁对用户配置目录 %LOCALAPPDATA%\\MyIsland 执行目录 ACL 锁定",

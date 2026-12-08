@@ -30,6 +30,14 @@ public interface ISecretStore
 public sealed class AiQuotaEngine : IDisposable
 {
     public static readonly TimeSpan MinRefreshCooldown = TimeSpan.FromMinutes(3);
+    internal static string CoreVersionString
+    {
+        get
+        {
+            var v = typeof(AiQuotaEngine).Assembly.GetName().Version;
+            return v is null ? "1.5.1" : $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+        }
+    }
     private static readonly TimeSpan AntigravityCliCooldown = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PricingSyncInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(12);
@@ -75,8 +83,18 @@ public sealed class AiQuotaEngine : IDisposable
         }
         else
         {
-            _http = new HttpClient { Timeout = HttpTimeout };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("BrimPod/1.4.0");
+            var handler = new SocketsHttpHandler
+            {
+                // 禁止自动跟随 301/302/307 跳转：防止服务端重定向绕过 IsAllowedUrl 的 HTTPS 检查，或将手动附加的 Cookie/自定义头带到第三方站点
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            };
+            _http = new HttpClient(handler)
+            {
+                Timeout = HttpTimeout,
+                MaxResponseContentBufferSize = 8 * 1024 * 1024,
+            };
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{CoreVersionString}");
             _ownsHttp = true;
         }
 
@@ -487,8 +505,6 @@ public sealed class AiQuotaEngine : IDisposable
         if (!root.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Object) return;
         double? util = ReadJsonDouble(el, "utilization");
         if (util is null) return;
-        if (util.Value <= 1.0 && util.Value > 0 && prop != "five_hour" && !el.TryGetProperty("is_percent", out _))
-            util = util.Value <= 1.0 ? util.Value : util.Value; // Anthropic returns 0..100
         double pct = Math.Clamp(util.Value, 0, 100);
         DateTimeOffset? resetAt = ReadJsonDate(el, "resets_at");
         list.Add(new QuotaWindow
@@ -1271,8 +1287,10 @@ public sealed class AiQuotaEngine : IDisposable
                 }
                 case AiToolCatalog.Antigravity:
                 {
-                    records.AddRange(_fileCache.ScanDirectory(Path.Combine(home, ".gemini", "antigravity", "conversations"), "*.jsonl",
-                        LocalSessionParsers.ParseClaudeOrQoderJsonl, cutoffUtc));
+                    // Antigravity 会话日志位于 ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
+                    // 仅匹配精确文件名 transcript.jsonl，跳过同目录庞大的 transcript_full.jsonl 以避免重复计费与大内存占用
+                    records.AddRange(_fileCache.ScanDirectory(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl",
+                        LocalSessionParsers.ParseAntigravityTranscriptJsonl, cutoffUtc));
                     break;
                 }
             }
@@ -1595,9 +1613,10 @@ public sealed class AiQuotaEngine : IDisposable
 
     private static async Task<string?> RunShortCliAsync(string fileName, string args, int timeoutMs, CancellationToken ct)
     {
+        Process? p = null;
         try
         {
-            using var p = new Process
+            p = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
@@ -1612,13 +1631,24 @@ public sealed class AiQuotaEngine : IDisposable
             if (!p.Start()) return null;
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs);
-            string stdout = await p.StandardOutput.ReadToEndAsync(cts.Token).ConfigureAwait(false);
+            // 并发排空 stdout 与 stderr，防止 stderr 写满管道引发死锁
+            var outTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            var errTask = p.StandardError.ReadToEndAsync(cts.Token);
+            await Task.WhenAll(outTask, errTask).ConfigureAwait(false);
             await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            return stdout;
+            return outTask.Result;
         }
         catch
         {
+            if (p is not null)
+            {
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            }
             return null;
+        }
+        finally
+        {
+            p?.Dispose();
         }
     }
 

@@ -154,6 +154,7 @@ public sealed class MacMediaService : IDisposable
     {
         string script =
             $"if application \"{appId}\" is running then\n" +
+            $"  set sep to ASCII character 31\n" +
             $"  tell application \"{appId}\"\n" +
             $"    set st to player state as string\n" +
             $"    if st is \"playing\" or st is \"paused\" then\n" +
@@ -161,14 +162,14 @@ public sealed class MacMediaService : IDisposable
             $"      set tArt to artist of current track\n" +
             $"      set pPos to player position\n" +
             $"      set tDur to duration of current track\n" +
-            $"      return st & \"||\" & tName & \"||\" & tArt & \"||\" & pPos & \"||\" & tDur\n" +
+            $"      return st & sep & tName & sep & tArt & sep & pPos & sep & tDur\n" +
             $"    end if\n" +
             $"  end tell\n" +
             $"end if\n" +
             $"return \"\"";
         string? output = RunOsascript(script);
         if (string.IsNullOrWhiteSpace(output)) return null;
-        string[] parts = output.Trim().Split("||");
+        string[] parts = output.Trim().Split('\u001f');
         if (parts.Length < 3) return null;
 
         bool playing = parts[0].Equals("playing", StringComparison.OrdinalIgnoreCase);
@@ -264,8 +265,10 @@ public sealed class MacMediaService : IDisposable
         {
             if (appId == "Music")
             {
-                string tmp = Path.Combine(Path.GetTempPath(), "myisland-mac-artwork.img");
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                string cacheDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
+                Directory.CreateDirectory(cacheDir);
+                string tmp = Path.Combine(cacheDir, $"mac-artwork-{Guid.NewGuid():N}.img");
                 string safePath = tmp.Replace("\\", "\\\\").Replace("\"", "\\\"");
                 string script =
                     $"tell application \"Music\"\n" +

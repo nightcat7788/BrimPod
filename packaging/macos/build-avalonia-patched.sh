@@ -28,7 +28,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 AVALONIA_TAG="11.2.2"
-PATCH="packaging/macos/patches/avalonia-11.2.2-dispatcher-lock.patch"
+PATCH="packaging/macos/patches/avl-dispatcher-lock.patch"
 OUT_DIR="packaging/macos/patched"
 OUT="$OUT_DIR/libAvaloniaNative.dylib"
 WORK="$(mktemp -d /tmp/avl-native.XXXXXX)"
@@ -38,7 +38,8 @@ FORCE=0
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
-# ---------- 0. 幂等检查 ----------
+# ---------- 0. 补丁文件存在性与幂等检查 ----------
+[[ -f "$PATCH" ]] || { echo "[error] 找不到补丁文件 $PATCH" >&2; exit 1; }
 if [[ -f "$OUT" && $FORCE -eq 0 && "$OUT" -nt "$PATCH" ]]; then
     echo "[ok] 补丁版原生库已是最新：$OUT（比补丁文件新，跳过编译；--force 可强制）"
     exit 0

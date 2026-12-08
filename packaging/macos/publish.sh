@@ -41,6 +41,10 @@ bash "$ROOT/tools/display-tools/build.sh" "$OUT"
 # 补丁版由 build-avalonia-patched.sh 编出，产物已随仓库提交——这里只做覆盖，不需要 Xcode。
 # 校验产物时会确认覆盖成功，防止 patched/ 目录缺失时悄悄退回有 bug 的版本。
 echo "==> 替换 libAvaloniaNative.dylib 为补丁版（修复退出段错误 N-5）"
+if ! grep -q 'Include="Avalonia" Version="11.2.2"' "$ROOT/src/Island.Avalonia/Island.Avalonia.csproj"; then
+    echo "[error] Island.Avalonia.csproj 的 Avalonia 版本已不是 11.2.2，请先重新验证或移除 packaging/macos/patched/libAvaloniaNative.dylib（防止原生库 ABI 错位崩溃）" >&2
+    exit 1
+fi
 PATCHED="$ROOT/packaging/macos/patched/libAvaloniaNative.dylib"
 if [[ -f "$PATCHED" ]]; then
     cp "$PATCHED" "$OUT/libAvaloniaNative.dylib"

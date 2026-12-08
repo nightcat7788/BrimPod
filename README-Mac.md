@@ -1,13 +1,13 @@
 # BrimPod for Mac（Avalonia 版）
 
-桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.5.0**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
+桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.5.1**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
 菜单栏常驻（`LSUIElement`），不在 Dock 显示，原生支持全屏应用空间自动隐藏与自动显卡切换。
 
 > 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)，性能记录见 [PERF.md](PERF.md)。
 
 ## 安装与首次打开
 
-从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.5.0-macos-arm64.zip`（约 41 MB，自包含完整 `.app`，无需额外安装 .NET 运行时），解压后将 `BrimPod.app` 拖入 `/Applications`。
+从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.5.1-macos-arm64.zip`（约 41 MB，自包含完整 `.app`，无需额外安装 .NET 运行时），解压后将 `BrimPod.app` 拖入 `/Applications`。
 
 由于目前使用本地 ad-hoc 签名（`codesign --sign -`，未公证），首次打开若提示“已损坏”或“无法验证开发者”，在终端执行一次以下命令解除隔离属性即可：
 

@@ -1,15 +1,14 @@
 BrimPod 源码包说明（原 MyIsland）
 ================================
 
-【版本】1.4.0 · 版本号集中定义在 Directory.Build.props。
-        改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / src/Island.Core/Monitoring/AiQuotaEngine.cs / README*.md / CHANGELOG.md
+【版本】1.5.1 · 版本号集中定义在 Directory.Build.props。
+        改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / README*.md / CHANGELOG.md
         第三方开源许可声明集中维护于 THIRD-PARTY-NOTICES.txt。
 
 【结构】
-MyIsland/
+BrimPod/
 ├── Island.sln                     解决方案（VS 2022 / dotnet build）
 ├── Directory.Build.props          全解决方案共享属性：版本号（Version / AssemblyVersion）在此定义一次
-├── run.ps1                        运行入口（内存加载，绕 WDAC；需 pwsh）
 ├── dev.ps1                        开发脚本（build+publish+重启；自动回落用户目录 SDK）
 ├── sign.ps1 / start-admin.ps1     签名 / 管理员启动辅助
 ├── src/
@@ -35,7 +34,7 @@ MyIsland/
 ├── packaging/macos/               Mac 打包：publish.sh（干净发布 + 产物校验）、make-app.sh（组装 .app + 签名）、Info.plist
 ├── packaging/win/                 Windows 打包：build-win.sh（在 macOS 上交叉构建便携版 zip + 单文件版 exe；
 │                                  含 P0 危险条目检查与中文文件名编码自检；安装包需在 Windows 上用 Inno Setup 构建）
-├── packaging/win-portable/        便携版的 4 个附加文件（README.txt / run.ps1 / 启动 MyIsland.bat / MyIsland图标.png）
+├── packaging/win-portable/        便携版的 3 个附加文件（README.txt / Start BrimPod.bat / BrimPod-icon.png）
 ├── tests/Island.Tests/            测试门禁（面向 Windows；mac 上需 -p:EnableWindowsTargeting=true 才能编译。
 │                                  注意：目标框架 net8.0-windows，依赖 WindowsDesktop 运行时 —— 在 mac 上
 │                                  编译得过但跑不起来。其中 SettingsTests / MonitorModelTests 两组不依赖
@@ -50,22 +49,20 @@ MyIsland/
 │   ├── LogoGen/                   Logo 矢量渲染导出工具（PNG 多尺寸+ICO）
 │   ├── DumpTypes/                 反射探测工具（类型/成员枚举；纯反射，不碰驱动与物理内存）
 │   └── analyze*.py                截图像素分析脚本（PNG 手工解码器）
-└── branding/                      品牌资产（svg/ico/png 9尺寸 + README 品牌规范
-                                   + ref/ BrimDeck 官方参考图；macos/ 下有 .icns 与菜单栏图标）
+└── branding/                      品牌资产（ico/png 多尺寸 + README 品牌规范 + .icns 与菜单栏图标）
 
 【构建】
 系统装有 .NET SDK 时：
-  dotnet build src/Island.App/Island.App.csproj -c Release
-  dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained
+  dotnet build Island.sln -c Release
+  dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-contained true
 本机系统目录只装了运行时：dev.ps1 会自动回落到 %USERPROFILE%\dotnet-sdk
 （dotnet-install.ps1 装的用户级 SDK）。
 注意：某些精简 shell 缺 ProgramFiles/ProgramData 等标准环境变量，NuGet 还原会报
 "Value cannot be null (path1)" —— dev.ps1 已内置补齐。
 
 【运行】
-普通：直接跑 publish 输出的 Island.App.exe（或分发目录的 Island.App.exe）
-WDAC 机器：pwsh -NoProfile -File run.ps1
-要温度与免 UAC 自启：使用 MyIsland-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），或在设置中心「系统」页开启「管理员权限自启（免 UAC 弹窗）」
+普通：直接运行 publish 输出或安装目录下的 Island.App.exe
+要温度与免 UAC 自启：使用 BrimPod-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），或将便携版放在盘符根目录下的独立 BrimPod 文件夹（如 C:\BrimPod）并在设置中心「系统」页开启「管理员权限自启（免 UAC 弹窗）」
 
 【温度链路说明（ThermalService）】
 - 常规路径：LibreHardwareMonitor + PawnIO 驱动（微软签名，需管理员）→ 读不到再退 WMI 热区 → 都没有显示 "--"

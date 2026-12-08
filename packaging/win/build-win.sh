@@ -2,7 +2,7 @@
 # Windows 分发物打包（在 macOS 上交叉构建）。
 #
 # 【能建什么 / 不能建什么】—— 如实说明，不含糊：
-#   ✅ 便携版 zip      publish/win-x64 + packaging/win-portable 的 4 个附加文件
+#   ✅ 便携版 zip      publish/win-x64 + packaging/win-portable 的 3 个附加文件
 #   ✅ 单文件版 exe    PublishSingleFile + 压缩，自包含
 #   ❌ 安装包 Setup.exe 需要 Inno Setup 的 ISCC.exe（Windows 专用编译器，无 macOS 版本）
 #                       → 必须在 Windows 机器上执行：iscc installer\MyIsland.iss
@@ -64,7 +64,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 # 用 rsync 的 --exclude 精确剔除（cp 做不到排除，find -exec 太啰嗦）
 rsync -a --exclude='*.pdb' --exclude='inpout*' --exclude='lhmprobe*' --exclude='LhmProbe*' "$PUB/" "$STAGE/"
-cp "$EXTRA/README.txt" "$EXTRA/run.ps1" "$EXTRA/BrimPod-icon.png" "$EXTRA/Start BrimPod.bat" "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/"
+cp "$EXTRA/README.txt" "$EXTRA/BrimPod-icon.png" "$EXTRA/Start BrimPod.bat" "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/"
 check_clean "$STAGE" "便携版暂存目录"
 PORTABLE="BrimPod-$VERSION-portable.zip"
 # 【不要用 macOS 自带的 zip 命令】它写入 UTF-8 文件名却不置 zip 规范的 UTF-8 标志位

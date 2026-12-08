@@ -119,6 +119,19 @@ internal static class MacLogicTests
         ClipRetention.TrimExcess(under, maxCount: 20);
         check("P1-4 未超限时不改动列表", under.Count == 2);
 
+        // 3b) 内存字节上限淘汰：连续大图超出 maxBytes 时淘汰旧的非 Pinned 图，但保留最新 1 条及全部 Pinned 图
+        var bigImages = new List<ClipItem>
+        {
+            new(DateTime.Now, "img-newest", ClipKind.Image, "") { Image = new byte[600] },
+            new(DateTime.Now.AddMinutes(-1), "img-pinned", ClipKind.Image, "") { Image = new byte[800], Pinned = true },
+            new(DateTime.Now.AddMinutes(-2), "img-old", ClipKind.Image, "") { Image = new byte[600] },
+        };
+        ClipRetention.TrimExcess(bigImages, maxCount: 20, maxBytes: 1500);
+        check("剪贴板内存预算：超字节上限时自动淘汰最旧非常驻大图并保留常驻项与最新项",
+            bigImages.Count == 2
+            && bigImages[0].Preview == "img-newest"
+            && bigImages[1].Preview == "img-pinned");
+
         // 4) 保留期天数映射
         check("保留策略天数映射：session=0 / 1d=1 / 7d=7 / 30d=30",
             ClipRetention.RetentionDays("session") == 0

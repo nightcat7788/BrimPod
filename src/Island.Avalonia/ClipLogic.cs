@@ -100,24 +100,42 @@ public static class ClipRetention
         _ => Island.Core.Monitoring.I18n.T("退出时清除（纯内存）"),
     };
 
+    /// <summary>默认内存字节预算上限（32 MB）：防止连续高分屏截图在常驻进程中无限囤积原始 PNG 字节。</summary>
+    public const long DefaultMaxTotalBytes = 32L * 1024 * 1024;
+
     /// <summary>
-    /// 条数上限淘汰：<b>常驻（Pinned）项永不参与</b>，上限只约束非 Pinned 项。
+    /// 条数与内存字节上限淘汰：<b>常驻（Pinned）项永不参与</b>，上限只约束非 Pinned 项。
     ///
     /// 【2026-12-08 审查 P1-4】原实现在「全是常驻项」时无条件删末尾，
     /// 把用户明确标记「★ 常驻不淘汰」的条目删掉了，与 UI 文案直接矛盾。
-    /// 现改为：非 Pinned 删完后若仍超限，说明全是常驻项 —— 尊重用户选择，保留全部。
+    /// 现改为：非 Pinned 删完后若仍超限，说明全是常驻项 —— 尊重用户选择，保留全部；
+    /// 同时对非 Pinned 大图增加总字节上限淘汰（至少保留最新 1 条），避免连续截图撑爆常驻内存。
     /// </summary>
     /// <param name="items">待裁剪列表（就地修改，需调用方自行加锁）。</param>
     /// <param name="maxCount">非 Pinned 项的条数上限。</param>
-    public static void TrimExcess(List<ClipItem> items, int maxCount)
+    /// <param name="maxBytes">总内存字节预算（0 或负数表示不限字节）。</param>
+    public static void TrimExcess(List<ClipItem> items, int maxCount, long maxBytes = DefaultMaxTotalBytes)
     {
-        // 从最旧的非 Pinned 项开始删，删到不超限为止
+        // 从最旧的非 Pinned 项开始删，删到不超条数上限为止
         for (int idx = items.Count - 1; idx >= 0 && items.Count > maxCount; idx--)
         {
             if (!items[idx].Pinned) items.RemoveAt(idx);
         }
-        // 剩下超限的部分全是 Pinned：不再删除（常驻是用户的显式选择）
+
+        if (maxBytes <= 0 || items.Count <= 1) return;
+        long total = 0;
+        for (int i = 0; i < items.Count; i++) total += ItemBytes(items[i]);
+
+        for (int idx = items.Count - 1; idx >= 1 && total > maxBytes; idx--)
+        {
+            if (items[idx].Pinned) continue;
+            total -= ItemBytes(items[idx]);
+            items.RemoveAt(idx);
+        }
     }
+
+    private static long ItemBytes(ClipItem it)
+        => (it.Text?.Length ?? 0) * 2L + (it.Image?.Length ?? 0);
 
     /// <summary>按保留期清理过期条目（常驻项跳过）。返回被清掉的条数。</summary>
     public static int ApplyRetention(List<ClipItem> items, string retention, DateTime now)

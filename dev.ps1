@@ -95,7 +95,7 @@ if (-not $NoBuild) {
 # -- 4. start new island --
 "[4/5] starting island..."
 $before = if (Test-Path $runLog) { (Get-Item $runLog).LastWriteTime } else { [datetime]::MinValue }
-& powershell.exe -ExecutionPolicy Bypass -File "$root\tools\start-island.ps1"
+Start-Process -FilePath (Join-Path $pubDir 'Island.App.exe') | Out-Null
 
 # -- 5. verify heartbeat got a NEW line --
 $deadline = (Get-Date).AddSeconds(40)

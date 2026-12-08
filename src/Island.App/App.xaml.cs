@@ -34,53 +34,6 @@ public partial class App : Application
     // 唤起信号早于岛体窗口建成时先记在这里，窗口一出现就补上（否则这次唤起会丢）
     private bool _relaunchPending;
 
-    /// <summary>
-    /// 内存加载引导（run.ps1 调用）：自定义 ALC 插件模式。
-    /// 把应用与全部第三方依赖按字节载入独立 AssemblyLoadContext，
-    /// 由 ALC.Load 统一解析（框架 DLL 回落默认 ALC 磁盘加载）。
-    /// 阻塞运行直到应用退出（消息泵在本 STA 线程）。
-    /// </summary>
-    public static void Bootstrap(string dir)
-    {
-        var alc = new IslandAlc(dir);
-        using var ms = new MemoryStream(File.ReadAllBytes(Path.Combine(dir, "Island.App.dll")));
-        var inner = alc.LoadFromStream(ms);
-        var appType = inner.GetType("Island.App.App") ?? throw new InvalidOperationException("App type not found");
-        var launch = appType.GetMethod("Launch", Type.EmptyTypes) ?? throw new InvalidOperationException("Launch not found");
-        launch.Invoke(null, null);
-    }
-
-    /// <summary>独立 ALC：请求任何程序集都优先从发布目录按字节加载（绕 WDAC）。</summary>
-    private sealed class IslandAlc : System.Runtime.Loader.AssemblyLoadContext
-    {
-        private readonly string _dir;
-        public IslandAlc(string dir) : base("IslandAlc") => _dir = dir;
-
-        protected override Assembly? Load(AssemblyName name)
-        {
-            if (string.IsNullOrEmpty(name.Name)) return null;
-            string p = Path.Combine(_dir, name.Name + ".dll");
-            if (File.Exists(p))
-            {
-                try
-                {
-                    using var ms = new MemoryStream(File.ReadAllBytes(p));
-                    return LoadFromStream(ms);
-                }
-                catch { return null; }
-            }
-            return null; // 回落默认 ALC（微软签名框架 DLL，磁盘加载）
-        }
-    }
-
-    /// <summary>反射/内存加载启动入口（run.ps1 用）：等价于自动生成的 Main()。</summary>
-    public static void Launch()
-    {
-        var app = new App();
-        app.InitializeComponent();
-        app.Run();
-    }
-
     protected override void OnStartup(StartupEventArgs e)
     {
         // 启动按步走，每步单独兜住异常（Step）。

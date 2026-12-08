@@ -31,7 +31,7 @@ public static class UpdateChecker
     private static readonly Lazy<HttpClient> SharedHttp = new(() =>
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("BrimPod-UpdateCheck/1.4");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod-UpdateCheck/{AiQuotaEngine.CoreVersionString}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     });

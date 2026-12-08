@@ -26,7 +26,7 @@ BrimPod · Windows Desktop Dynamic Capsule
 - Top 进程：按 TotalProcessorTime 差分，3 秒一采
 - 设备电量（蓝牙/HID/笔记本电池）：WMI，只读
 - CPU/GPU/SSD 温度：需要【管理员权限 + PawnIO 驱动】（与 LiteMonitor 同方案）
-  · 推荐：将便携版放在独立的 MyIsland 文件夹中，打开「设置中心 → 系统」开启「管理员权限自启（免 UAC 弹窗）」，以后开机及双击图标均自动以管理员运行
+  · 推荐：使用安装包安装至 Program Files，或将便携版放在盘符根目录下的独立 BrimPod 文件夹中（如 C:\BrimPod），打开「设置中心 → 系统」开启「管理员权限自启（免 UAC 弹窗）」，以后开机及双击图标均自动以管理员运行
   · 也可通过托盘右键 →「以管理员重启并开启免弹窗自启」一键完成
   · Intel 核显温度 Windows 无公开接口，显示 "--" 是如实状态
 - 全部读数读不到时显示 "--"，绝不伪造

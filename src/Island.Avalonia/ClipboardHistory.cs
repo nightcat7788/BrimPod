@@ -50,6 +50,7 @@ public sealed class ClipboardHistory : IDisposable
     private byte[]? _lastImg;   // 上一张图片的引用（去重）
     private long? _lastChangeCount; // macOS NSPasteboard.changeCount 缓存，未变时 O(1) 跳过
     private int _polling;
+    private volatile bool _dirty;
 
     /// <summary>
     /// 淘汰超限条目。**常驻（Pinned）项永不参与条数上限淘汰** —— 上限只约束非 Pinned 项。
@@ -133,6 +134,7 @@ public sealed class ClipboardHistory : IDisposable
                                 {
                                     _items.Insert(0, new ClipItem(DateTime.Now, $"图片 {png.Length / 1024} KB", ClipKind.Image, "") { Image = png });
                                     TrimExcessLocked();
+                                    _dirty = true;
                                 }
                                 ItemsChanged?.Invoke();
                             }
@@ -158,6 +160,7 @@ public sealed class ClipboardHistory : IDisposable
                 {
                     _items.Insert(0, new ClipItem(DateTime.Now, firstLine, kind, text) { Lines = lines });
                     TrimExcessLocked();
+                    _dirty = true;
                 }
                 ItemsChanged?.Invoke();
             }
@@ -174,14 +177,21 @@ public sealed class ClipboardHistory : IDisposable
     /// </summary>
     public void Remove(string text, DateTime at)
     {
-        lock (_gate) _items.RemoveAll(it => it.At == at && it.Text == text);
+        lock (_gate)
+        {
+            if (_items.RemoveAll(it => it.At == at && it.Text == text) > 0) _dirty = true;
+        }
         ItemsChanged?.Invoke();
     }
 
     /// <summary>清空全部记录。</summary>
     public void ClearAll()
     {
-        lock (_gate) _items.Clear();
+        lock (_gate)
+        {
+            if (_items.Count > 0) _dirty = true;
+            _items.Clear();
+        }
         ItemsChanged?.Invoke();
     }
 
@@ -199,6 +209,7 @@ public sealed class ClipboardHistory : IDisposable
             if (i < 0) i = _items.Count;
             _items.Insert(i, item);
             TrimExcessLocked();
+            _dirty = true;
         }
         ItemsChanged?.Invoke();
     }
@@ -213,6 +224,7 @@ public sealed class ClipboardHistory : IDisposable
             int i = _items.FindIndex(it => it.At == at && it.Text == text);
             if (i < 0) return;
             _items[i] = _items[i] with { Pinned = !_items[i].Pinned };
+            _dirty = true;
         }
         ItemsChanged?.Invoke();
     }
@@ -241,8 +253,6 @@ public sealed class ClipboardHistory : IDisposable
                 dobj.Set("public.png", png);
                 dobj.Set("image/png", png);
                 await clip.SetDataObjectAsync(dobj);
-                var fmts = await clip.GetFormatsAsync();
-                Console.Error.WriteLine($"[clipboard] pick image {png.Length}B → {string.Join(",", fmts)}");
             }
             else
             {
@@ -292,16 +302,23 @@ public sealed class ClipboardHistory : IDisposable
         {
             if (RetentionDays(retention) <= 0)
             {
-                // 不保留：删掉旧档即可
-                TryDeleteDir(StoreDir);
+                // 不保留：仅在目录存在时清掉旧档
+                if (Directory.Exists(StoreDir)) TryDeleteDir(StoreDir);
+                _dirty = false;
                 return;
             }
+            if (!_dirty && File.Exists(JsonPath)) return;
+
             Directory.CreateDirectory(ImgDir);
             SetOwnerOnlyPermissions(StoreDir, isDir: true);
             SetOwnerOnlyPermissions(ImgDir, isDir: true);
             var rows = new List<ClipRow>();
             List<ClipItem> snap;
-            lock (_gate) snap = _items.ToList();
+            lock (_gate)
+            {
+                snap = _items.ToList();
+                _dirty = false;
+            }
             foreach (var it in snap)
             {
                 string? imgFile = null;
@@ -339,7 +356,11 @@ public sealed class ClipboardHistory : IDisposable
                 if (!string.IsNullOrEmpty(r.ImageFile)) keptImages.Add(r.ImageFile);
             DeleteOrphanImages(keptImages);
         }
-        catch (Exception ex) { Console.Error.WriteLine($"[clipboard] save: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _dirty = true;
+            Console.Error.WriteLine($"[clipboard] save: {ex.Message}");
+        }
     }
 
     /// <summary>删除 images/ 里不在 <paramref name="keep"/> 中的文件。单个文件删不掉不影响其它。</summary>
@@ -431,6 +452,7 @@ public sealed class ClipboardHistory : IDisposable
         lock (_gate)
         {
             removed = ClipRetention.ApplyRetention(_items, retention, DateTime.Now);
+            if (removed > 0) _dirty = true;
         }
         if (removed > 0) ItemsChanged?.Invoke();
         return removed;

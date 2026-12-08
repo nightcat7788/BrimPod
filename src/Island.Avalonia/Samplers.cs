@@ -17,11 +17,7 @@ public interface ISampler : IDisposable
 public static class Samplers
 {
     public static ISampler Create(int intervalMs) =>
-        OperatingSystem.IsMacOS() ? new MacSampler(intervalMs)
-#if !MACOS_ONLY
-        : OperatingSystem.IsWindows() ? new WinSampler(intervalMs)
-#endif
-        : new NullSampler();
+        OperatingSystem.IsMacOS() ? new MacSampler(intervalMs) : new NullSampler();
 }
 
 internal sealed class NullSampler : ISampler
@@ -30,91 +26,6 @@ internal sealed class NullSampler : ISampler
     public void Start() => Snapshot?.Invoke(new MonitorSnapshot { Status = ReadingStatus.Empty });
     public void Dispose() { }
 }
-
-#if !MACOS_ONLY
-/// <summary>Windows：直接复用 Island.Native.SystemMonitor（PDH 全套）+ WMI 电池 + LHM 温度。</summary>
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
-public sealed class WinSampler : ISampler
-{
-    private readonly Island.Native.SystemMonitor _inner;
-    private readonly Island.App.Services.ThermalService _thermal = new();
-    public event Action<MonitorSnapshot>? Snapshot;
-
-    private DateTime _battChecked = DateTime.MinValue;
-    private double? _battPct;
-    private bool _battCharging;
-    private SamplerDemand _demand = SamplerDemand.Collapsed;
-
-    public WinSampler(int intervalMs)
-    {
-        _inner = new Island.Native.SystemMonitor(intervalMs);
-        _thermal.SetWanted(true);
-        _inner.Snapshot += s =>
-        {
-            if (_demand.HasFlag(SamplerDemand.Battery)) SampleBattery();
-            var th = _thermal.Current;
-            var battReading = !_demand.HasFlag(SamplerDemand.Battery)
-                ? Reading<double>.NotRequested
-                : _battPct is { } bp ? Reading<double>.Of(bp) : Reading<double>.Unavailable("无内置电池");
-            var wantTemp = _demand.HasFlag(SamplerDemand.Temperatures);
-            var st = s.Status with
-            {
-                Battery = battReading,
-                CpuTemp = !wantTemp ? Reading<double>.NotRequested : th?.CpuTemp is { } ct ? Reading<double>.Of(ct) : Reading<double>.Unavailable("无传感器读数"),
-                GpuTemp = !wantTemp ? Reading<double>.NotRequested : th?.GpuTemp is { } gt ? Reading<double>.Of(gt) : Reading<double>.Unavailable("无传感器读数"),
-                SsdTemp = !wantTemp ? Reading<double>.NotRequested : th?.SsdTemp is { } stt ? Reading<double>.Of(stt) : Reading<double>.Unavailable("无传感器读数"),
-            };
-            Snapshot?.Invoke(s with
-            {
-                BatteryPercent = _battPct,
-                BatteryCharging = _battCharging,
-                CpuTemp = th?.CpuTemp,
-                GpuTemp = th?.GpuTemp,
-                SsdTemp = th?.SsdTemp,
-                MotherboardTemp = th?.MotherboardTemp,
-                GpuMemoryUsedGB = th?.GpuMemoryUsedGB,
-                GpuMemoryTotalGB = th?.GpuMemoryTotalGB,
-                GpuCoreClockMHz = th?.GpuCoreClockMHz,
-                Status = st,
-            });
-        };
-    }
-
-    public void SetDemand(SamplerDemand demand)
-    {
-        _demand = demand;
-        _inner.SetDemand(demand);
-        _thermal.SetWanted(demand.HasFlag(SamplerDemand.Temperatures));
-    }
-
-    /// <summary>本机电池（WMI Win32_Battery，30 秒一采；台式机无电池给 null）。</summary>
-    private void SampleBattery()
-    {
-        if ((DateTime.Now - _battChecked).TotalSeconds < 30) return;
-        _battChecked = DateTime.Now;
-        try
-        {
-            using var q = new System.Management.ManagementObjectSearcher(
-                "SELECT EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery");
-            using var results = q.Get();
-            foreach (System.Management.ManagementBaseObject o in results)
-            {
-                using (o)
-                {
-                    _battPct = Convert.ToDouble(o["EstimatedChargeRemaining"]);
-                    _battCharging = Convert.ToInt32(o["BatteryStatus"]) is 6 or 7 or 8 or 9;
-                    return;
-                }
-            }
-            _battPct = null;   // 无电池
-        }
-        catch { /* 保留上次 */ }
-    }
-
-    public void Start() => _inner.Start();
-    public void Dispose() { _inner.Dispose(); _thermal.Dispose(); }
-}
-#endif
 
 /// <summary>
 /// macOS 采样器：

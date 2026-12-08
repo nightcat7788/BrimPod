@@ -51,6 +51,16 @@ public static class StartupService
     // GENERIC_ALL (0x10000000) | GENERIC_WRITE (0x40000000)
     private const int RawGenericWriteMask = unchecked((int)(0x10000000u | 0x40000000u));
 
+    // 父目录可重命名/删除子项/改权限/夺取所有权时，普通权限进程无需 UAC 即可整体调包路径劫持高权限计划任务
+    private const FileSystemRights AncestorHijackMask =
+        FileSystemRights.Delete |
+        FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemRights.ChangePermissions |
+        FileSystemRights.TakeOwnership;
+
+    // GENERIC_ALL (0x10000000) | GENERIC_WRITE (0x40000000) | DELETE (0x00010000)
+    private const int RawAncestorHijackMask = unchecked((int)(0x10000000u | 0x40000000u | 0x00010000u));
+
     public static string? ExePath => ResolveExePath();
 
     private static string? ResolveExePath()
@@ -153,7 +163,7 @@ public static class StartupService
         return false;
     }
 
-    /// <summary>校验目标可执行文件及其所在目录是否具备严格的「仅 SYSTEM / Administrators 可写」权限。</summary>
+    /// <summary>校验目标可执行文件、所在目录及整条祖先路径是否均具备防调包保护（无重解析点、无非管理员写/重命名权限）。</summary>
     public static bool IsAdminProtectedLocation(string exePath)
     {
         try
@@ -162,13 +172,73 @@ public static class StartupService
             string? dir = Path.GetDirectoryName(full);
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
             if (!HasAdminOnlyWriteAcl(dir)) return false;
-            if (File.Exists(full) && !HasAdminOnlyWriteFileAcl(full)) return false;
+            if (!HasProtectedAncestors(dir)) return false;
+            if (File.Exists(full))
+            {
+                if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return false;
+                if (!HasAdminOnlyWriteFileAcl(full)) return false;
+            }
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 逐级向上校验直到盘符根目录：禁止任何目录联接/符号链接（ReparsePoint），
+    /// 且禁止任何祖先目录对非 SYSTEM/Administrators/TrustedInstaller 授予实际生效的删除、重命名或改权限 ACE。
+    /// </summary>
+    public static bool HasProtectedAncestors(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath)) return false;
+        try
+        {
+            string? cur = Path.GetFullPath(directoryPath);
+            while (!string.IsNullOrEmpty(cur))
+            {
+                var di = new DirectoryInfo(cur);
+                if (!di.Exists) return false;
+                if ((di.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                var sec = di.GetAccessControl(AccessControlSections.Access);
+                var rules = sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+                if (!ValidateAncestorNoHijack(rules)) return false;
+
+                string? root = Path.GetPathRoot(cur);
+                if (!string.IsNullOrEmpty(root) &&
+                    string.Equals(TrimTrailingSeparator(cur), TrimTrailingSeparator(root), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                cur = Path.GetDirectoryName(TrimTrailingSeparator(cur));
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool ValidateAncestorNoHijack(AuthorizationRuleCollection rules)
+    {
+        foreach (AuthorizationRule raw in rules)
+        {
+            if (raw is not FileSystemAccessRule rule) continue;
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+            // InheritOnly 仅作用于未来新建的子项（如盘符根 C:\ 的 Authenticated Users InheritOnly 规则），不赋予当前祖先目录本身的删除/重命名权
+            if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
+
+            bool canHijack = (rule.FileSystemRights & AncestorHijackMask) != 0
+                || ((int)rule.FileSystemRights & RawAncestorHijackMask) != 0;
+            if (!canHijack) continue;
+
+            string sid = (rule.IdentityReference as SecurityIdentifier)?.Value ?? "";
+            if (!IsTrustedElevatedWriterSid(sid, PropagationFlags.None))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>检查目录 DACL 是否不存在任何非管理员/非系统的写入权限。</summary>
@@ -448,9 +518,10 @@ public static class StartupService
 
         if (!IsAdminProtectedLocation(exe))
         {
-            if (!CanSafelyHardenAppDirectory(dir))
+            string? parentDir = Path.GetDirectoryName(TrimTrailingSeparator(dir));
+            if (!CanSafelyHardenAppDirectory(dir) || !HasProtectedAncestors(parentDir))
             {
-                return "当前目录不适合锁定管理员权限（如开发构建目录或公共目录），请使用安装包安装到 Program Files 或放入独立的 MyIsland 文件夹后再开启管理员自启";
+                return "当前所在父目录允许普通权限重命名或替换（如桌面/下载/普通用户子目录），为防止本地提权，请使用安装包安装到 Program Files，或将便携版放到盘符根目录下的独立 BrimPod 文件夹（如 C:\\BrimPod）后再开启管理员自启";
             }
             if (!TryHardenAppDirectoryAcl(dir, out string? aclErr) || !IsAdminProtectedLocation(exe))
             {
@@ -501,7 +572,7 @@ public static class StartupService
             };
             using var p = Process.Start(psi);
             if (p is null) return "未授予管理员权限";
-            p.WaitForExit(15000);
+            if (!p.WaitForExit(15000)) return "修改计划任务超时";
             return p.ExitCode == 0 ? null : "修改计划任务失败";
         }
         catch
@@ -645,7 +716,7 @@ public static class StartupService
         if (code != 0 || string.IsNullOrWhiteSpace(output)) return false;
         if (!TryParseTaskXml(output, out bool enabled, out string? path) || !enabled || string.IsNullOrEmpty(path))
             return false;
-        if (!File.Exists(path)) return false;
+        if (!File.Exists(path) || !IsAdminProtectedLocation(path)) return false;
         commandPath = path;
         return true;
     }

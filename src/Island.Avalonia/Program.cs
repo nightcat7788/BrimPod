@@ -59,6 +59,8 @@ internal static class Program
         }
     }
 
+    private const long MaxLogBytes = 2 * 1024 * 1024;
+
     /// <summary>stderr + stdout → macOS: ~/Library/Logs/MyIsland/app.log；其它平台: LocalAppData/MyIsland/avalonia.log。</summary>
     private static void RedirectLogs()
     {
@@ -68,17 +70,102 @@ internal static class Program
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Logs", "MyIsland")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
             Directory.CreateDirectory(dir);
+            RestrictUnixOwner(dir, isDir: true);
             string log = Path.Combine(dir, OperatingSystem.IsMacOS() ? "app.log" : "avalonia.log");
-            for (int i = 2; i >= 1; i--)
-                if (File.Exists(log + $".{i}"))
-                    File.Move(log + $".{i}", log + $".{i + 1}", true);
-            if (File.Exists(log)) File.Move(log, log + ".1", true);
-            var writer = TextWriter.Synchronized(new StreamWriter(log, append: true) { AutoFlush = true });
+            RotateLogFiles(log);
+            var writer = TextWriter.Synchronized(new CappedLogWriter(log, MaxLogBytes));
             Console.SetError(writer);
             Console.SetOut(writer);
             Console.Error.WriteLine($"[log] === BrimPod 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId} ===");
         }
         catch { /* 日志失败不阻塞启动 */ }
+    }
+
+    private static void RotateLogFiles(string log)
+    {
+        for (int i = 2; i >= 1; i--)
+        {
+            string src = log + $".{i}";
+            if (File.Exists(src))
+            {
+                string dst = log + $".{i + 1}";
+                File.Move(src, dst, true);
+                RestrictUnixOwner(dst, isDir: false);
+            }
+        }
+        if (File.Exists(log))
+        {
+            string dst1 = log + ".1";
+            File.Move(log, dst1, true);
+            RestrictUnixOwner(dst1, isDir: false);
+        }
+    }
+
+    private static void RestrictUnixOwner(string path, bool isDir)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            var mode = isDir
+                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            File.SetUnixFileMode(path, mode);
+        }
+        catch { }
+    }
+
+    private sealed class CappedLogWriter : TextWriter
+    {
+        private readonly string _path;
+        private readonly long _maxBytes;
+        private StreamWriter _inner;
+
+        public CappedLogWriter(string path, long maxBytes)
+        {
+            _path = path;
+            _maxBytes = maxBytes;
+            _inner = OpenStream(path);
+        }
+
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public override void Write(char value)
+        {
+            _inner.Write(value);
+            CheckCap();
+        }
+
+        public override void Write(string? value)
+        {
+            if (value is null) return;
+            _inner.Write(value);
+            CheckCap();
+        }
+
+        public override void WriteLine(string? value)
+        {
+            _inner.WriteLine(value);
+            CheckCap();
+        }
+
+        private void CheckCap()
+        {
+            try
+            {
+                if (_inner.BaseStream.Length <= _maxBytes) return;
+                _inner.Dispose();
+                RotateLogFiles(_path);
+                _inner = OpenStream(_path);
+            }
+            catch { }
+        }
+
+        private static StreamWriter OpenStream(string path)
+        {
+            var sw = new StreamWriter(path, append: true, System.Text.Encoding.UTF8) { AutoFlush = true };
+            RestrictUnixOwner(path, isDir: false);
+            return sw;
+        }
     }
 
     public static AppBuilder BuildAvaloniaApp()

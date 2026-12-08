@@ -42,14 +42,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
-  <!-- Windows 专属系统采样依赖：macOS (osx-*) 发布时完全剔除，减小单文件体积并消除无关程序集加载 -->
-  <ItemGroup Condition="!$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
-    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
-    <PackageReference Include="System.Management" Version="10.0.2" />
-    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-  </ItemGroup>
-
-  <!-- 与 Windows 版共享：数据模型 / 配额（纯 .NET 跨平台）/ 弹簧 / Windows 采样器 -->
+  <!-- 与 Windows 版共享：数据模型 / 配额（纯 .NET 跨平台）/ 弹簧 / 天气 / 设置 -->
   <ItemGroup>
     <Compile Include="..\Island.Core\Monitoring\MonitorModels.cs" Link="Merged\MonitorModels.cs" />
     <Compile Include="..\Island.Core\Monitoring\Reading.cs" Link="Merged\Reading.cs" />
@@ -72,16 +65,6 @@
     <Compile Include="..\Island.App\Services\WeatherService.cs" Link="Merged\WeatherService.cs" />
     <Compile Include="..\Island.App\Services\Settings.cs" Link="Merged\Settings.cs" />
     <Compile Include="..\Island.App\Services\SqliteReadOnlyRunner.cs" Link="Merged\SqliteReadOnlyRunner.cs" />
-  </ItemGroup>
-
-  <!-- Windows 专属采样源码：仅非 osx-* 目标编译（macOS 原生走 Mach/IOKit/IOHID 探针） -->
-  <ItemGroup Condition="!$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
-    <Compile Include="..\Island.Native\SystemMonitor.cs" Link="Merged\SystemMonitor.cs" />
-    <Compile Include="..\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
-    <Compile Include="..\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />
-    <Compile Include="..\Island.Native\GpuUsageReader.cs" Link="Merged\GpuUsageReader.cs" />
-    <Compile Include="..\Island.App\Services\ThermalService.cs" Link="Merged\ThermalService.cs" />
-    <Compile Include="..\Island.App\Services\PawnIoDetector.cs" Link="Merged\PawnIoDetector.cs" />
   </ItemGroup>
 
   <ItemGroup>

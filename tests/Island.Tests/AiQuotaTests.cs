@@ -18,6 +18,7 @@ internal static class AiQuotaTests
         TestLocalSessionParsers(check);
         TestDeduplicator(check);
         TestEngineOnDemandAndParsers(check);
+        TestWinSecretStoreDpapi(check);
     }
 
     private static void TestCatalogAndModels(Action<string, bool> check)
@@ -241,6 +242,35 @@ internal static class AiQuotaTests
             && agyTsvWins[0].Title == "Gemini · 5小时" && agyTsvWins[0].UsedPercent == 3 && agyTsvWins[0].ResetAt is not null
             && agyTsvWins[1].Title == "Claude/GPT · 5小时" && agyTsvWins[1].UsedPercent == 0 && agyTsvWins[1].ResetAt is null
             && agyTsvWins[3].Title == "Claude/GPT · 每周" && agyTsvWins[3].UsedPercent == 87 && agyTsvWins[3].ResetAt is not null);
+
+        // Antigravity 本地会话 transcript.jsonl 真实结构解析 + SessionFileCache 失效键回收
+        string agyTranscript1 = """{"step_index":1,"source":"model","type":"turn","status":"done","created_at":"__TS__","model":"gemini-2.5-pro","input_tokens":17216,"cache_read_tokens":0,"output_tokens":251}"""
+            .Replace("__TS__", nowIso);
+        string agyTranscript2 = """{"step_index":3,"source":"model","type":"turn","status":"done","created_at":"__TS__","model":"gemini-2.5-pro","input_tokens":2440,"cache_read_tokens":15159,"output_tokens":143}"""
+            .Replace("__TS__", nowIso);
+        var agyRecs = LocalSessionParsers.ParseAntigravityTranscriptJsonl(new[] { agyTranscript1, agyTranscript2 }, now);
+        check("AiQuota: Antigravity 本地 transcript.jsonl 解析（区分增量 input 与 cache_read）",
+            agyRecs.Count == 2
+            && agyRecs[0].InputTokens == 17216 && agyRecs[0].CacheReadTokens == 0 && agyRecs[0].OutputTokens == 251
+            && agyRecs[1].InputTokens == 2440 && agyRecs[1].CacheReadTokens == 15159 && agyRecs[1].OutputTokens == 143);
+
+        string tempScanDir = Path.Combine(Path.GetTempPath(), "brimpod-cache-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(tempScanDir);
+            string f1 = Path.Combine(tempScanDir, "transcript.jsonl");
+            File.WriteAllText(f1, agyTranscript1);
+            var cache = new SessionFileCache();
+            var r1 = cache.ScanDirectory(tempScanDir, "transcript.jsonl", LocalSessionParsers.ParseAntigravityTranscriptJsonl, now.AddDays(-7));
+            File.Delete(f1);
+            var r2 = cache.ScanDirectory(tempScanDir, "transcript.jsonl", LocalSessionParsers.ParseAntigravityTranscriptJsonl, now.AddDays(-7));
+            check("AiQuota: SessionFileCache 扫描并在文件删除后自动清空旧记录",
+                r1.Count == 1 && r2.Count == 0);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempScanDir)) Directory.Delete(tempScanDir, recursive: true); } catch { }
+        }
     }
 
     private static void TestDeduplicator(Action<string, bool> check)
@@ -327,6 +357,38 @@ internal static class AiQuotaTests
         engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
         check("AiQuota: 429 退避期内手动刷新不绕过限流",
             callCount == beforeThird);
+    }
+
+    private static void TestWinSecretStoreDpapi(Action<string, bool> check)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Combine(Path.GetTempPath(), "brimpod-dpapi-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var store = new Island.App.Services.WinSecretStore(dir);
+            const string secret = "sk-live-super-secret-token-987654";
+            store.Set("test.key", secret);
+            check("WinSecretStore: DPAPI 加密落盘后可完整解密读回",
+                store.Has("test.key") && store.Get("test.key") == secret);
+
+            string[] files = Directory.GetFiles(dir, "*.dpapi");
+            string rawAscii = files.Length == 1 ? Encoding.UTF8.GetString(File.ReadAllBytes(files[0])) : "";
+            check("WinSecretStore: 磁盘密文不包含任何明文密钥片段",
+                files.Length == 1 && !rawAscii.Contains("super-secret", StringComparison.Ordinal));
+
+            // 篡改密文触发 CryptUnprotectData 失败路径（验证 P1-3 ref DataBlob 不崩且安全返回 null）
+            File.WriteAllBytes(files[0], new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01 });
+            check("WinSecretStore: 损坏密文走 DPAPI 失败路径安全返回 null 不崩溃",
+                store.Get("test.key") is null);
+
+            store.Delete("test.key");
+            check("WinSecretStore: Delete 后凭据文件已彻底移除",
+                !store.Has("test.key") && store.Get("test.key") is null);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     private sealed class InMemorySecretStore : ISecretStore

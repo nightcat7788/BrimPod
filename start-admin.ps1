@@ -63,30 +63,15 @@ if (-not $NoBuild) {
     Write-Output "published -> $pubDir"
 } else { Write-Output "build skipped (-NoBuild)" }
 
-# ---- 启动宿主：优先 pwsh 内存加载，拿不到 pwsh 就直跑 exe ----
+# ---- 启动宿主：直接拉起自包含 Island.App.exe ----
 # 旧实例 PID 传给新实例：提权实例会等旧进程真正退出后再接管单实例互斥体，
 # 两个实例就不会互相把对方当成"第二实例"而一起消失（2026-11-23 审查 P1-17）。
 if ($verifiedOldPid) { $env:ISLAND_ELEVATED_RESTART = "$verifiedOldPid" }
-# 原实现写死了带随机后缀的 pwsh 应用别名路径（Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe），
-# 那是本机安装实例的私有路径，换机器必失效；而且失败后仍打印 "started ELEVATED"。
 $pubDir = "$root\publish\win-x64"
-$pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
-if (-not $pwsh) {
-    $hit = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WindowsApps" -Filter 'pwsh.exe' -Recurse -ErrorAction SilentlyContinue |
-           Where-Object { $_.DirectoryName -like '*Microsoft.PowerShell*' } | Select-Object -First 1
-    if ($hit) { $pwsh = $hit.FullName }
-}
-
-$started = $null
-if ($pwsh -and (Test-Path "$root\run.ps1")) {
-    Write-Output "launch mode: pwsh memory-load ($pwsh)"
-    $started = Start-Process $pwsh -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",('"{0}"' -f (Join-Path $root 'run.ps1')),('"{0}"' -f $pubDir)) -WindowStyle Hidden -PassThru
-} else {
-    $exe = Join-Path $pubDir 'Island.App.exe'
-    if (-not (Test-Path $exe)) { Write-Error "island exe not found: $exe"; exit 2 }
-    Write-Output "launch mode: direct exe (no pwsh available) -> $exe"
-    $started = Start-Process $exe -WindowStyle Hidden -PassThru
-}
+$exe = Join-Path $pubDir 'Island.App.exe'
+if (-not (Test-Path $exe)) { Write-Error "island exe not found: $exe"; exit 2 }
+Write-Output "launch mode: direct exe -> $exe"
+$started = Start-Process $exe -WindowStyle Hidden -PassThru
 
 if ($started) {
     Start-Sleep -Milliseconds 600

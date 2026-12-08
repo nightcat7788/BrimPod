@@ -2,6 +2,19 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.1]
+
+### 安全加固、常驻资源优化与本地统计修复（Windows & macOS）
+- **安全与权限边界加固**：
+  - **祖先路径防劫持校验（Windows）**：`StartupService` 对免 UAC 管理员自启路径新增逐级至盘符根的祖先目录删除/重命名权限与 `ReparsePoint`（目录联接/符号链接）校验，阻止普通用户子目录被重命名调包提权（便携版推荐置于 `Program Files` 或盘符根独立目录如 `C:\BrimPod`），并修复计划任务提权助手超时误报“已取消 UAC”的问题。
+  - **配额请求防重定向泄露**：`AiQuotaEngine` 禁用自动跟随 HTTP 301/302/307 重定向并限制响应缓冲上限（8 MB），防止异常网关重定向绕过 HTTPS 守卫或带出自定义请求头；全链路 User-Agent 改为自动读取程序集版本。
+  - **移除旧反射内存加载器**：彻底清理早期用于绕过 WDAC 的 `run.ps1` / `App.Bootstrap` 反射字节流加载代码，消除杀软启发式误报与开源代码签名合规风险。
+- **常驻内存、子进程与本地统计修复**：
+  - **Antigravity 本地 Token 统计修复**：对接真实的 `~/.gemini/antigravity/brain/*/transcript.jsonl` 结构（精确区分增量输入与缓存命中 Token，跳过巨型 `transcript_full.jsonl`），并支持自动回收 `SessionFileCache` 过期/已删文件键。
+  - **CLI 子进程防泄漏**：`RunShortCliAsync` 并发排空 `stderr` 并在超时/取消时显式终止整棵子进程树，消除管道死锁与后台孤儿进程累积。
+  - **macOS 常驻瘦身与脚本防呆**：剪贴板新增 `32 MB` 总内存字节淘汰预算与按需脏写（空闲零写盘）；`app.log` 收紧为 `700/600` 属主权限并新增运行期 `2 MB` 自动滚动截断；媒体播控改用 ASCII `\u001f` 分隔符与私有封面临时文件；修正 `build-avalonia-patched.sh` 补丁路径并在 `publish.sh` 增加 Avalonia 版本 ABI 一致性断言。
+- **工程精简与测试补强**：移除 `Island.Avalonia` 中未发布的 `WinSampler` 重复 Windows 采样栈与仓库冗余过程文档，修复 `dev.ps1` 启动路径；补齐 Windows DPAPI 真实加解密/损坏密文兜底、父目录防劫持、Antigravity 会话解析与剪贴板字节预算单测（全量 **346 条**断言通过）。
+
 ## [1.5.0]
 
 ### macOS 启动崩溃归零 + 菜单栏托盘图标修复 + 免装 .NET 运行时（Apple Silicon）

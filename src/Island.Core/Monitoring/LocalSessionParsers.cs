@@ -69,6 +69,51 @@ public static class LocalSessionParsers
         return list;
     }
 
+    /// <summary>解析 Antigravity 本地会话日志（brain/*/transcript.jsonl 根节点每轮 token 统计）。</summary>
+    public static List<TokenUsageRecord> ParseAntigravityTranscriptJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
+    {
+        var list = new List<TokenUsageRecord>();
+        int idx = 0;
+        foreach (string line in lines)
+        {
+            idx++;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.Contains("input_tokens", StringComparison.Ordinal)
+                && !line.Contains("output_tokens", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                JsonElement src = root;
+                if (!root.TryGetProperty("input_tokens", out _) && !root.TryGetProperty("output_tokens", out _)
+                    && root.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
+                {
+                    src = u;
+                }
+
+                long inp = ReadLong(src, "input_tokens");
+                long outp = ReadLong(src, "output_tokens") + ReadLong(src, "thinking_tokens");
+                long cr = ReadLong(src, "cache_read_tokens");
+                if (cr == 0) cr = ReadLong(src, "cache_read_input_tokens");
+                long cw = ReadLong(src, "cache_write_tokens");
+                if (cw == 0) cw = ReadLong(src, "cache_creation_input_tokens");
+                if (inp + outp + cr + cw <= 0) continue;
+
+                string model = ReadString(root, "model") ?? "gemini";
+                var ts = ReadTimestamp(root, "created_at") ?? ReadTimestamp(root, "timestamp") ?? fallbackUtc;
+                long step = ReadLong(root, "step_index");
+                string dedup = $"agy:{ts.ToUnixTimeMilliseconds()}:{step}:{inp}:{outp}:{cr}:{idx}";
+
+                list.Add(new TokenUsageRecord(ts, model, inp, outp, cr, cw, null, dedup));
+            }
+            catch { }
+        }
+        return list;
+    }
+
     /// <summary>解析 WorkBuddy / WorkBuddy AI 的单份 JSONL 会话文件（providerData.rawUsage）。</summary>
     public static List<TokenUsageRecord> ParseWorkBuddyJsonl(IEnumerable<string> lines, DateTimeOffset fallbackUtc)
     {
@@ -574,6 +619,10 @@ public sealed class SessionFileCache
 
         try
         {
+            string rootPrefix = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var activePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (string path in Directory.EnumerateFiles(rootDir, searchPattern, opts))
             {
                 FileInfo fi;
@@ -582,6 +631,7 @@ public sealed class SessionFileCache
                 if (!fi.Exists || fi.Length == 0 || fi.LastWriteTimeUtc < cutoffUtc.UtcDateTime)
                     continue;
 
+                activePaths.Add(path);
                 List<TokenUsageRecord>? cached = null;
                 lock (_gate)
                 {
@@ -609,6 +659,21 @@ public sealed class SessionFileCache
                 }
 
                 results.AddRange(cached);
+            }
+
+            // 顺手淘汰同目录下已过期（>31 天）或已被外部工具删除的旧缓存键，防止常驻数周只增不减
+            lock (_gate)
+            {
+                List<string>? stale = null;
+                foreach (string key in _cache.Keys)
+                {
+                    if (key.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) && !activePaths.Contains(key))
+                        (stale ??= new List<string>()).Add(key);
+                }
+                if (stale is not null)
+                {
+                    foreach (string k in stale) _cache.Remove(k);
+                }
             }
         }
         catch { }

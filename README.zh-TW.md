@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款支援 **Windows** 與 **macOS** 的輕量級原生桌面靈動膠囊（Dynamic Capsule）系統監控、AI 開發工具額度追蹤與效率操控台。支援沿螢幕四邊懸浮貼靠，即時呈現硬體指標、AI 編程配額、同步歌詞媒體與無線周邊電量，滑鼠懸停絲滑展開 Bento 全能面板。
 
-**目前版本：1.5.0** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
+**目前版本：1.5.1** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
 
 Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構，共享 `src/Island.Core` 資料模型、讀數三態語意（`Reading<T>`）、硬體感測器護欄與崩潰防護（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 無線周邊協定引擎（`HidPeripheralProtocol`）、解析阻尼彈簧物理（`IslandMotion`）、同步歌詞引擎（`LyricsEngine`）、AI 開發工具額度與本機 Token 統計引擎（`AiQuotaEngine`）、按需版本檢測（`UpdateChecker`）、四語言本地化引擎（`I18n`）及唯讀外掛引擎（`JsonPluginEngine`）。
 
@@ -33,13 +33,13 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 ## 下載
 
-**最新版本 v1.5.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.0>
+**最新版本 v1.5.1（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.1>
 
 | 產物 | 平台 | 說明 |
 |---|---|---|
-| `BrimPod-Setup-1.5.0.exe` | Windows (x64) | 官方自包含安裝程式（預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，並自動平滑遷移舊版 `MyIsland` 設定與資料） |
-| `BrimPod-1.5.0-portable.zip` | Windows (x64) | 自包含可攜版，解壓即用（獨立資料夾內同樣支援開啟免 UAC 管理員自啟） |
-| `BrimPod-1.5.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.1.exe` | Windows (x64) | 官方自包含安裝程式（預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，並自動平滑遷移舊版 `MyIsland` 設定與資料） |
+| `BrimPod-1.5.1-portable.zip` | Windows (x64) | 自包含可攜版，解壓即用（放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援開啟免 UAC 管理員自啟） |
+| `BrimPod-1.5.1-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台產物 SHA256 校驗清單 |
 
 > **macOS 首次開啟說明**：macOS 版本目前使用本機 ad-hoc 簽章，首次開啟若系統提示「已損毀」或「無法驗證開發者」，請在終端機執行以下指令解除隔離屬性：
@@ -56,7 +56,7 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 - **免 UAC 彈窗管理員開機自啟（Windows）**：
   - 安裝程式預設裝入 `C:\Program Files\BrimPod` 並註冊工作排程器 XML（`ONLOGON` + `HighestAvailable`），關閉筆電「電池供電禁啟 / 拔電源強殺」與「72 小時限時」，設為 `Priority=4` 正常行程與 I/O 優先順序。
-  - 開啟後每次開機及平時手動雙擊桌面／開始功能表圖示均**免 UAC 彈窗直接以管理員身分啟動**（直接讀取 CPU/GPU/SSD 溫度，告別每次手動切換）；獨立資料夾可攜版自動加固僅管理員可寫 NTFS ACL，杜絕本機提權風險。
+  - 開啟後每次開機及平時手動雙擊桌面／開始功能表圖示均**免 UAC 彈窗直接以管理員身分啟動**（直接讀取 CPU/GPU/SSD 溫度，告別每次手動切換）；磁碟機根目錄獨立資料夾可攜版自動加固僅管理員可寫 NTFS ACL 並校驗完整祖先路徑無重解析點，杜絕本機提權風險。
 
 - **收起態靈動瞬態通知與全螢幕遊戲 `<16ms` 秒隱**：
   - **Live Activity 瞬態通知**：音量調節、切歌、無線周邊低電（`≤20%`）、本機低電/高溫及 AI 額度觸及 `90%` 紅線時，膠囊自動彈簧撐開並在到期後平滑回彈。
@@ -64,7 +64,7 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
   - **Apple Silicon 深度最佳化（macOS）**：約 `41 MB` 自包含非單檔應用包（免裝 .NET 執行階段，避開單檔宿主啟動崩潰並完整保留原生選單列圖示）、`island-thermal` 單次取樣（每 3 秒約 110 ms；原 `--serve` 常駐模式為穩定性已於 v1.4.6 退役，詳見 CHANGELOG）、`NSPasteboard.changeCount` O(1) 剪貼簿輪詢、120Hz 零抖動展開動畫與完整快速鍵（`⌘⌥M`/`D`/`S`、`1–6`/`Esc`），詳見 [README-Mac.md](README-Mac.md)。
 
 - **AI 開發工具額度與本機 Token 統計（Windows & macOS）**：
-  - 涵蓋 9 大工具：Claude Code、Codex、Kimi、OpenCode（含 OpenCode Go）、Antigravity（桌面偵測 + 可選 `agy` CLI）、Qoder、WorkBuddy、MiniMax Code、ZCode。
+  - 涵蓋 9 大工具：Claude Code、Codex、Kimi、OpenCode（含 OpenCode Go）、Antigravity（桌面偵測 + 本機 `transcript.jsonl` Token 統計 + 可選 `agy` CLI）、Qoder、WorkBuddy、MiniMax Code、ZCode。
   - 支援最多 4 欄並排卡片、依模型拆解今日/7日/30日明細與佔比條，以及最多 3 層同心巢狀環的收起態 `AI 額度` 膠囊；嚴格按需查詢（離開零背景請求），憑據經 Windows DPAPI / macOS Keychain 本機加密儲存。
 
 - **10 套收起膠囊、8×9 多彩迷你小形象與全能效率台**：

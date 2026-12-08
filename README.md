@@ -4,7 +4,7 @@
 
 **BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-**Current Version: 1.5.0** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
+**Current Version: 1.5.1** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
 Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
@@ -33,13 +33,13 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Release v1.5.0 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.0>
+**Latest Release v1.5.1 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.1>
 
 | Asset | Platform | Notes |
 |---|---|---|
-| `BrimPod-Setup-1.5.0.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
-| `BrimPod-1.5.0-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated folder) |
-| `BrimPod-1.5.0-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.1.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
+| `BrimPod-1.5.1-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
+| `BrimPod-1.5.1-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
 > **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:
@@ -56,7 +56,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
 - **UAC-Free Administrator Auto-Start (Windows)**:
   - Registers a Task Scheduler XML task (`ONLOGON` + `HighestAvailable`) with laptop battery restrictions disabled, 72-hour execution cap removed, and `Priority=4` normal CPU/I/O priority.
-  - Launches elevated automatically both at Windows login and when double-clicking the desktop/Start Menu shortcut—no UAC prompts, no manual switching, and protected by strict Admin-only NTFS ACL verification.
+  - Launches elevated automatically both at Windows login and when double-clicking the desktop/Start Menu shortcut—no UAC prompts, no manual switching, and protected by strict Admin-only NTFS ACL, ancestor-rename, and reparse-point verification.
 
 - **Live Activity Morphing & `<16ms` Fullscreen Game Auto-Hide**:
   - **Live Activity Notifications**: Smoothly springs open from any collapsed view (including Mini Pet) on volume changes, track switches, low peripheral battery (`≤20%`), host thermal/battery alerts, and AI quota `≥90%` warnings.
@@ -64,7 +64,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
   - **Apple Silicon Native Optimizations (macOS)**: Self-contained multi-file `~41 MB` `.zip` bundle (no .NET runtime install required, zero single-file host startup crashes, native menu bar tray icon), `island-thermal` one-shot sampling (~110 ms every 3 s; the persistent `--serve` mode was retired in v1.4.6 for stability — see CHANGELOG), O(1) `NSPasteboard.changeCount` clipboard polling, zero-spawn media pre-checking, 120Hz zero-thrash spring animations, and full `⌘⌥M` / `⌘⌥D` / `⌘⌥S` + `1–6` / `Esc` shortcuts (details in [README-Mac.md](README-Mac.md)).
 
 - **AI Coding Tool Quota & Local Token Accounting (Windows & macOS)**:
-  - Covers **9 AI tools**: Claude Code, Codex, Kimi (Kimi Code / API / Open Platform), OpenCode (incl. OpenCode Go), Antigravity (IDE + optional `agy` CLI), Qoder / Qoder CN, WorkBuddy, MiniMax Code, and ZCode.
+  - Covers **9 AI tools**: Claude Code, Codex, Kimi (Kimi Code / API / Open Platform), OpenCode (incl. OpenCode Go), Antigravity (IDE + local `transcript.jsonl` token stats + optional `agy` CLI), Qoder / Qoder CN, WorkBuddy, MiniMax Code, and ZCode.
   - Up to 4 side-by-side Bento columns per page with per-model Today / 7d / 30d token & USD cost breakdowns, plus a dedicated collapsed `AI Quota` capsule with up to 3 nested concentric rings.
   - Strictly on-demand polling (only refreshes when viewing the AI capsule or tab, 3-minute cooldown, zero background traffic); credentials encrypted via Windows DPAPI or macOS Keychain.
 
@@ -81,7 +81,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 │   ├── Island.Native/     Windows PDH, NVMe IOCTL, powrprof, WinEvent & fullscreen classification
 │   ├── Island.App/        Windows WPF application (.NET 8)
 │   └── Island.Avalonia/   macOS Avalonia 11 application + DDC/CI display engine
-├── tests/Island.Tests/    Zero-dependency unit test suite (270+ assertions)
+├── tests/Island.Tests/    Zero-dependency unit test suite (340+ assertions)
 ├── packaging/             Windows portable scripts & macOS BrimPod.app packaging scripts
 ├── installer/             Windows Inno Setup script
 ├── tools/                 macOS native Swift/ObjC probes & performance sampling script
