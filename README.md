@@ -4,7 +4,7 @@
 
 **BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-**Current Version: 1.4.1** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
+**Current Version: 1.4.6** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
 Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
@@ -33,13 +33,13 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Release v1.4.1 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.1>
+**Latest Release v1.4.6 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.6>
 
 | Asset | Platform | Notes |
 |---|---|---|
-| `BrimPod-Setup-1.4.1.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
-| `BrimPod-1.4.1-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated folder) |
-| `BrimPod-1.4.1-macos-arm64.zip` | macOS (Apple Silicon) | Native `BrimPod.app` bundle (`macOS 13+`, ~56 MB compressed single-file), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.4.6.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
+| `BrimPod-1.4.6-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated folder) |
+| `BrimPod-1.4.6-macos-arm64.zip` | macOS (Apple Silicon) | Native `BrimPod.app` bundle (`macOS 13+`, ~28 MB, requires the .NET 8 runtime — see note below), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
 > **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:
@@ -47,7 +47,7 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 > xattr -dr com.apple.quarantine /Applications/BrimPod.app
 > ```
 >
-> **macOS Runtime Note (builds after v1.4.1)**: the macOS build switched from self-contained to **framework-dependent** publishing. Starting with the next release, `BrimPod.app` needs the **.NET 8 runtime** installed (~28 MB — [official download](https://dotnet.microsoft.com/download/dotnet/8.0) or `brew install dotnet@8`). The bundle ships with a launcher that locates the runtime and, if missing, shows a native dialog with an install link instead of exiting silently. Reason: the self-contained single-file build had a chance of crashing at launch (a .NET runtime issue when the runtime is bundled into a single executable; unrelated to app code) — framework-dependent measured 0 crashes in 90 launches vs. 1 in 30. The v1.4.1 release zip below is still the self-contained build and needs no runtime.
+> **macOS Runtime Note (since v1.4.6)**: the macOS build switched from self-contained to **framework-dependent** publishing. `BrimPod.app` now needs the **.NET 8 runtime** installed (~28 MB — [official download](https://dotnet.microsoft.com/download/dotnet/8.0) or `brew install dotnet@8`). The bundle ships with a launcher that locates the runtime and, if missing, shows a native dialog with an install link instead of exiting silently. Reason: the self-contained single-file build had a chance of crashing at launch (a .NET runtime issue when the runtime is bundled into a single executable; unrelated to app code) — framework-dependent measured 0 crashes in 120 launches vs. 1 in 30. In return the bundle shrank from 56 MB to 28 MB. The v1.4.1 release zip is still the self-contained build and needs no runtime.
 
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
@@ -63,7 +63,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 - **Live Activity Morphing & `<16ms` Fullscreen Game Auto-Hide**:
   - **Live Activity Notifications**: Smoothly springs open from any collapsed view (including Mini Pet) on volume changes, track switches, low peripheral battery (`≤20%`), host thermal/battery alerts, and AI quota `≥90%` warnings.
   - **Instant Fullscreen Auto-Hide**: Driven by `SetWinEventHook` on Windows (`<16ms` borderless `SW_MAXIMIZE` DX12/Unity/Unreal game detection), and natively via `NSWindow.collectionBehavior` on macOS fullscreen Spaces.
-  - **Apple Silicon Native Optimizations (macOS)**: Lightweight `~56 MB` compressed `.app` bundle, persistent `island-thermal --serve` SMC key caching (`11.6×` faster, `0.0%` idle CPU), O(1) `NSPasteboard.changeCount` clipboard polling, zero-spawn media pre-checking, 120Hz zero-thrash spring animations, and full `⌘⌥M` / `⌘⌥D` / `⌘⌥S` + `1–6` / `Esc` shortcuts (details in [README-Mac.md](README-Mac.md)).
+  - **Apple Silicon Native Optimizations (macOS)**: Lightweight `~28 MB` `.app` bundle (halved since v1.4.6 by moving the .NET runtime out; see Runtime Note), `island-thermal` one-shot sampling (~110 ms every 3 s; the persistent `--serve` mode was retired in v1.4.6 for stability — see CHANGELOG), O(1) `NSPasteboard.changeCount` clipboard polling, zero-spawn media pre-checking, 120Hz zero-thrash spring animations, and full `⌘⌥M` / `⌘⌥D` / `⌘⌥S` + `1–6` / `Esc` shortcuts (details in [README-Mac.md](README-Mac.md)).
 
 - **AI Coding Tool Quota & Local Token Accounting (Windows & macOS)**:
   - Covers **9 AI tools**: Claude Code, Codex, Kimi (Kimi Code / API / Open Platform), OpenCode (incl. OpenCode Go), Antigravity (IDE + optional `agy` CLI), Qoder / Qoder CN, WorkBuddy, MiniMax Code, and ZCode.

@@ -15,12 +15,12 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.4.1 —— macOS 专项性能优化（-45% 体积 / 温度探针 11.6× 提速 / 120Hz 零抖动 / 全屏自动隐藏 / 多语言补全） -->
-    <Version>1.4.1</Version>
+    <!-- 语义化版本：1.4.6 —— 全量代码审查 16 项修复合入 / macOS 启动崩溃归零（改 framework-dependent 发布）/ macOS 补齐温度电量告警 / macOS 退出段错误修复（补丁版 Avalonia 原生库） -->
+    <Version>1.4.6</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.1.0</FileVersion>
-    <InformationalVersion>1.4.1</InformationalVersion>
+    <FileVersion>1.4.6.0</FileVersion>
+    <InformationalVersion>1.4.6</InformationalVersion>
   </PropertyGroup>
 
   <!--

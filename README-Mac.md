@@ -1,13 +1,15 @@
 # BrimPod for Mac（Avalonia 版）
 
-桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.4.1**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
+桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.4.6**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
 菜单栏常驻（`LSUIElement`），不在 Dock 显示，原生支持全屏应用空间自动隐藏与自动显卡切换。
 
 > 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)，性能记录见 [PERF.md](PERF.md)。
 
 ## 安装与首次打开
 
-从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.4.1-macos-arm64.zip`（约 56 MB 解压后完整 `.app`），解压后将 `BrimPod.app` 拖入 `/Applications`。
+从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.4.6-macos-arm64.zip`（约 28 MB，解压后完整 `.app`），解压后将 `BrimPod.app` 拖入 `/Applications`。
+
+> **运行前提**：macOS 版自 v1.4.6 起需要系统已安装 **.NET 8 运行时**（约 28 MB，[官方下载](https://dotnet.microsoft.com/download/dotnet/8.0) 或 `brew install dotnet@8`）。未安装时 `BrimPod.app` 会弹出对话框引导安装，不会静默退出。原因见[从源码构建](#从源码构建)一节。
 
 由于目前使用本地 ad-hoc 签名（`codesign --sign -`，未公证），首次打开若提示“已损坏”或“无法验证开发者”，在终端执行一次以下命令解除隔离属性即可：
 
@@ -57,7 +59,7 @@ cp -R publish/osx-arm64/BrimPod.app /Applications/ && open -a BrimPod
 | `IslandWindow.cs` | 主窗口：AppKit 原生置顶/全屏自动隐藏/点击穿透、一次到位 `setFrame` 防抖、120Hz `WakeFrame()` 帧循环、全局热键、菜单栏托盘、**实时亮度写入管线** |
 | `IslandCanvas.cs` / `IslandCanvas.AiQuota.cs` | 全自绘界面：6 个收起视图 + 监控 / 额度 / 媒体 / 剪贴板 / 屏幕 / 设备 6 页签、按 `Glyph` 单例缓存图标、剪贴板缩略图即时回收 |
 | `RenderKit.cs` | 渲染助手：`ConditionalWeakTable` 零哈希位图快路径、360° 进度弧几何缓存、文本/画笔缓存、`Reading<T>` 三态着色 |
-| `Samplers.cs` | Mac 采样：CPU（`host_statistics` + `stackalloc`）、内存（`host_statistics64` + 缓存 `hw.memsize`）、磁盘（`DriveInfo`）、网速、GPU（`ioreg`）、电池（IOKit）、温度（常驻 `island-thermal --serve`） |
+| `Samplers.cs` | Mac 采样：CPU（`host_statistics` + `stackalloc`）、内存（`host_statistics64` + 缓存 `hw.memsize`）、磁盘（`DriveInfo`）、网速、GPU（`ioreg`）、电池（IOKit）、温度（一次性 `island-thermal`，每 3 秒 fork） |
 | `MacInterop.cs` | AppKit / CoreFoundation 互操作：窗口层级、`HideFullscreen`、`NSPasteboard.changeCount`、`NSRunningApplication` 预检 |
 | `DisplayControl.cs` / `AutoFollowEngine.cs` / `LunarSettings.cs` | **显示器控制内核**：DDC/CI 串行读写（`ddc-helper`）、内建屏 `<1ms` DisplayServices 亮度、关闭/恢复内建屏（`screen-guardian` + SkyLight）、自动亮度跟随与 mtime 缓存偏好 |
 | `MacMediaService.cs` | Apple Music / Spotify 播放控制、封面提取与 LRCLIB 同步歌词（未运行播放器时零 `osascript` 子进程） |
@@ -69,7 +71,7 @@ cp -R publish/osx-arm64/BrimPod.app /Applications/ && open -a BrimPod
 
 | 工具 | 源码 | 作用 |
 |---|---|---|
-| `island-thermal` | `thermal-probe/thermal.m` | CPU / GPU / SSD 温度（IOHID + SMC，无 root）；支持 `--serve` 常驻模式，首次扫描后缓存 SMC 键（单次采样 `~93 ms`，待机 `0.0% CPU`） |
+| `island-thermal` | `thermal-probe/thermal.m` | CPU / GPU / SSD 温度（IOHID + SMC，无 root）；工具本身仍支持 `--serve` 常驻模式（首次扫描后缓存 SMC 键，单次 `~93 ms`），但 **v1.4.6 起应用改用一次性模式**（每 3 秒 fork 一次，约 110 ms）——常驻进程的双管道读取在自包含发布下是启动崩溃的触发点之一，详见 CHANGELOG 1.4.6 |
 | `ddc-helper` | `display-tools/DDCHelper.m` + `m1ddc/` | 外接屏 DDC/CI 读写。**退出码约定**：0 成功 / 2 写入未确认 / 3 显示器不支持 / 1 其它失败 |
 | `screen-guardian` | `display-tools/ScreenGuardian.swift` + `BuiltinDisplayEngine.swift` | 关闭内建屏的独立守护进程：信号量唤醒（待机 `0.0% CPU`），主程序崩溃、stdin 断开或拔掉外接屏时自动恢复 |
 | `island-screens` | `screen-list/screens.swift` | 屏幕枚举，输出 `ID\|UUID\|名称\|builtin/external\|physical/virtual` |
@@ -84,7 +86,7 @@ cp -R publish/osx-arm64/BrimPod.app /Applications/ && open -a BrimPod
 | 功能 | 状态 | 说明 |
 |---|---|---|
 | CPU / 内存 / 磁盘 / 网速 / 进程榜 | ✅ | 差分采样；`Reading<T>` 三态，读不到显示 `--` |
-| CPU / GPU / SSD 温度 | ✅ | Apple Silicon 实测可读，`--serve` 常驻缓存 SMC 键（`~93 ms`/次） |
+| CPU / GPU / SSD 温度 | ✅ | Apple Silicon 实测可读，一次性采样（每 3 秒约 `110 ms`；`--serve` 常驻模式已于 v1.4.6 退役） |
 | GPU 使用率 | ✅ | `ioreg` 通道，按需节流 |
 | 电池与蓝牙/USB 外设电量 | ✅ | IOKit + `island-devices` |
 | 天气 | ✅ | Open-Meteo，复用 Windows 版 `WeatherService` |
