@@ -338,7 +338,7 @@
 
 ### 本次追记仍未解决的
 
-- **退出时的渲染会话段错误（N-5）— Avalonia 上游 bug，已验证正常退出同样会触发**
+- **退出时的渲染会话段错误（N-5）— Avalonia 上游 bug，已用补丁版原生库修复**
 
   栈：`AvnGlRenderingSession::~AvnGlRenderingSession → presentSurface → PostDispatcherCallback`。与发布形态无关（自包含版当天 16:30 就有同栈崩溃）。
 
@@ -362,5 +362,29 @@
 
   **上游状态**：Issue #21519（open）、PR #22926（open，**未合并**，11 行修复：`os_unfair_lock` + 空检查，标签 `backport-candidate-12.2.x`）。最新 11.x 发布版 11.3.23 **不含修复**。修复只在原生库，应用层碰不到 `_dispatcher`。
 
-  **可选路径**：等上游合并后升级 Avalonia（最干净）；应用层缓解——退出前先停帧循环让弹簧静止、等一小段时间再 `Close()`，能压低概率但不保证归零；或接受它（不丢数据）。本轮未处理，待决策。
+  **已修复（提交 `6254c69`），两层**：
+
+  *1. 补丁版原生库（主修复）* —— 把 PR #22926 的修法应用到 11.2.2 源码并本地编译：
+  - `packaging/macos/patches/avl-dispatcher-lock.patch`：`os_unfair_lock` + 空检查，按 11.2.2 实际签名适配，16 行
+  - `packaging/macos/build-avalonia-patched.sh`：稀疏克隆 11.2.2 → MicroCom 从 `avn.idl` 生成 `avalonia-native.h`（它是 `.gitignore` 掉的生成物，xcodeproj 需要）→ apply 补丁 → `xcodebuild`（arm64 / Release / macOS 13）→ **校验产物引用了 `_os_unfair_lock` 才输出**。幂等。
+  - `packaging/macos/patched/libAvaloniaNative.dylib`：产物随仓库提交（672 KB），CI 和无 Xcode 的机器不需要跑脚本
+  - `publish.sh`：publish 后用补丁版覆盖 NuGet 原版；校验阶段确认锁引用存在，**防止 `patched/` 缺失时悄悄退回有 bug 的版本**
+  - **ABI 与原版一致**：导出符号 467 个相同、install name 相同，托管侧零改动。补丁版只有 arm64（本项目即 `osx-arm64`），原版是 universal。
+
+  *2. 退出前先停渲染（兜底）* —— `QuitGracefully`：停帧循环 / 轮播 / 悬停计时器，清脏标记，弹簧归位，然后让 UI 线程**异步**空转 150 ms 再 `Close()`（同步 Sleep 会阻塞回调投递，反而制造竞争）。托盘「退出」改绑它。即便将来升级 Avalonia 后补丁丢失，也能把竞争窗口压到最小。
+
+  **验证**（pet 阶段持续渲染 + `SIGTERM`，绕过兜底只测原生补丁）：
+
+  | 版本 | 次数 | 崩溃 |
+  |---|---|---|
+  | 未打补丁 | 32 | 2 |
+  | 补丁版（临时 .app） | 24 | 0 |
+  | 补丁版（最终构建，`/Applications`） | 24 | 0 |
+  | **补丁版累计** | **48** | **0** |
+
+  对照崩溃确认为同一栈。补丁版启动 15/15 存活，真机运行正常（窗口 / 渲染 / 子进程 / 显示控制）。
+
+  **未能验证的一项**：`QuitGracefully` 的唯一入口是托盘菜单点击，AppleScript 被 macOS 自动化权限拦截（-10004），无法模拟。已确认接到托盘菜单且编译通过，**需人工点一次「退出」确认**。
+
+  **上游合并后**：升级 Avalonia 到含 PR #22926 的版本，删除 `build-avalonia-patched.sh`、`patches/`、`patched/`，去掉 `publish.sh` 里替换 dylib 的段落。`QuitGracefully` 可保留。
 - **合成的探针无法稳定复现 N-3**，因此无法给 .NET 上游提一个最小复现。若要彻底根治（而非绕开），需升级 .NET 大版本——实测 net8.0 应用跑在 .NET 9/10 运行时上会因 SQLite 依赖解析失败而无法启动，所以那需要整个项目升级 TargetFramework 与全部 NuGet 包，是独立的大任务。
