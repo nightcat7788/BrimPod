@@ -87,6 +87,10 @@ public sealed class WinSecretStore : ISecretStore
         public IntPtr pbData;
     }
 
+    // 【必须用 ref 而不是 out】DataBlob 是 blittable 结构体，out/ref 都只传地址；
+    // 用 out 时 CLR 认为 callee 一定会写，而 crypt32 在失败路径**不保证**写 pDataOut，
+    // 栈上残留值会让 finally 里的 LocalFree 释放野指针 → 直接终止进程。
+    // 改成 ref 后语义明确「结构体由调用方初始化」，配合下方 succeeded 标记双保险。
     [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CryptProtectData(
         ref DataBlob pDataIn,
@@ -95,7 +99,7 @@ public sealed class WinSecretStore : ISecretStore
         IntPtr pvReserved,
         IntPtr pPromptStruct,
         int dwFlags,
-        out DataBlob pDataOut);
+        ref DataBlob pDataOut);
 
     [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CryptUnprotectData(
@@ -105,21 +109,25 @@ public sealed class WinSecretStore : ISecretStore
         IntPtr pvReserved,
         IntPtr pPromptStruct,
         int dwFlags,
-        out DataBlob pDataOut);
+        ref DataBlob pDataOut);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
     private static byte[]? Protect(byte[] data)
     {
+        if (data.Length == 0) return null;
         var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
-        var output = new DataBlob();
+        var output = new DataBlob();     // ref 语义：调用方负责初始化，失败路径保持全零
+        bool succeeded = false;
         try
         {
             Marshal.Copy(data, 0, input.pbData, data.Length);
-            if (!CryptProtectData(ref input, "MyIsland.AiQuota", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    CryptProtectUiForbidden, out output))
+            if (!CryptProtectData(ref input, "BrimPod.AiQuota", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                    CryptProtectUiForbidden, ref output))
                 return null;
+            succeeded = true;
+            if (output.pbData == IntPtr.Zero || output.cbData <= 0) return null;
             byte[] res = new byte[output.cbData];
             Marshal.Copy(output.pbData, res, 0, output.cbData);
             return res;
@@ -127,20 +135,25 @@ public sealed class WinSecretStore : ISecretStore
         finally
         {
             if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
-            if (output.pbData != IntPtr.Zero) LocalFree(output.pbData);
+            // 仅在 API 成功返回后才释放系统分配的缓冲区，避免对未初始化指针调 LocalFree
+            if (succeeded && output.pbData != IntPtr.Zero) LocalFree(output.pbData);
         }
     }
 
     private static byte[]? Unprotect(byte[] data)
     {
+        if (data.Length == 0) return null;
         var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
         var output = new DataBlob();
+        bool succeeded = false;
         try
         {
             Marshal.Copy(data, 0, input.pbData, data.Length);
             if (!CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    CryptProtectUiForbidden, out output))
+                    CryptProtectUiForbidden, ref output))
                 return null;
+            succeeded = true;
+            if (output.pbData == IntPtr.Zero || output.cbData <= 0) return null;
             byte[] res = new byte[output.cbData];
             Marshal.Copy(output.pbData, res, 0, output.cbData);
             return res;
@@ -148,7 +161,7 @@ public sealed class WinSecretStore : ISecretStore
         finally
         {
             if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
-            if (output.pbData != IntPtr.Zero) LocalFree(output.pbData);
+            if (succeeded && output.pbData != IntPtr.Zero) LocalFree(output.pbData);
         }
     }
 }

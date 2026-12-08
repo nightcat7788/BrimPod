@@ -464,6 +464,47 @@ public static class QuotaSecurityGuard
         return false;
     }
 
+    /// <summary>
+    /// 凭据可发往的官方域名后缀（小写）。只用于「把凭据发到环境变量指定的自定义站」这一处——
+    /// <see cref="AiQuotaEngine"/> 会把 Kimi 本机登录 token / 用户 API Key 作为 Bearer 发给
+    /// <c>KIMI_CODE_BASE_URL</c> 指定的任意 HTTPS 域名，等于给了恶意软件一条外带 token 的通道
+    /// （2026-12-08 审查 P2-2）。域名取自引擎里已硬编码的官方端点，不凭空新增。
+    /// </summary>
+    private static readonly string[] KimiOfficialHostSuffixes =
+    {
+        "kimi.com", "kimi.ai", "kimi.cn", "moonshot.cn", "moonshot.ai", "kimi.com.cn",
+    };
+
+    /// <summary>
+    /// 自定义站地址是否允许接收 <b>Kimi</b> 凭据：HTTPS 且主机落在 Kimi/Moonshot 官方域名下。
+    ///
+    /// 有意收窄的范围：只约束「环境变量指定的站」。OpenCode 凭据里 <c>metadata.server</c>
+    /// 是该凭据自带的服务器地址（自建 OpenCode 服务器的用户依赖它），不在本方法约束内。
+    /// 本机环回（localhost / 127.0.0.1）同样放行——本机代理是合法用法，且不构成外带。
+    /// </summary>
+    public static bool IsAllowedKimiCredentialHost(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) return false;
+
+        string host = uri.IdnHost.ToLowerInvariant().TrimEnd('.');
+        if (uri.Scheme == Uri.UriSchemeHttp)
+            return host is "localhost" or "127.0.0.1" or "::1" or "[::1]";
+
+        // 本机环回走 HTTPS 也放行（如 https://localhost:8443 的本地代理）
+        if (host is "localhost" or "127.0.0.1" or "::1" or "[::1]") return true;
+
+        foreach (string suffix in KimiOfficialHostSuffixes)
+        {
+            // 精确等于后缀，或是其子域；用 "." 前缀防止 evilkimi.com / kimi.com.evil.net 这类伪装
+            if (host.Equals(suffix, StringComparison.Ordinal)
+                || host.EndsWith("." + suffix, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
     public static string NormalizeBaseUrl(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";

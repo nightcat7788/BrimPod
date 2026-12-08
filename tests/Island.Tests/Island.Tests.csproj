@@ -49,6 +49,11 @@
     <Compile Include="..\..\src\Island.Native\ScreenContext.cs" Link="Merged\ScreenContext.cs" />
     <!-- 进程快照（纯 P/Invoke ntdll，无 NuGet 依赖） -->
     <Compile Include="..\..\src\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
+    <!-- macOS 端纯逻辑（零 Avalonia 依赖，2026-12-08 P2-6 新增）：
+         ClipLogic 从 ClipboardHistory.cs 拆出，避免测试工程（WPF）链接 Avalonia。 -->
+    <Compile Include="..\..\src\Island.Avalonia\ClipLogic.cs" Link="Merged\Avalonia\ClipLogic.cs" />
+    <!-- PanicWatch 纯解析函数（TryParseFileNameUtc / ExtractSignature，零依赖） -->
+    <Compile Include="..\..\src\Island.Avalonia\PanicWatch.cs" Link="Merged\Avalonia\PanicWatch.cs" />
   </ItemGroup>
 
 </Project>

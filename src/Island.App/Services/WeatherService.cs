@@ -42,7 +42,8 @@ public sealed class WeatherService : IDisposable
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.1.6");
+        // UA 用当前产品名与程序集版本，避免对外暴露旧品牌与过期版本号（审查 P2-5）
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{Settings.AppVersion}");
         return client;
     }
     private WeatherInfo? _last;

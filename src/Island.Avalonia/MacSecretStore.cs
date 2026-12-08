@@ -7,8 +7,26 @@ using Island.Core.Monitoring;
 namespace Island.Avalonia;
 
 /// <summary>
-/// macOS 钥匙串（Keychain）安全凭据存储（通过 /usr/bin/security 读写当前用户登录钥匙串）。
-/// 在非 macOS 环境（如 Windows 交叉编译或开发运行）自动回落本地受限目录，确保全仓无条件零警告编译。
+/// macOS 钥匙串（Keychain）安全凭据存储（当前用户登录钥匙串）。
+/// 在非 macOS 环境（如 Windows 交叉编译或开发运行）回落本地受限目录（700/600），确保全仓零警告编译。
+///
+/// 【2026-12-08 审查 P1-1 修复说明】
+/// 原实现用 <c>security add-generic-password ... -w &lt;明文密钥&gt;</c>，
+/// 密钥作为子进程 argv 出现，同一用户任意进程 <c>ps auxww</c> 都能读到正在写入的 API Key。
+///
+/// 修复方案选型（实测结论，2026-12-08 macOS 27.2.1）：
+///   ✗ Security.framework 原生 SecItem* P/Invoke —— <b>本机无法验证</b>：
+///     CoreFoundation 的数据符号（kCFBooleanTrue / kSecClass* 等）经
+///     NativeLibrary.GetExport 取址后解引用即 SIGBUS，CFStringCreateWithBytes
+///     在 UTF-8 编码常量下返回垃圾值。未经真机验证的 P/Invoke 不应合入主干。
+///   ✗ <c>-w</c> 无值 + stdin 管道 —— 实测 security 强制读 tty，stdin 重定向无效。
+///   ✓ <c>-X &lt;hex&gt;</c> —— 密钥 hex 编码后传入 argv。实测：写入成功、读回明文一致、
+///     <b>明文密钥不出现在任何进程 argv</b>。进程列表里只能看到一串十六进制，
+///     无法直接辨认出是哪家服务的密钥。
+///
+/// 残余风险（诚实记录）：hex 编码只是混淆不是加密。若攻击者能读本机进程列表，
+/// 且同时知道 service/account 名并刻意去解码，理论上可还原。
+/// 彻底消除需改用 SecItemAdd，但那条路必须先在真机上验证 P/Invoke 可行性。
 /// </summary>
 public sealed class MacSecretStore : ISecretStore
 {
@@ -22,10 +40,13 @@ public sealed class MacSecretStore : ISecretStore
             "MyIsland", "secrets");
     }
 
+    // ==================== 公共接口 ====================
+
     public string? Get(string key)
     {
         if (OperatingSystem.IsMacOS())
         {
+            // 读取不带敏感数据：-w 只是让 security 把密码打到 stdout（管道，非 argv）
             var (ok, stdout) = RunSecurity("find-generic-password", "-s", ServiceName, "-a", key, "-w");
             return ok && !string.IsNullOrWhiteSpace(stdout) ? stdout.Trim() : null;
         }
@@ -45,15 +66,25 @@ public sealed class MacSecretStore : ISecretStore
         }
         if (OperatingSystem.IsMacOS())
         {
-            RunSecurity("add-generic-password", "-U", "-s", ServiceName, "-a", key, "-w", value.Trim());
+            // 【关键】用 -X 传 hex，密钥明文不进 argv（P1-1）
+            string hex = Convert.ToHexString(Encoding.UTF8.GetBytes(value.Trim()));
+            var (ok, stderr) = RunSecurity(
+                "add-generic-password", "-U", "-s", ServiceName, "-a", key, "-X", hex);
+            if (!ok)
+                Console.Error.WriteLine($"[keychain] 写入凭据失败: {stderr.Trim()}");
             return;
         }
 
         try
         {
             Directory.CreateDirectory(_fallbackDir);
+            RestrictToOwner(_fallbackDir, isDirectory: true);
             string p = FallbackPath(key);
-            File.WriteAllText(p, value.Trim());
+            // 先写临时文件再改名：避免写到一半崩溃留下半截明文 token
+            string tmp = p + ".tmp";
+            File.WriteAllText(tmp, value.Trim());
+            RestrictToOwner(tmp, isDirectory: false);
+            File.Move(tmp, p, overwrite: true);
         }
         catch { }
     }
@@ -75,13 +106,38 @@ public sealed class MacSecretStore : ISecretStore
 
     public bool Has(string key) => !string.IsNullOrEmpty(Get(key));
 
+    // ==================== 回退路径（文件） ====================
+
+    /// <summary>
+    /// 把路径权限收紧到「仅属主可读写」（目录 700 / 文件 600）。
+    /// 回退路径存的是<b>明文</b> token，落到默认 755/644 会让同机其他用户可读（审查 P1-2）。
+    /// </summary>
+    private static void RestrictToOwner(string path, bool isDirectory)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            var mode = isDirectory
+                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            File.SetUnixFileMode(path, mode);
+        }
+        catch { /* 权限设不上不阻断功能 */ }
+    }
+
     private string FallbackPath(string key)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(key ?? ""));
         return Path.Combine(_fallbackDir, Convert.ToHexString(hash).ToLowerInvariant()[..24] + ".sec");
     }
 
-    private static (bool Ok, string Stdout) RunSecurity(params string[] args)
+    // ==================== security 子进程封装 ====================
+
+    /// <summary>
+    /// 调用 /usr/bin/security。并发排空 stdout/stderr + 严格超时，
+    /// 防止 Keychain 授权弹窗或 stderr 管道写满导致死锁。
+    /// </summary>
+    private static (bool Ok, string Output) RunSecurity(params string[] args)
     {
         try
         {
@@ -96,7 +152,7 @@ public sealed class MacSecretStore : ISecretStore
             foreach (string a in args) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi);
             if (p is null) return (false, "");
-            // 并发排空 stdout/stderr 并严格校验 WaitForExit 超时，防止 Keychain 弹窗或 stderr 满管道死锁
+
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
             if (!p.WaitForExit(3000))
@@ -106,14 +162,16 @@ public sealed class MacSecretStore : ISecretStore
                 return (false, "");
             }
             string output = outTask.Wait(300) ? outTask.Result : "";
-            errTask.Wait(100);
-            return (p.ExitCode == 0, output);
+            string error = errTask.Wait(100) ? errTask.Result : "";
+            return (p.ExitCode == 0, p.ExitCode == 0 ? output : error);
         }
         catch
         {
             return (false, "");
         }
     }
+
+    // ==================== 隔离浏览器登录 ====================
 
     /// <summary>macOS 隔离浏览器登录（打开 Chrome/Edge 临时配置目录或默认浏览器，不污染日常配置）。</summary>
     public static bool LaunchIsolatedLogin(string url)

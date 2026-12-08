@@ -76,7 +76,7 @@ internal static class Program
             var writer = TextWriter.Synchronized(new StreamWriter(log, append: true) { AutoFlush = true });
             Console.SetError(writer);
             Console.SetOut(writer);
-            Console.Error.WriteLine($"[log] === MyIsland 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId} ===");
+            Console.Error.WriteLine($"[log] === BrimPod 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId} ===");
         }
         catch { /* 日志失败不阻塞启动 */ }
     }

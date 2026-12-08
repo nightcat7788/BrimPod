@@ -224,7 +224,8 @@ public sealed class LyricsClient : IDisposable
         else
         {
             _http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyIsland/1.2.0 (https://github.com/nightcat7788/MyIsland)");
+            // UA 用当前产品名与仓库地址（审查 P2-5：原为 MyIsland/1.2.0 + 旧仓库 URL）
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("BrimPod/1.4 (https://github.com/nightcat7788/BrimPod)");
             _ownsHttp = true;
         }
     }

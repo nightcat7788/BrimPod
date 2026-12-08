@@ -1778,7 +1778,7 @@ public sealed partial class IslandCanvas : Control
                 }
                 case ClipKind.Color:
                 {
-                    if (ClipClassifier.ParseColor(c.Text) is { } col)
+                    if (ClipColorParser.ParseColor(c.Text) is { } col)
                         dc.DrawRectangle(RenderKit.BrushOf(col),
                             col.A < 255 ? RenderKit.PenOf(pal.Rim, 1, 0.8) : null,
                             new RoundedRect(SafeRect(textStart, cy + 3, 14, 14), 3));

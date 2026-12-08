@@ -123,6 +123,50 @@ internal static class AiQuotaTests
             !QuotaSecurityGuard.IsAllowedUrl("http://api.example.com/v1/usage"));
         check("AiQuota: 站点地址自动剥离 /v1",
             QuotaSecurityGuard.NormalizeBaseUrl("https://api.kimi.com/v1/") == "https://api.kimi.com");
+        TestKimiCredentialHostGuard(check);
+    }
+
+    /// <summary>P2-2：凭据发往自定义站前的域名白名单（防 token 外带）。</summary>
+    private static void TestKimiCredentialHostGuard(Action<string, bool> check)
+    {
+        // 放行：官方域名（精确 / 子域）与本机环回
+        check("P2-2 Kimi/Moonshot 官方域名允许接收凭据",
+            QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://api.kimi.com")
+            && QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://kimi.ai")
+            && QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://api.moonshot.cn/v1")
+            && QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://console.kimi.com/"));
+        check("P2-2 本机环回允许（本地代理是合法用法，不构成外带）",
+            QuotaSecurityGuard.IsAllowedKimiCredentialHost("http://localhost:8080")
+            && QuotaSecurityGuard.IsAllowedKimiCredentialHost("http://127.0.0.1:3000")
+            && QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://localhost:8443"));
+
+        // 拒绝：任意第三方域名 —— 修复前这些都会收到 Bearer token
+        check("P2-2 任意第三方 HTTPS 域名拒绝（修复前放行）",
+            !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://evil.example.com")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://attacker.io/coding"));
+
+        // 拒绝：伪装域名 —— 白名单最常见的前缀/后缀拼接绕过
+        check("P2-2 伪装域名拒绝：evilkimi.com / kimi.com.evil.net / notkimi.ai",
+            !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://evilkimi.com")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://kimi.com.evil.net")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://kimi.com@evil.net")   // userinfo 伪装
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://api-kimi.com")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("https://xkimi.ai"));
+
+        // 拒绝：非环回明文 HTTP 与非法输入
+        check("P2-2 远程明文 HTTP 拒绝",
+            !QuotaSecurityGuard.IsAllowedKimiCredentialHost("http://api.kimi.com")   // 官方域名但走 HTTP：明文外带，拒
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("http://192.168.1.10:8080"));
+        check("P2-2 非法/空输入拒绝",
+            !QuotaSecurityGuard.IsAllowedKimiCredentialHost(null)
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("not a url")
+            && !QuotaSecurityGuard.IsAllowedKimiCredentialHost("ftp://api.kimi.com"));
+
+        // 既有行为不回归：IsAllowedUrl 的语义未被本修复改动
+        check("P2-2 IsAllowedUrl 语义未变（仍只校验 HTTPS）",
+            QuotaSecurityGuard.IsAllowedUrl("https://evil.example.com")
+            && !QuotaSecurityGuard.IsAllowedUrl("http://evil.example.com"));
     }
 
     private static void TestPricingCatalog(Action<string, bool> check)

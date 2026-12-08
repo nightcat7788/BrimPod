@@ -25,8 +25,14 @@ public static class ThermalSensorGuard
     public static bool IsExcludedCpuClockName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return true;
+        // 【2026-12-08 审查 P3-1】原表达式 `Contains("Bus") || Contains("Effective") == false && Contains("FSB")`
+        // 依赖 && 高于 || 的隐式优先级，读起来像「Bus 或（非 Effective 且 FSB）」—— 这正是它的真实语义。
+        // 显式括号让意图一目了然，**行为完全不变**：
+        //   · 含 "Bus"（如 Bus Speed）→ 排除
+        //   · 含 "FSB" 但不含 "Effective" → 排除；含 "Effective" 的 FSB 视为有效主频，保留
         return name.Contains("Bus", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Effective", StringComparison.OrdinalIgnoreCase) == false && name.Contains("FSB", StringComparison.OrdinalIgnoreCase);
+            || (!name.Contains("Effective", StringComparison.OrdinalIgnoreCase)
+                && name.Contains("FSB", StringComparison.OrdinalIgnoreCase));
     }
 
     public static bool IsValidTemp(double? celsius)
@@ -81,16 +87,12 @@ public static class ThermalSensorGuard
 public sealed class HardwareProbeGuard
 {
     private readonly string _stateDir;
-    private readonly string _pendingFile;
-    private readonly string _blocklistFile;
     private readonly object _sync = new();
     private readonly HashSet<string> _blocked = new(StringComparer.OrdinalIgnoreCase);
 
     public HardwareProbeGuard(string? stateDir = null)
     {
         _stateDir = string.IsNullOrWhiteSpace(stateDir) ? DefaultStateDirectory() : stateDir;
-        _pendingFile = Path.Combine(_stateDir, "pending_probe.txt");
-        _blocklistFile = Path.Combine(_stateDir, "blocked_probes.txt");
         RecoverFromPreviousRun();
     }
 
@@ -101,6 +103,25 @@ public sealed class HardwareProbeGuard
             local = Path.GetTempPath();
         return Path.Combine(local, "MyIsland", "probe-guard");
     }
+
+    /// <summary>
+    /// 某个探测目标的 pending 标记文件路径。
+    ///
+    /// 【2026-12-08 审查 P2-1】原实现所有目标共用一个 pending_probe.txt：
+    /// A 探测结束时无条件删除文件，B 若此刻崩溃就留不下痕迹 → 崩溃防护漏记，
+    /// 而这个类的存在意义正是「上次崩在哪就别再碰」。
+    /// 现改为按目标 ID 分文件，互不干扰。
+    /// </summary>
+    private string PendingFileFor(string targetId)
+    {
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(targetId));
+        // 用哈希做文件名：目标 ID 可能含路径分隔符等非法字符
+        string safe = Convert.ToHexString(hash).ToLowerInvariant()[..24];
+        return Path.Combine(_stateDir, $"pending-{safe}.txt");
+    }
+
+    private const string PendingPrefix = "pending-";
 
     /// <summary>检查当前目标是否已被拉黑。</summary>
     public bool IsBlocked(string targetId)
@@ -135,7 +156,8 @@ public sealed class HardwareProbeGuard
             try
             {
                 Directory.CreateDirectory(_stateDir);
-                using var fs = new FileStream(_pendingFile, FileMode.Create, FileAccess.Write, FileShare.Read, 512, FileOptions.WriteThrough);
+                string pendingFile = PendingFileFor(normalized);
+                using var fs = new FileStream(pendingFile, FileMode.Create, FileAccess.Write, FileShare.Read, 512, FileOptions.WriteThrough);
                 using var sw = new StreamWriter(fs);
                 sw.WriteLine(normalized);
                 sw.Flush();
@@ -149,15 +171,18 @@ public sealed class HardwareProbeGuard
         }
     }
 
-    /// <summary>探测安全返回后清除 pending 标记。</summary>
+    /// <summary>探测安全返回后清除该目标自己的 pending 标记（不影响其它并发目标）。</summary>
     public void EndProbe(string targetId)
     {
+        if (string.IsNullOrWhiteSpace(targetId)) return;
+        string normalized = targetId.Trim();
         lock (_sync)
         {
             try
             {
-                if (File.Exists(_pendingFile))
-                    File.Delete(_pendingFile);
+                string pendingFile = PendingFileFor(normalized);
+                if (File.Exists(pendingFile))
+                    File.Delete(pendingFile);
             }
             catch { }
         }
@@ -181,9 +206,10 @@ public sealed class HardwareProbeGuard
         {
             try
             {
-                if (File.Exists(_blocklistFile))
+                string blocklistFile = Path.Combine(_stateDir, "blocked_probes.txt");
+                if (File.Exists(blocklistFile))
                 {
-                    foreach (var line in File.ReadAllLines(_blocklistFile))
+                    foreach (var line in File.ReadAllLines(blocklistFile))
                     {
                         var trimmed = line.Trim();
                         if (!string.IsNullOrEmpty(trimmed))
@@ -191,12 +217,20 @@ public sealed class HardwareProbeGuard
                     }
                 }
 
-                if (File.Exists(_pendingFile))
+                // 扫描所有 pending-*.txt：残留即代表上次进程在该目标上崩溃/断电
+                if (Directory.Exists(_stateDir))
                 {
-                    var crashed = File.ReadAllText(_pendingFile).Trim();
-                    if (!string.IsNullOrEmpty(crashed) && _blocked.Add(crashed))
-                        PersistBlocklist();
-                    try { File.Delete(_pendingFile); } catch { }
+                    foreach (var pf in Directory.EnumerateFiles(_stateDir, PendingPrefix + "*.txt"))
+                    {
+                        try
+                        {
+                            var crashed = File.ReadAllText(pf).Trim();
+                            if (!string.IsNullOrEmpty(crashed) && _blocked.Add(crashed))
+                                PersistBlocklist();
+                        }
+                        catch { /* 单个文件读不到不影响其它 */ }
+                        try { File.Delete(pf); } catch { }
+                    }
                 }
             }
             catch { }
@@ -208,7 +242,8 @@ public sealed class HardwareProbeGuard
         try
         {
             Directory.CreateDirectory(_stateDir);
-            using var fs = new FileStream(_blocklistFile, FileMode.Create, FileAccess.Write, FileShare.Read, 1024, FileOptions.WriteThrough);
+            string blocklistFile = Path.Combine(_stateDir, "blocked_probes.txt");
+            using var fs = new FileStream(blocklistFile, FileMode.Create, FileAccess.Write, FileShare.Read, 1024, FileOptions.WriteThrough);
             using var sw = new StreamWriter(fs);
             foreach (var item in _blocked)
                 sw.WriteLine(item);

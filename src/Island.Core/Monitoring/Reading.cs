@@ -83,6 +83,10 @@ public sealed record ReadingStatus
     public Reading<double> Battery { get; init; } = Reading<double>.NotRequested;
 
     /// <summary>所有读数里第一个真实错误的原因（跳过未请求与首个采样预热期）；全都正常返回空串。</summary>
+    /// <remarks>
+    /// 【2026-12-08 审查 P3-2】原实现只检查到 CpuTemp，漏掉 GpuTemp / SsdTemp / Battery ——
+    /// 这三项读不到时界面状态栏不会提示，用户看到空值却不知原因。现补齐全部 10 项。
+    /// </remarks>
     public string FirstProblem
     {
         get
@@ -94,6 +98,9 @@ public sealed record ReadingStatus
             if (IsProblem(NetDown, out r)) return r;
             if (IsProblem(NetUp, out r)) return r;
             if (IsProblem(CpuTemp, out r)) return r;
+            if (IsProblem(GpuTemp, out r)) return r;
+            if (IsProblem(SsdTemp, out r)) return r;
+            if (IsProblem(Battery, out r)) return r;
             return "";
         }
     }

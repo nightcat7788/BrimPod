@@ -176,7 +176,9 @@ public sealed class IslandWindow : Window
             ApplyAlwaysOnTop();
             ApplyClickThrough();
             // 监听显示器插拔/分辨率变化，及时重新居中贴顶
-            Screens.Changed += (_, _) => Dispatcher.UIThread.Post(PositionTopCenter);
+            // 【2026-12-08 审查 P3-4】原用匿名 lambda 注册，OnClosed 无法退订 → 闭包长期持有窗口实例。
+            // 改为具名处理器，OnClosed 里成对退订。
+            Screens.Changed += OnScreensChanged;
             // 全局快捷键必须等平台初始化完成后再注册：Carbon 的
             // GetApplicationEventTarget() 在 Avalonia 初始化早期返回无效值，
             // InstallEventHandler 会直接崩掉整个进程（实测：注册即启动失败）。
@@ -186,14 +188,23 @@ public sealed class IslandWindow : Window
             if (OperatingSystem.IsMacOS())
                 Dispatcher.UIThread.Post(async () =>
                 {
-                    // 内建屏自动关之前，先做 panic 侦测（都是后台 IO，一次跑完）：
-                    // 2026-11-25 14:59 那次 DCP 固件 panic（dual_pipe.c:321）后加的取证机制。
-                    // 若上次会话以来有内核 panic，把时刻+签名写进 app.log —— 复发时证据自动在手。
-                    // 注意顺序：侦测必须在 TryAutoCloseBuiltin 之前，日志里的 [panic] 行
-                    // 才能出现在「我们又动了内建屏」之前，读起来因果才顺。
-                    await System.Threading.Tasks.Task.Run(ReportPanicIfAny);
-                    await System.Threading.Tasks.Task.Delay(2000);
-                    await System.Threading.Tasks.Task.Run(TryAutoCloseBuiltin);
+                    // 【2026-12-08 审查 P3-3】Post(async () => ...) 等价于 async void：任何逃逸的异常
+                    // 都会拉崩进程。内部两个方法各自有 try/catch，这里再加一层兜底形成双保险。
+                    try
+                    {
+                        // 内建屏自动关之前，先做 panic 侦测（都是后台 IO，一次跑完）：
+                        // 2026-11-25 14:59 那次 DCP 固件 panic（dual_pipe.c:321）后加的取证机制。
+                        // 若上次会话以来有内核 panic，把时刻+签名写进 app.log —— 复发时证据自动在手。
+                        // 注意顺序：侦测必须在 TryAutoCloseBuiltin 之前，日志里的 [panic] 行
+                        // 才能出现在「我们又动了内建屏」之前，读起来因果才顺。
+                        await System.Threading.Tasks.Task.Run(ReportPanicIfAny);
+                        await System.Threading.Tasks.Task.Delay(2000);
+                        await System.Threading.Tasks.Task.Run(TryAutoCloseBuiltin);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[startup] 启动后后台链异常: {ex.GetType().Name}: {ex.Message}");
+                    }
                 }, DispatcherPriority.Background);
         };
 
@@ -2984,8 +2995,14 @@ public sealed class IslandWindow : Window
         }
     }
 
+    /// <summary>显示器插拔/分辨率变化时重新居中贴顶（P3-4：具名处理器，便于 OnClosed 成对退订）。</summary>
+    private void OnScreensChanged(object? sender, EventArgs e)
+        => Dispatcher.UIThread.Post(PositionTopCenter);
+
     protected override void OnClosed(EventArgs e)
     {
+        // P3-4：成对退订，避免 Screens 静态事件长期持有本窗口
+        try { Screens.Changed -= OnScreensChanged; } catch { }
         try { _clips.Save(_clipRetention); }
         catch (Exception ex) { Console.Error.WriteLine($"[clipboard] save on exit: {ex.Message}"); }
         try { _settings.Save(); _settings.Dispose(); }

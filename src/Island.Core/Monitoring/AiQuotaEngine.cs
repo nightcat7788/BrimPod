@@ -217,7 +217,18 @@ public sealed class AiQuotaEngine : IDisposable
                 g => Task.Run(() => FetchQuotaWithBackoffAsync(g.First(), g.Key, ct), ct),
                 StringComparer.OrdinalIgnoreCase);
 
-            await Task.WhenAll(statsTasks.Values.Cast<Task>().Concat(quotaTasks.Values)).ConfigureAwait(false);
+            // 【2026-12-08 审查 P2-3】原实现直接 await WhenAll：任一 task 被取消/抛异常时
+            // 会跳过下方的快照汇总，直接进 finally 只重置 _refreshing —— 所有列的 IsLoading
+            // 永远停在 true，界面永久显示「刷新中」。这里改成 try/catch 兜住异常后仍进汇总，
+            // 未完成的列按「读取失败」落库（保留上次成功数据）。
+            try
+            {
+                await Task.WhenAll(statsTasks.Values.Cast<Task>().Concat(quotaTasks.Values)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[quota] refresh interrupted: {ex.GetType().Name}: {ex.Message}");
+            }
 
             var doneUtc = DateTimeOffset.UtcNow;
             lock (_gate)
@@ -559,8 +570,17 @@ public sealed class AiQuotaEngine : IDisposable
 
         string? envBase = Environment.GetEnvironmentVariable("KIMI_CODE_BASE_URL");
         var endpoints = new List<(string Url, string Site)>();
-        if (!string.IsNullOrWhiteSpace(envBase) && QuotaSecurityGuard.IsAllowedUrl(envBase))
-            endpoints.Add((QuotaSecurityGuard.NormalizeBaseUrl(envBase) + "/coding/v1/usages", "自定义站"));
+        if (!string.IsNullOrWhiteSpace(envBase))
+        {
+            // 【2026-12-08 审查 P2-2】这里要把上面的 token（可能是本机登录态）发给环境变量指定的站点，
+            // 原先只校验「是 HTTPS」—— 任何域名都能收到凭据。现要求落在 Kimi/Moonshot 官方域名或本机环回。
+            // 不满足时不静默吞掉：记一条日志说明原因，否则用户只会看到「自定义站没生效」而不知为何。
+            if (QuotaSecurityGuard.IsAllowedKimiCredentialHost(envBase))
+                endpoints.Add((QuotaSecurityGuard.NormalizeBaseUrl(envBase) + "/coding/v1/usages", "自定义站"));
+            else
+                Console.Error.WriteLine(
+                    $"[quota] KIMI_CODE_BASE_URL 已忽略：非 Kimi/Moonshot 官方域名，出于凭据安全不向其发送 token（主机={SafeHostForLog(envBase)}）");
+        }
         endpoints.Add(("https://api.kimi.com/coding/v1/usages", "kimi.com"));
         endpoints.Add(("https://api.kimi.ai/coding/v1/usages", "kimi.ai"));
 
@@ -1350,6 +1370,13 @@ public sealed class AiQuotaEngine : IDisposable
         }
         catch { }
         return null;
+    }
+
+    /// <summary>只取 URL 的主机名用于日志：完整 URL 的路径/查询串可能含密钥，绝不整条写进日志。</summary>
+    private static string SafeHostForLog(string url)
+    {
+        try { return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u) ? u.IdnHost : "(无法解析)"; }
+        catch { return "(无法解析)"; }
     }
 
     private static string? TryReadKimiLocalToken()

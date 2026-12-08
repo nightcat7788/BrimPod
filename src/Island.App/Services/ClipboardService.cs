@@ -433,6 +433,12 @@ public static class ClipboardService
     }
 
     /// <summary>淘汰超限记录：优先保留 Pinned（常驻）条目（对齐 macOS 版淘汰规则）。</summary>
+    /// <remarks>
+    /// 【2026-12-08 审查 P1-4】原实现在「全是常驻项」时回退成 <c>victim = list.Count - 1</c>，
+    /// 把常驻项也删了 —— 与 UI 文案「★ 常驻不随上限淘汰」直接矛盾。
+    /// 现改为：常驻项**不参与**条数上限淘汰，上限只约束非 Pinned 项；
+    /// 全是常驻项时不再删任何一条（用户明确标记要留的，就尊重用户选择）。
+    /// </remarks>
     internal static void TrimList(List<ClipboardItem> list, int maxCount, TimeSpan maxAge, long maxBytes)
     {
         DateTime now = DateTime.Now;
@@ -442,10 +448,11 @@ public static class ClipboardService
                 list.RemoveAt(i);
         }
 
+        // 条数上限只作用于非 Pinned 项；全是常驻项时保留全部，不再回退删末尾
         while (list.Count > maxCount)
         {
             int victim = FindLastUnpinned(list);
-            if (victim < 0) victim = list.Count - 1;
+            if (victim < 0) break;
             list.RemoveAt(victim);
         }
 
