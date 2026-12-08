@@ -39,6 +39,16 @@ public sealed partial class IslandCanvas : Control
     private Core.Monitoring.MonitorSnapshot? _snapshot; public Core.Monitoring.MonitorSnapshot? Snapshot { get => _snapshot; set { if (!ReferenceEquals(_snapshot, value)) { Dirty = true; if (value is not null) _history.Push(value); } _snapshot = value; } }
 
     /// <summary>
+    /// 当前要展示的告警浮条（高温 / 低电）。null = 无。
+    ///
+    /// 【设计取舍】macOS 版没有 Windows 那套 ActivityView（临时撑开胶囊再回弹）的机制。
+    /// 这里**不**走视图切换（<c>SetView("alert")</c>）——那会重置 pet⇄combo 轮播计时，
+    /// 还可能覆盖用户钉死的视图。改为「叠加层」：在当前视图之上画一个小徽标，
+    /// 由独立计时器到期清除，<see cref="View"/> / 轮播 / 宽度弹簧全都不受影响。
+    /// </summary>
+    private Core.Monitoring.AlertEvent? _alert; public Core.Monitoring.AlertEvent? Alert { get => _alert; set { if (!ReferenceEquals(_alert, value)) Dirty = true; _alert = value; } }
+
+    /// <summary>
     /// 历史曲线缓冲（对齐 BrimDeck 监控页的曲线）。纯 UI 侧：每来一个快照追加一个点，
     /// 不碰采样器。固定容量环形缓冲，CPU / GPU / 内存 / 下行 / 上行 / 磁盘读写各一条。
     /// </summary>
@@ -557,6 +567,37 @@ public sealed partial class IslandCanvas : Control
         else if (View == "ai") DrawAiQuotaCompact(dc, pal, r, cy);
         else if (View == "media") DrawMedia(dc, pal, r, cy);
         else DrawDash(dc, pal, r, cy);
+
+        // 告警叠加层：任何收起视图之上都画，到期由 IslandWindow 的计时器置 null
+        if (_alert is not null) DrawAlertBadge(dc, pal, r);
+    }
+
+    /// <summary>
+    /// 在胶囊**正下方**挂一枚告警徽标（红底 + 数值）。温度 "95°"、电量 "18%"。
+    ///
+    /// 【为什么在下方】两个候选位置都被排除：
+    ///   · 胶囊上方：收起态 <c>BodyRect.Y = 0</c> 且窗口贴屏幕顶边，上方零空间，画了也在屏幕外；
+    ///   · 胶囊内部：各视图高仅 32–46px 且内容实测撑满，任何叠加都会遮住网速 / 波形。
+    /// 窗口高 600，胶囊下方全是透明区——挂在下沿外侧既可见又不遮挡，也不改变胶囊宽度。
+    /// </summary>
+    private void DrawAlertBadge(DrawingContext dc, Palette pal, Rect r)
+    {
+        var ev = _alert!;
+        string text = Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value);
+        if (string.IsNullOrEmpty(text)) return;
+
+        double fontSize = 10.5;
+        var ft = RenderKit.Text(text, fontSize, Colors.White, strong: true);
+        double padX = 6, h = fontSize + 8;
+        double w = Math.Max(h, ft.Width + padX * 2);
+        // 居中挂在胶囊下沿外侧（留 3px 间隙，与胶囊之间有一道「悬浮」感）
+        double x = r.X + (r.Width - w) / 2;
+        double y = r.Bottom + 3;
+
+        var bg = new RoundedRect(new Rect(x, y, w, h), h / 2);
+        // 高温与低电都用 pal.Up（现有语义：红 = 过高 / 低电量告警）
+        dc.DrawRectangle(RenderKit.BrushOf(pal.Up), RenderKit.PenOf(pal.Surface, 1, 0.6), bg);
+        dc.DrawText(ft, new Point(x + (w - ft.Width) / 2, y + (h - ft.Height) / 2));
     }
 
     // ============ 收起态装饰（参考 Vibe Island 刘海岛）============

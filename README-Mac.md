@@ -23,17 +23,19 @@ open -a BrimPod
 ```bash
 cd BrimPod
 
-# 一键发布（剔除 Windows 依赖 + 单文件压缩）+ 编译全部 7 个原生辅助工具 + 组装与自底向上签名 BrimPod.app
+# 一键发布（framework-dependent，剔除 Windows 依赖）+ 编译全部 7 个原生辅助工具 + 组装与自底向上签名 BrimPod.app
 bash packaging/macos/publish.sh publish/osx-arm64
 bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
-# → publish/osx-arm64/BrimPod.app（~56 MB）
+# → publish/osx-arm64/BrimPod.app（~28 MB；运行需系统已安装 .NET 8 运行时，见下）
 
 # 安装到本地应用程序并启动
 cp -R publish/osx-arm64/BrimPod.app /Applications/ && open -a BrimPod
 ```
 
-- `publish.sh` 在 `osx-*` 目标下自动定义 `MACOS_ONLY`，剔除 Windows 专属 NuGet 依赖与源码并开启 `EnableCompressionInSingleFile=true`，单文件主程序仅 ~36 MB，仅携带 4 个必需原生 `.dylib`（`libAvaloniaNative` / `libHarfBuzzSharp` / `libSkiaSharp` / `libe_sqlite3`）。
-- `make-app.sh` 会按源码时间戳检查 7 个原生辅助工具，仅在缺失或源码更新时重新调用 `tools/display-tools/build.sh`（避免重复编译），并采用自底向上 `codesign` 签名与 `codesign --verify --deep --strict` 校验。
+- `publish.sh` 在 `osx-*` 目标下自动定义 `MACOS_ONLY`，剔除 Windows 专属 NuGet 依赖与源码，以 **framework-dependent** 方式发布（`--self-contained false`），单文件主程序约 8 MB，仅携带 4 个必需原生 `.dylib`（`libAvaloniaNative` / `libHarfBuzzSharp` / `libSkiaSharp` / `libe_sqlite3`）。
+- **运行前提：系统需安装 .NET 8 运行时**（约 28 MB，[官方下载](https://dotnet.microsoft.com/download/dotnet/8.0)，或 `brew install dotnet@8`）。`.app` 内置启动器 `Contents/MacOS/BrimPod`：它会依次在 `DOTNET_ROOT` → `/etc/dotnet/install_location` → `~/.dotnet` → `/usr/local/share/dotnet` → Homebrew 查找 8.x 运行时，找不到时弹出原生对话框引导安装（不会静默退出），找到后 `exec` 真正的主程序 `BrimPod.Main`。
+- **为什么是 framework-dependent 而不是自包含**：自包含单文件发布在 macOS 上有概率启动即崩（.NET 运行时被打进单文件可执行文件后，读子进程管道时 `AccessViolationException`；与应用代码无关，换运行时补丁版只能降低概率）。真实应用实测：自包含 30 次崩 1，framework-dependent 90 次崩 0。代价是多装一个运行时，收益是启动崩溃归零且体积减半。
+- `make-app.sh` 会按源码时间戳检查 7 个原生辅助工具，仅在缺失或源码更新时重新调用 `tools/display-tools/build.sh`（避免重复编译），把主程序存为 `BrimPod.Main`、启动器 `packaging/macos/launcher.sh` 安装为 `CFBundleExecutable`，并采用自底向上 `codesign` 签名与 `codesign --verify --deep --strict` 校验。
 - **Intel Mac 未适配**：显示器与传感器原生工具的 `build.sh` 目前仅支持 `arm64`。
 
 ## 快捷键与交互

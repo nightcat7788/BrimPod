@@ -282,3 +282,61 @@
 3. **测试覆盖延伸**：把 `MacSecretStore` / `DisplayControl` 的状态机抽成可测纯函数（需接口注入）。
 4. **低优先级**：P3-5 分析器告警治理（全分析器 3,392 条，无新增规则类别）。
 5. **可选**：若想彻底消除 P1-1 残余风险，在一台标准 macOS 环境上重新验证 `SecItemAdd` 的 P/Invoke（本机 SDK 与 .NET 8 运行时不匹配，结论不代表其他机器）。
+
+---
+
+## 八、审查后追记（2026-12-08 下午）
+
+审查合入后继续做了功能补齐，过程中发现了两个审查时**没有覆盖到**的重要问题。它们不在原清单里，性质上也不同——一个是运行时层面的启动崩溃，一个是功能缺失。如实记录。
+
+### N-3 macOS 启动即崩（自包含单文件发布的运行时缺陷）— 已通过切换发布形态解决
+
+- **症状**：本机 `publish.sh` 打出的 `BrimPod.app`，启动后约 1/3 概率直接 abort。崩溃栈均为 `System.AccessViolationException`，位置在 .NET 运行时内部（`SafePipeHandle.CreatePipeSocket` / `SocketAsyncContext.ReceiveFromAsync`），发生在读子进程（`island-thermal` / `island-devices` 等）管道的那一刻。`catch (Exception)` 接不住，进程直接终止。崩溃报告目录里有 12-07 的同栈记录——**早于本次审查的所有改动**。
+- **为什么审查没发现**：这是运行时层的问题，静态审查看不到；且 CI 发布的正式包正常（CI 用 `8.0.x` 浮动到最新补丁），只有本机打的包出问题。
+- **排查过程中被实测否定的假设**（按时间顺序，共 5 次）：
+
+  | 尝试 | 假设 | 真实应用实测 |
+  |---|---|---|
+  | 同步读替代异步读 | 异步 socket 引擎有 bug | 无效（12 次崩 3） |
+  | 全局锁串行化 | 并发构造 socket 上下文 | 探针证伪，已撤销 |
+  | **钉运行时 8.0.34** | 8.0.0 运行时版本 bug | **有效但未归零**（12 次崩 2） |
+  | 移除 `Process.Dispose` | Dispose 关掉了在用的句柄 | 无效（20 次崩 3） |
+  | 温度采样改一次性进程 | 常驻双管道模式特有 | 部分有效（30 次崩 1） |
+
+- **一个重要的自我纠正**：排查中我曾用合成探针得到「8.0.0 必崩 10/10、8.0.34 零崩 0/10」的对比表，并据此下了「钉版本是真正修复」的结论。后来重测发现**同一探针结果不一致**（8.0.0 也变成 0/10）——合成负载无法稳定复现此问题。那张表作废，所有结论以真实应用的连续实测为准。
+- **真正的根因**：触发条件是「运行时被**打包进单文件可执行文件**」这个形态，而不是某个具体版本。决定性证据是 framework-dependent 发布**在 8.0.0 运行时上也零崩溃**——同一份 8.0.0 代码独立安装时完全正常。钉补丁版只是降低触发概率。
+- **最终方案：macOS 改为 framework-dependent 发布**
+
+  | 发布形态 | 崩溃率（真实应用） |
+  |---|---|
+  | 自包含 · 8.0.0（原始） | 33%（6 次崩 2） |
+  | 自包含 · 8.0.34 | 17%（12 次崩 2） |
+  | 自包含 · 8.0.34 + 温度改一次性进程 | 3.3%（30 次崩 1） |
+  | **framework-dependent · 8.0.34 运行时** | **0%（60 次）** |
+  | **framework-dependent · 8.0.0 运行时** | **0%（30 次）** |
+  | framework-dependent · `open -a` 走完整 launchd 路径 | **0%（30 次）** |
+
+- **落地的改动**：
+  - `packaging/macos/publish.sh`：`--self-contained false` + 关闭单文件压缩（framework-dependent 不支持压缩，NETSDK1176）
+  - `packaging/macos/launcher.sh`（新增）：`.app` 的入口。依次在 `DOTNET_ROOT` → `/etc/dotnet/install_location` → `~/.dotnet` → `/usr/local/share/dotnet` → Homebrew 查找 8.x 运行时；找不到或版本过旧时用 `osascript` 弹原生对话框、一键打开官方下载页；找到则 `exec` 主程序。**不替用户自动安装**（装 pkg 需要管理员密码，应用主动请求提权是恶意软件的典型行为）。纯 POSIX sh，只用 macOS 自带工具，`dash -n` 严格检查通过。4 个场景（无运行时 / 版本过旧 / 点退出 / 正常启动）已逐个实测。
+  - `packaging/macos/make-app.sh`：主程序存为 `BrimPod.Main`，启动器装为 `CFBundleExecutable`
+  - `Directory.Build.props`：运行时钉版收紧为**仅 `SelfContained=true` 生效**（否则会抬高 framework-dependent 的最低运行时要求，装了旧补丁版的用户会被拒绝启动）
+- **代价**：用户需自装 .NET 8 运行时（约 28 MB）。体积 56 MB → **28 MB**（减半）。
+- **保留的附带改动**：`Samplers.cs` 温度采样从「常驻 `--serve` + stdin 问答」改为每 3 秒 fork 一次性进程。这在自包含形态下把崩溃率从 15% 降到 3.3%；切到 framework-dependent 后已非必需，但保留了——它让代码与其它探针的调用模式一致，去掉了一整套常驻进程生命周期管理。性能代价是每 3 秒一次 fork（约 110 ms），相对原来的 <2 ms 有回退。
+
+### N-4 macOS 端没有温度 / 电量告警 — 已补齐
+
+- **缺口**：Windows 端有完整的高温 / 低电告警链路（浮条 + 小形象表情，带 60 秒 / 5 分钟防抖），macOS 端**一行都没有**——只在监控页把过热的数字变个颜色。而 MacBook 长期高负载很常见，温度数据也已经由 `island-thermal` 采到了。
+- **做法**：
+  - 判定逻辑抽到 `Island.Core/Monitoring/AlertEvaluator.cs`，两端共用同一份语义，Windows 端改为调用它（**行为逐条对齐**，包括 CPU 优先于 GPU、低电优先于高温、冷却期内被挡掉的那次不重置计时）。`AlertEvaluatorTests` 25 条断言锁定。
+  - macOS 端：`IslandCanvas` 新增 `Alert` 属性与 `DrawAlertBadge` 叠加层；`IslandWindow.CheckAlerts` 在 `OnSnapshot` 的早退 `return` **之前**判定（否则非 dash/combo 视图下永远判定不到），命中后挂 4 秒，独立计时器清除。
+  - **不走视图切换**（`SetView("alert")`）：那会重置 pet⇄combo 轮播计时，还可能覆盖用户钉死的视图。叠加层方案完全不碰 `View` / 轮播 / 弹簧宽度。
+  - **徽标位置的两次纠错**：最初画在胶囊「右上角外沿」——实测发现收起态 `BodyRect.Y = 0` 且窗口贴屏幕顶边，上方零空间，画了也在屏幕外；改画在内部——各视图高仅 32–46 px 且内容实测撑满，任何叠加都会遮住网速 / 波形。最终挂在**胶囊正下方外侧**：窗口高 600，下方全是透明区，可见、不遮挡、不改宽度。真机截图确认：红色圆角标签 `51°`，居中挂在胶囊底边外侧，与内容零重叠。
+  - 文案补了 `高温告警` / `本机低电` 两个精确词条（此前 Windows 端写的是这两个键，词典里只有相近的「高温预警」，实际走的是繁体字表兜底而非精确词条）。
+- **顺带发现并修复的一个 bug**：macOS 采样器的充电判定只看 IOKit 的 `Is Charging`，不看 `External Connected`。MacBook 接电源充到 80% 后优化充电会暂停——此时 `IsCharging=No` 但 `ExternalConnected=Yes`（本机实测正是这个状态），原逻辑会把它当成「放电中」。若直接拿它做低电告警，**接着电源的机器也会被误报**。修法：`MonitorSnapshot` 新增 `BatteryOnExternalPower` 字段供告警判定；`BatteryCharging` 语义不动（它有 5 个显示用途的消费方：「充电中」文字、颜色选择）。Windows 端的 `battCharging` 已含「接电源且未满」语义，显式赋给新字段，避免落到默认值把低电告警静默禁用。
+- **真机验证**：临时把阈值调到 1°C，日志出现 `[alert] HighTemperature = 51°（阈值判定命中）`，截图确认徽标渲染正确。验证后已恢复阈值 88。
+
+### 本次追记仍未解决的
+
+- **退出时的 Avalonia 渲染会话段错误**（30 次 `SIGTERM` 退出中 2 次）：栈为 `AvnGlRenderingSession::~AvnGlRenderingSession → presentSurface`，是 Avalonia 11.2.2 原生库在进程被外部信号终止时的竞争。今天 16:30 自包含版测试期间就出现过，**与发布形态切换无关**。用户正常退出（Cmd+Q / 托盘）走应用自己的关闭路径，与被 `SIGTERM` 杀不完全一样，但尚未验证正常退出是否也会触发。属独立问题，本轮未处理。
+- **合成的探针无法稳定复现 N-3**，因此无法给 .NET 上游提一个最小复现。若要彻底根治（而非绕开），需升级 .NET 大版本——实测 net8.0 应用跑在 .NET 9/10 运行时上会因 SQLite 依赖解析失败而无法启动，所以那需要整个项目升级 TargetFramework 与全部 NuGet 包，是独立的大任务。

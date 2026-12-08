@@ -643,6 +643,9 @@ public sealed class SystemMonitor : IDisposable
             TopProcessesByMem = _topProcessesByMem,
             BatteryPercent = battPct,
             BatteryCharging = battCharging,
+            // Windows 的 battCharging 已含「接电源且未满」(ACLineStatus==1)，语义上涵盖「接外部电源」。
+            // 显式赋值，避免落到默认值 true 把低电告警静默禁用。
+            BatteryOnExternalPower = battCharging,
             DownloadSpeed = down,
             UploadSpeed = up,
             SessionDownload = _sessionDown,

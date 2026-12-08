@@ -1533,52 +1533,44 @@ public partial class IslandWindow : Window
     }
 
     // ---------- 高温与低电量告警（BrimDeck compact-alert 同款思路：超阈值在收起态弹 4 秒浮条） ----------
-    private DateTime _lastTempAlert = DateTime.MinValue;
-    private DateTime _lastBatteryAlert = DateTime.MinValue;
+    // 告警判定与防抖状态已抽到 Island.Core.AlertEvaluator（2026-12-08），与 macOS 版共用同一份语义。
+    private readonly Island.Core.Monitoring.AlertEvaluator _alerts = new();
 
     private void CheckAlerts()
     {
         if (_expanded) return;
 
-        // 1. 低电量告警（未接电源放电且 ≤ 阈值时每 5 分钟提醒一次）
-        if (_settings.BatteryAlertEnabled)
-        {
-            var bat = Services.DeviceService.Snapshot.FirstOrDefault(d => d.Kind == "battery");
-            double? bp = bat?.Percent ?? _snapshot?.BatteryPercent;
-            bool charging = (bat?.Charging ?? false) || (bat?.PluggedIn ?? false) || (_snapshot?.BatteryCharging ?? false);
-            if (bp is { } bpVal && !charging && bpVal <= _settings.BatteryAlertThreshold
-                && (DateTime.Now - _lastBatteryAlert).TotalMinutes >= 5)
-            {
-                _lastBatteryAlert = DateTime.Now;
-                ShowLiveActivity(new ActivityView
-                {
-                    Kind = "battery",
-                    Label = "本机低电",
-                    Value = Math.Clamp(bpVal / 100.0, 0.04, 1.0),
-                    RightText = $"{Math.Round(bpVal)}%",
-                    RequiredWidth = 244,
-                    Until = DateTime.Now.AddSeconds(4),
-                });
-                islandCanvas.Pet.React("surprise");
-                return;
-            }
-        }
+        // 电量：优先外接设备电量里的「battery」，回落到系统快照。
+        // 「是否在用电池」的判断用 BatteryOnExternalPower（接电源即视为非放电），
+        // 而不是 BatteryCharging——后者满电/优化充电暂停时为 false，会把接着电源的机器当成放电中。
+        var bat = Services.DeviceService.Snapshot.FirstOrDefault(d => d.Kind == "battery");
+        double? bp = bat?.Percent ?? _snapshot?.BatteryPercent;
+        bool onExternalPower = bat is not null
+            ? (bat.Charging || bat.PluggedIn)
+            : (_snapshot?.BatteryOnExternalPower ?? true);
+        // 温度告警关着就不取温度读数（沿用原短路顺序；Current 只读字段，但保持意图清晰）
+        var t = _settings.TempAlertEnabled ? _thermal.Current : null;
 
-        if (!_settings.TempAlertEnabled) return;
-        var t = _thermal.Current;
-        if (t is null) return;
-        double th = _settings.TempAlertThreshold;
-        double? hot = t.CpuTemp is { } c && c >= th ? c
-                    : t.GpuTemp is { } g && g >= th ? g : null;
-        if (hot is null) return;
-        if ((DateTime.Now - _lastTempAlert).TotalSeconds < 60) return;   // 每分钟最多提醒一次
-        _lastTempAlert = DateTime.Now;
+        var ev = _alerts.Evaluate(
+            cpuTemp: t?.CpuTemp,
+            gpuTemp: t?.GpuTemp,
+            batteryPercent: bp,
+            batteryOnExternalPower: onExternalPower,
+            tempEnabled: _settings.TempAlertEnabled,
+            tempThreshold: _settings.TempAlertThreshold,
+            batteryEnabled: _settings.BatteryAlertEnabled,
+            batteryThreshold: _settings.BatteryAlertThreshold,
+            now: DateTime.Now);
+        if (ev is null) return;
+
+        // 展示层仍留在 Windows 端：复用原有 ActivityView 浮条，文案走 I18n 精确词条
+        bool isTemp = ev.Kind == Island.Core.Monitoring.AlertKind.HighTemperature;
         ShowLiveActivity(new ActivityView
         {
-            Kind = "temp",
-            Label = "高温告警",
-            Value = Math.Min(1, hot.Value / 110),
-            RightText = $"{Math.Round(hot.Value)}°",
+            Kind = isTemp ? "temp" : "battery",
+            Label = Island.Core.Monitoring.I18n.T(isTemp ? "高温告警" : "本机低电"),
+            Value = Island.Core.Monitoring.AlertEvaluator.FillRatio(ev.Kind, ev.Value),
+            RightText = Island.Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value),
             RequiredWidth = 244,
             Until = DateTime.Now.AddSeconds(4),
         });

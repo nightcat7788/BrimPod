@@ -160,7 +160,6 @@ public sealed class MacSampler : ISampler
         _disposed = true;
         _timer.Stop();
         _timer.Dispose();
-        StopThermalDaemon();
     }
 
     private volatile SamplerDemand _demand = SamplerDemand.Collapsed;
@@ -217,6 +216,7 @@ public sealed class MacSampler : ISampler
             ThermalState = thermalState,
             BatteryPercent = batt.TryGet(out var bp) ? bp : null,
             BatteryCharging = _battCharging,
+            BatteryOnExternalPower = _battOnExternalPower,
             TopProcesses = d.HasFlag(SamplerDemand.Processes) ? _topProcesses : null,
         TopProcessesByMem = d.HasFlag(SamplerDemand.Processes) ? _topProcessesByMem : null,
             DownloadSpeed = down.GetValueOrDefault(0),
@@ -243,73 +243,42 @@ public sealed class MacSampler : ISampler
     private DateTime _tempChecked = DateTime.MinValue;
     private string? _thermalProbePath;
     private string _tempError = "";
-    private readonly object _thermalGate = new();
-    private System.Diagnostics.Process? _thermalProc;
 
-    private void StopThermalDaemon()
-    {
-        System.Diagnostics.Process? p;
-        lock (_thermalGate)
-        {
-            p = _thermalProc;
-            _thermalProc = null;
-        }
-        if (p is null) return;
-        try { p.StandardInput.WriteLine("q"); p.StandardInput.Flush(); } catch { }
-        try { if (!p.HasExited && !p.WaitForExit(300)) { p.Kill(entireProcessTree: true); p.WaitForExit(300); } } catch { }
-        try { p.Dispose(); } catch { }
-    }
-
+    /// <summary>
+    /// 读一次温度（<c>CPU=.. GPU=.. SSD=..</c>）。失败返回 null。
+    ///
+    /// 【2026-12-08 改为一次性进程】原实现是「常驻 island-thermal --serve + stdin 问答」：
+    /// 主线程 <c>ReadLineAsync(stdout)</c> 的同时，有个后台任务在另一条管道上
+    /// <c>ReadToEndAsync(stderr)</c>——同一进程两条管道被两个线程并发读。
+    /// 实测这是应用里唯一稳定复现 AccessViolationException 的位置（钉运行时 8.0.34 后，
+    /// 38 次启动的全部崩溃都在这里，其它调用点零崩溃）。在应用外写探针复现不出来，
+    /// 没有继续追根因，而是直接换成与 island-devices / island-screens 相同的
+    /// 「fork → 读完 stdout → 进程退出」模式——该模式在全部实测中从未崩溃。
+    /// 代价：每 3 秒一次 fork/exec（island-thermal 一次性模式约 110ms），
+    /// 相对常驻问答的 <2ms 有回退，但稳定性优先于这点开销。
+    /// </summary>
     private string? QueryThermalDaemon(string probePath)
     {
-        lock (_thermalGate)
+        try
         {
-            if (_disposed) return null;
-            if (_thermalProc is null || _thermalProc.HasExited)
+            var psi = new System.Diagnostics.ProcessStartInfo(probePath)
             {
-                if (_thermalProc is not null)
-                {
-                    try { _thermalProc.Dispose(); } catch { }
-                    _thermalProc = null;
-                }
-                var psi = new System.Diagnostics.ProcessStartInfo(probePath)
-                {
-                    CreateNoWindow = true, UseShellExecute = false,
-                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                };
-                psi.ArgumentList.Add("--serve");
-                var p = System.Diagnostics.Process.Start(psi);
-                if (p is null) return null;
-                // 异步排空 stderr，防管道阻塞
-                _ = Task.Run(async () => { try { await p.StandardError.ReadToEndAsync(); } catch { } });
-                _thermalProc = p;
-            }
-            try
-            {
-                _thermalProc.StandardInput.WriteLine();
-                _thermalProc.StandardInput.Flush();
-                var readTask = _thermalProc.StandardOutput.ReadLineAsync();
-                if (!readTask.Wait(1500))
-                {
-                    var stale = _thermalProc;
-                    _thermalProc = null;
-                    try { stale.Kill(entireProcessTree: true); stale.WaitForExit(300); } catch { }
-                    try { stale.Dispose(); } catch { }
-                    return null;
-                }
-                return readTask.Result;
-            }
-            catch
-            {
-                var broken = _thermalProc;
-                _thermalProc = null;
-                if (broken is not null)
-                {
-                    try { broken.Kill(entireProcessTree: true); broken.WaitForExit(300); } catch { }
-                    try { broken.Dispose(); } catch { }
-                }
-                return null;
-            }
+                CreateNoWindow = true, UseShellExecute = false,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            // 不带参数 = 一次性模式：打印一行后退出
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p is null) return null;
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(2500)) { try { p.Kill(entireProcessTree: true); } catch { } try { p.WaitForExit(300); } catch { } }
+            string text = outTask.Wait(500) ? outTask.Result : "";
+            errTask.Wait(100);
+            return text.Trim();
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -609,6 +578,8 @@ public sealed class MacSampler : ISampler
     private DateTime _battChecked = DateTime.MinValue;
     private Reading<double> _batt = Reading<double>.NotRequested;
     private bool _battCharging;
+    /// <summary>接着外部电源（与「正在充电」是两回事：满电/优化充电暂停时仍为 true）。供低电告警判定。</summary>
+    private bool _battOnExternalPower = true;
 
     private Reading<double> SampleBattery()
     {
@@ -617,8 +588,9 @@ public sealed class MacSampler : ISampler
             _battChecked = DateTime.Now;
             try
             {
-                var (pct, charging) = ReadBatteryIOKit();
+                var (pct, charging, onExternal) = ReadBatteryIOKit();
                 _battCharging = charging;
+                _battOnExternalPower = onExternal;
                 // null = 这台机器没有内置电池（台式 Mac），不是错误
                 _batt = pct is { } p ? Reading<double>.Of(p) : Reading<double>.Unavailable("无内置电池");
             }
@@ -627,15 +599,20 @@ public sealed class MacSampler : ISampler
         return _batt;
     }
 
-    private static (double? pct, bool charging) ReadBatteryIOKit()
+    /// <summary>
+    /// 读内置电池。返回 (电量%, 是否正在充电, 是否接着外部电源)。
+    /// 后两者语义不同：接电源但满电/优化充电暂停时 charging=false、onExternalPower=true。
+    /// 低电告警必须看 onExternalPower——否则接着电源的机器也会被当成放电中（2026-12-08 实测踩到）。
+    /// </summary>
+    private static (double? pct, bool charging, bool onExternalPower) ReadBatteryIOKit()
     {
         IntPtr blob = IOPSCopyPowerSourcesInfo();
-        if (blob == IntPtr.Zero) return (null, false);
+        if (blob == IntPtr.Zero) return (null, false, true);
         IntPtr list = IntPtr.Zero;
         try
         {
             list = IOPSCopyPowerSourcesList(blob);
-            if (list == IntPtr.Zero) return (null, false);
+            if (list == IntPtr.Zero) return (null, false, true);
             nint n = CFArrayGetCount(list);
             for (nint i = 0; i < n; i++)
             {
@@ -647,10 +624,15 @@ public sealed class MacSampler : ISampler
                 long cur = CfNumber(CfDictGet(desc, "Current Capacity"));
                 long max = CfNumber(CfDictGet(desc, "Max Capacity"));
                 bool charging = CfBool(CfDictGet(desc, "Is Charging"));
-                if (max <= 0) return (null, false);
-                return (Math.Clamp(cur * 100.0 / max, 0, 100), charging);
+                // 「是否接外部电源」：IOKit 扁平字典的 External Connected / External Charge Capable。
+                // 任一为真即视为接电源（不同机型/系统版本暴露的键略有差异）。
+                bool onExternal = CfBool(CfDictGet(desc, "External Connected"))
+                               || CfBool(CfDictGet(desc, "ExternalChargeCapable"));
+                if (max <= 0) return (null, false, onExternal);
+                return (Math.Clamp(cur * 100.0 / max, 0, 100), charging, onExternal);
             }
-            return (null, false);   // 无内置电池
+            // 无内置电池（台式 Mac）：视为接电源，绝不触发低电告警
+            return (null, false, true);
         }
         finally
         {

@@ -1264,10 +1264,56 @@ public sealed class IslandWindow : Window
         UpdateSetting(s => s.LastPage = page);
     }
 
+    // ---------- 温度 / 电量告警（2026-12-08 补齐：此前 macOS 版没有告警能力）----------
+    /// <summary>判定与防抖在 Core，与 Windows 版共用同一份语义。</summary>
+    private readonly AlertEvaluator _alertEvaluator = new();
+    /// <summary>告警展示时长：与 Windows 版浮条一致（4 秒）。到期把 <see cref="IslandCanvas.Alert"/> 置 null。</summary>
+    private DispatcherTimer? _alertClearTimer;
+
+    /// <summary>评估本次采样并决定是否弹告警。必须在 OnSnapshot 的早退 return 之前调用。</summary>
+    private void CheckAlerts(MonitorSnapshot s)
+    {
+        // 展开态不弹（面板本身就在显示这些数据，且徽标只画在收起胶囊下方）
+        if (_expanded) return;
+
+        var ev = _alertEvaluator.Evaluate(
+            cpuTemp: s.CpuTemp,
+            gpuTemp: s.GpuTemp,
+            batteryPercent: s.BatteryPercent,
+            // 用「是否接外部电源」而非 BatteryCharging：见 MonitorSnapshot.BatteryOnExternalPower 的说明
+            batteryOnExternalPower: s.BatteryOnExternalPower,
+            tempEnabled: _settings.TempAlertEnabled,
+            tempThreshold: _settings.TempAlertThreshold,
+            batteryEnabled: _settings.BatteryAlertEnabled,
+            batteryThreshold: _settings.BatteryAlertThreshold,
+            now: DateTime.Now);
+        if (ev is null) return;
+
+        _canvas.Alert = ev;
+        // 小形象做个表情（仅 pet 视图有形象可动，其它视图忽略）
+        if (_canvas.View == "pet") _canvas.Pet.React("surprise");
+        Console.Error.WriteLine($"[alert] {ev.Kind} = {AlertEvaluator.FormatValue(ev.Kind, ev.Value)}（阈值判定命中）");
+
+        // 4 秒后清除。独立计时器，不碰 _cycleTimer / View / 弹簧宽度
+        if (_alertClearTimer is null)
+        {
+            _alertClearTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(4) };
+            _alertClearTimer.Tick += (_, _) =>
+            {
+                _alertClearTimer.Stop();
+                _canvas.Alert = null;
+            };
+        }
+        _alertClearTimer.Stop();
+        _alertClearTimer.Start();
+    }
+
     private void OnSnapshot(MonitorSnapshot s)
         => Dispatcher.UIThread.Post(() =>
         {
             _canvas.Snapshot = s;   // setter 自动标脏
+            // 告警判定放在下面那个早退 return 之前：否则非 dash/combo 视图或展开态下永远判定不到
+            CheckAlerts(s);
             // 宽度实测的视图（dash / combo）：内容随数据变（网速位数、温度有无、表盘有无），
             // 胶囊宽度必须跟着变。之前只在切视图/悬停/展开时设宽度，**新数据到了不重量**——
             // 启动瞬间 Snapshot 还是 null，combo 被量成 192（只有时间+网速），数据到了内容变多，
@@ -3016,6 +3062,8 @@ public sealed class IslandWindow : Window
         _weatherUiTimer.Stop();
         _clipsTimer.Stop();
         _clipSaveTimer?.Stop();
+        _alertClearTimer?.Stop();
+        _alertClearTimer = null;
         _screensTimer.Stop();
         _builtinCountdownTimer.Stop();
         _islandSwitchTimer.Stop();

@@ -48,7 +48,10 @@ else
     echo "[ok] 原生辅助工具已是最新，跳过重复编译"
 fi
 
-cp "$SRC"/Island.Avalonia "$APP/Contents/MacOS/"
+# 【2026-12-08 framework-dependent】启动器成为 .app 的入口（CFBundleExecutable），
+# 负责找 .NET 运行时 / 引导安装，然后 exec 真正的主程序。主程序改名避开与启动器同名。
+cp "$SRC"/Island.Avalonia "$APP/Contents/MacOS/BrimPod.Main"
+cp "$ROOT/packaging/macos/launcher.sh" "$APP/Contents/MacOS/BrimPod"
 shopt -s nullglob
 _dylibs=("$SRC"/*.dylib)
 shopt -u nullglob
@@ -70,6 +73,7 @@ chmod +x "$APP/Contents/MacOS/"*
 
 cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 sed -e "s/__BUILD__/$BUILD_NUM/" \
+    -e "s|<key>CFBundleExecutable</key><string>Island.Avalonia</string>|<key>CFBundleExecutable</key><string>BrimPod</string>|" \
     -e "s|<key>CFBundleShortVersionString</key><string>[^<]*</string>|<key>CFBundleShortVersionString</key><string>$VERSION</string>|" \
     "$APP/Contents/Info.plist" > "$APP/Contents/Info.plist.tmp" && mv "$APP/Contents/Info.plist.tmp" "$APP/Contents/Info.plist"
 
@@ -91,7 +95,8 @@ done
 for t in "${TOOLS[@]}"; do
     codesign --force --sign - "$APP/Contents/MacOS/$t"
 done
-codesign --force --sign - "$APP/Contents/MacOS/Island.Avalonia"
+codesign --force --sign - "$APP/Contents/MacOS/BrimPod.Main"
+codesign --force --sign - "$APP/Contents/MacOS/BrimPod"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 echo "[ok] codesign 校验通过"

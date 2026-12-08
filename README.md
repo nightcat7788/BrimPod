@@ -46,6 +46,8 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/BrimPod.app
 > ```
+>
+> **macOS Runtime Note (builds after v1.4.1)**: the macOS build switched from self-contained to **framework-dependent** publishing. Starting with the next release, `BrimPod.app` needs the **.NET 8 runtime** installed (~28 MB — [official download](https://dotnet.microsoft.com/download/dotnet/8.0) or `brew install dotnet@8`). The bundle ships with a launcher that locates the runtime and, if missing, shows a native dialog with an install link instead of exiting silently. Reason: the self-contained single-file build had a chance of crashing at launch (a .NET runtime issue when the runtime is bundled into a single executable; unrelated to app code) — framework-dependent measured 0 crashes in 90 launches vs. 1 in 30. The v1.4.1 release zip below is still the self-contained build and needs no runtime.
 
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 

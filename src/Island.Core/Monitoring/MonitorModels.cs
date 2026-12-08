@@ -37,8 +37,18 @@ public sealed record MonitorSnapshot
 
     /// <summary>本机电池电量 %（无电池/台式机为 null，30 秒一采）。</summary>
     public double? BatteryPercent { get; init; }
-    /// <summary>是否充电中。</summary>
+    /// <summary>是否充电中。<b>仅用于显示</b>（「充电中」文字 / 颜色），不要拿它判断「是否在用电池」。</summary>
     public bool BatteryCharging { get; init; }
+    /// <summary>
+    /// 是否接着外部电源（接电源但电量满/被优化充电暂停时也为 true）。
+    ///
+    /// 【为什么单独加这个字段】<see cref="BatteryCharging"/> 只表示「正在充电」。
+    /// MacBook 接着电源充到 80% 后会暂停（IOKit：<c>ExternalConnected=Yes</c>、<c>IsCharging=No</c>），
+    /// 此时 <see cref="BatteryCharging"/> 是 false——若拿它判断低电告警，接电源的机器也会被当成放电中而误报。
+    /// 告警判定用本字段；显示仍用 <see cref="BatteryCharging"/>，两者语义不能合并。
+    /// 默认 true：取不到值时**倾向于不告警**（宁可漏报也不误报）。
+    /// </summary>
+    public bool BatteryOnExternalPower { get; init; } = true;
 
     /// <summary>CPU/GPU/SSD 温度 ℃（Avalonia 版由 ThermalService 合并注入；WPF 版走独立 ThermalSnapshot）。</summary>
     public double? CpuTemp { get; init; }

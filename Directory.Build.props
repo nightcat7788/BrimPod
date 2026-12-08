@@ -22,4 +22,33 @@
     <FileVersion>1.4.1.0</FileVersion>
     <InformationalVersion>1.4.1</InformationalVersion>
   </PropertyGroup>
+
+  <!--
+    【自包含发布：钉运行时补丁版本】2026-12-08
+
+    背景：macOS 自包含单文件包启动后有一定概率直接 abort，崩溃栈为
+      System.AccessViolationException @ SocketAsyncContext.ReceiveFromAsync / CreatePipeSocket
+    （读子进程管道时）。用**真实应用**连续实测的结论：
+
+      · 自包含单文件 · 运行时 8.0.0（原始） ......... 6 次崩 2
+      · 自包含单文件 · 运行时 8.0.34 ............... 12 次崩 2（明显改善但未归零）
+      · framework-dependent · 运行时 8.0.34 ........ 60 次崩 0
+      · framework-dependent · 运行时 8.0.0 ........ 30 次崩 0
+
+    也就是说触发条件是「运行时被**打包进单文件可执行文件**」这个形态，而不是某个具体版本。
+    同一份 8.0.0 代码独立安装时完全正常。自包含钉到新补丁版只是降低触发概率，不是修复。
+    macOS 已改为 framework-dependent 发布（见 packaging/macos/publish.sh），
+    那条路径不走这段属性。本段只服务仍为自包含的 Windows 两个发布目标。
+
+    注意：合成负载的探针**无法稳定复现**此问题（同一探针前后结果不一致），
+    以上数据均来自真实应用。想验证请用真实应用多次启动。
+
+    改这里的版本时：需确认 NuGet 上 Microsoft.NETCore.App.Runtime.win-x64 有同名版本。
+    严格限定 SelfContained=true：若放宽到「有 RuntimeIdentifier 就生效」，会把
+    framework-dependent 产物的最低运行时要求一起抬高，装了旧补丁版的用户会被拒绝启动。
+  -->
+  <PropertyGroup Condition="'$(SelfContained)' == 'true'">
+    <RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
+    <TargetLatestRuntimePatch>false</TargetLatestRuntimePatch>
+  </PropertyGroup>
 </Project>

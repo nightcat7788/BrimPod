@@ -18,9 +18,18 @@ fi
 echo "==> 清理输出目录（避免增量 publish 丢 dylib）"
 rm -rf "$OUT"
 
-echo "==> 完整 publish"
+# 【2026-12-08 改为 framework-dependent】
+# 自包含单文件包在 macOS 上有概率启动即崩（.NET 运行时被打进单文件时读子进程管道访问违例，
+# 与应用代码无关，详见 Directory.Build.props 的注释）。真实应用实测：
+#   自包含 8.0.34 → 30 次崩 1；framework-dependent → 90 次崩 0（8.0.0 与 8.0.34 运行时各测过）。
+# 代价：用户需自装 .NET 8 运行时（约 28MB）。make-app.sh 会装一个启动器，
+# 没有运行时时弹对话框引导安装，而不是静默退出。
+# 注意：framework-dependent 不支持单文件压缩（NETSDK1176），必须显式关掉 csproj 里的 true。
+echo "==> 完整 publish（framework-dependent）"
 "$DOTNET" publish src/Island.Avalonia/Island.Avalonia.csproj \
-    -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:SkipDisplayToolsBuild=true \
+    -c Release -r osx-arm64 --self-contained false \
+    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=false \
+    -p:SkipDisplayToolsBuild=true \
     -o "$OUT" --nologo
 
 echo "==> 编译原生辅助工具"
