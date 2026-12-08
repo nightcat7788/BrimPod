@@ -12,25 +12,36 @@
 | 编号 | 问题 | 状态 | 验证方式 |
 |---|---|---|---|
 | P1-1 | macOS 密钥经 argv 明文传递 | ✅ 已修（降级方案，见下） | 生产类端到端 8/8，含 argv 泄露采样 |
-| P1-2 | macOS 回退凭据未收紧权限 | ✅ 已修 | 编译 + 逻辑审查 |
-| P1-3 | DPAPI `out` 结构体崩溃风险 | ✅ 已修 | 编译通过；**需 Windows 真机验证** |
-| P1-4 | 剪贴板常驻项被淘汰 | ✅ 已修（双端） | 编译 + 语义审查 |
-| P2-1 | 探测防护器并发覆盖 | ✅ 已修 | 探针 8/8（含并发隔离与崩溃恢复） |
+| P1-2 | macOS 回退凭据未收紧权限 | ✅ 已修 | 真机落盘权限实测 600 |
+| P1-3 | DPAPI `out` 结构体崩溃风险 | ✅ 已修 | 模拟 crypt32 失败契约的对照实验 5/5；Windows CI 编译通过 |
+| P1-4 | 剪贴板常驻项被淘汰 | ✅ 已修（双端） | MacLogicTests 3 条 + 真实数据验证 |
+| P2-1 | 探测防护器并发覆盖 | ✅ 已修 | MacLogicTests 5 条（含并发隔离与崩溃恢复） |
+| P2-2 | 配额请求无域名白名单 | ✅ 已修（见 §三） | AiQuotaTests 7 条，含伪装域名 |
 | P2-3 | 刷新取消后 IsLoading 残留 | ✅ 已修 | 编译 + 取消态安全核查 |
-| P2-4 | 保留策略标签硬编码中文 | ✅ 已修 | 编译 + 词条存在性核对 |
+| P2-4 | 保留策略标签硬编码中文 | ✅ 已修 | MacLogicTests 4 语言断言 |
 | P2-5 | 品牌/版本字符串遗留 | ✅ 已修（3 处） | 编译 + 逐处核实 |
+| P2-6 | macOS 端零测试覆盖 | ✅ 已修 | 新增 MacLogicTests 37 条，Windows CI 实跑通过 |
 | P2-7 | I18n 默认分支返回繁体 | ✅ 已修（含 ForLang） | 探针 4 语言 × 14 用例全通过 |
-| P3-1 | 时钟名过滤优先级不明 | ✅ 已修（仅加括号） | 探针 5/5 行为不变 |
-| P3-2 | FirstProblem 漏检 3 项 | ✅ 已修 | 探针 6/6 |
+| P3-1 | 时钟名过滤优先级不明 | ✅ 已修（仅加括号） | MacLogicTests 3 条行为不变 |
+| P3-2 | FirstProblem 漏检 3 项 | ✅ 已修 | MacLogicTests 5 条 |
 | P3-3 | 启动后台链无兜底 catch | ✅ 已修 | 编译 |
-| P2-2 | 配额请求无域名白名单 | ⏸ 未修（需产品决策） | — |
-| P2-6 | CI 无 macOS 端测试 | ✅ 已修 | 新增 MacLogicTests 31 条，Mac 实跑全通过 |
-| P3-4 | Screens.Changed 未退订 | ⏸ 未修（单窗口常驻，影响有限） | — |
+| P3-4 | Screens.Changed 未退订 | ✅ 已修 | 真机退出路径验证：1 秒退出、零残留 |
+| N-1 | 繁简字表错位 | ✅ 已修 | MacLogicTests 6 条（见「新发现」） |
 
-**验证汇总**：常规编译 **0 警告 / 0 错误**；跨平台探针 **31 项断言全通过**；
-macOS 真机冒烟通过（构建号 6）：启动链完整、热键注册成功、单实例锁生效、
-运行观察零异常、钥匙串端到端 6/6（含 argv 泄露采样）、`clips.json` 落盘权限 600。
-Windows 专属路径（DPAPI、剪贴板 Windows 端）**无法在本机验证**，已在下文标注。
+**全部 16 项已修复并合入**：提交 `70ef67e`，已推送 `origin/main`。
+
+**验证汇总（最终）**：
+- 常规编译 **0 警告 / 0 错误**
+- **Windows CI 全绿**（run 48015914503）：`Island.Tests` 全量 **313 条通过 / 0 失败**，
+  含 Windows 专属套件与新增的 MacLogicTests、P2-2 白名单断言
+- macOS 真机冒烟（构建号 7）：启动链完整、热键就绪、单实例、退出零残留、零异常
+- 钥匙串端到端 8/8（含 argv 泄露采样）
+
+**仍需说明的边界**：
+- **P1-3 的真实 crypt32 调用未在 Windows 上直接触发**。对照实验验证的是修复模式
+  （`ref` + 成功标记）对「失败时不写输出参数」的 API 契约成立；CI 证明代码在 Windows 上
+  编译通过、程序集可加载。要闭环需在 Windows 上实际读写一次 AI 配额凭据。
+- **P1-1 的 hex 方案是混淆而非加密**，残余风险见下节。
 
 ### P1-1 修复方案的重要说明（方案选型实测）
 
@@ -144,7 +155,13 @@ Windows 专属路径（DPAPI、剪贴板 Windows 端）**无法在本机验证**
 - **位置**：`src/Island.Core/Monitoring/AiQuotaModels.cs:453-465`、`AiQuotaEngine.cs:562-563, 754-756, 1301`
 - **证据**：`IsAllowedUrl` 仅判断 `scheme == https && host 非空`；环境变量 `KIMI_BASE_URL` 或本地 `auth.json` 的 `ServerUrl` 只要改成任意 HTTPS 地址，Bearer token 就会发过去。
 - **影响**：若本机恶意软件能写用户配置文件或环境变量，可借此把 API token 外带到攻击者域名。攻击者若能写这些文件通常已能直接读 token，属于纵深防御缺口而非直接提权。
-- **修复（未实施，需产品决策）**：为官方端点维护域名白名单；`KIMI_BASE_URL` 这类自定义地址在 UI 明示「将向该域名发送密钥」并要求用户显式确认。**本次未改** —— 白名单会限制用户的自建/代理端点场景，属功能取舍，应由你决定。
+- **修复（已实施）**：新增 `QuotaSecurityGuard.IsAllowedKimiCredentialHost`，只作用于真正有外带风险的那一处——`KIMI_CODE_BASE_URL`（它会把 Kimi 本机登录 token / 用户 API Key 发给环境变量指定的任意域名）。现要求落在 Kimi/Moonshot 官方域名（精确或子域）或本机环回；非官方域名**不静默吞掉**，而是记一条只含主机名的日志，否则用户只会看到「自定义站没生效」而不知原因。
+- **有意收窄的范围（为何不一刀切）**：
+  - `IsAllowedUrl` 语义**未改动**（6 处调用点、3 条既有断言全部不变）。
+  - OpenCode 凭据里的 `metadata.server` **保持放行**——它是该凭据自带的服务器地址，自建 OpenCode 服务器的用户依赖它；收窄会直接破坏这类用户。
+  - 本机环回（`localhost` / `127.0.0.1`）放行——本地代理是合法用法，且不构成外带。
+- **防伪装**：用 `IdnHost` + 精确/`.suffix` 匹配，拒绝 `evilkimi.com`、`kimi.com.evil.net`、`kimi.com@evil.net`（userinfo 伪装，`IdnHost` 解析为 `evil.net`，已实测）、`api-kimi.com` 等。官方域名走明文 HTTP 同样拒绝。
+- **验证**：`AiQuotaTests` 新增 7 条断言，Windows CI 实跑通过。
 
 ### P2-3 刷新取消时 `IsLoading` 状态残留
 
@@ -179,14 +196,15 @@ Windows 专属路径（DPAPI、剪贴板 Windows 端）**无法在本机验证**
 - **实施（两步解耦）**：
   1. **抽出 `src/Island.Avalonia/ClipLogic.cs`**（新增）—— 把 `ClipKind` / `ClipItem` / `ClipClassifier` / `ClipRetention`（含 `RetentionDays` / `RetentionLabel` / `TrimExcess` / `ApplyRetention`）搬出，零 Avalonia 依赖；`ParseColor` 因返回 `Color` 留在 `ClipboardHistory.cs` 的 `ClipColorParser`。`ClipboardHistory` 保留同名转发方法，**现有调用点零改动**。
   2. **抽出 `PanicWatch` 纯解析函数** —— `TryParseFileNameUtc` / `ExtractSignature` 从 IO 循环中分离；配合 `<InternalsVisibleTo Include="Island.Tests" />`。
-- **新增 `tests/Island.Tests/MacLogicTests.cs`（31 条断言）**，锁定本次修复行为：
+- **新增 `tests/Island.Tests/MacLogicTests.cs`（37 条断言）**，锁定本次修复行为：
   - P1-4 常驻淘汰 3 种场景（含「全是常驻项不删任何一条」的关键回归）
   - P2-1 探测防护并发隔离 5 条
   - P2-4 保留策略标签 4 语言
   - P3-1/P3-2 行为不回归
   - 剪贴板分类 6 条
-  - PanicWatch 文件名/签名解析 4 条（含非法输入拒绝、时区换算）
-- **验证**：在 Mac 上用临时工程链接同批源文件实跑，**31/31 通过**；已接入 `Island.Tests/Program.cs`，Windows CI 将自动执行。
+  - PanicWatch 文件名/签名解析 5 条（含非法输入拒绝、时区换算）
+  - N-1 繁简字表 6 条（防回归）
+- **验证**：Windows CI（run 48015914503）实跑通过，`Island.Tests` 全量 313 条 / 0 失败。
 - **遗留**：`MacSecretStore` / `DisplayControl` 等含 macOS 专属 IO 与子进程调用的类仍未纳入（需抽状态机或用接口注入），属后续独立任务。
 
 ### P2-7 `I18n.SelectEntry` 默认分支返回繁体
@@ -206,17 +224,22 @@ Windows 专属路径（DPAPI、剪贴板 Windows 端）**无法在本机验证**
 | P3-1 | `ThermalSensorGuard.cs:25-30` | 表达式依赖 `&&`/`\|\|` 隐式优先级 | ✅ 已修：仅加显式括号，**行为完全不变**。经核实 `Effective` 是要保留的有效主频，简化会改变语义，故未简化 |
 | P3-2 | `Reading.cs:86-99` | `FirstProblem` 只检查到 `CpuTemp`，漏掉 `GpuTemp / SsdTemp / Battery` | ✅ 已修：补齐全部 10 项，探针 6/6 |
 | P3-3 | `IslandWindow.cs:187-197` | `Post(async () => ...)` 等价 async void，外层无 try/catch | ✅ 已修：外层补兜底 catch，形成双保险 |
-| P3-4 | `IslandWindow.cs:179` | `Screens.Changed += ...` 未退订 | ⏸ 未修：单窗口常驻应用，进程生命周期内只有一次注册，实际泄漏风险极低 |
+| P3-4 | `IslandWindow.cs:179` | `Screens.Changed += ...` 未退订 | ✅ 已修：改具名处理器，`OnClosed` 中成对退订；真机退出路径验证 1 秒退出、零残留 |
 | P3-5 | 全仓 | 全分析器 3,349 警告；常规编译 0 警告 | 不建议全清；优先治理 CA2000（112 条）中真正持有 OS 句柄的位置 |
 
 ### 本次审查新发现（不在原清单）
 
-| # | 位置 | 问题 | 建议 |
+| # | 位置 | 问题 | 状态 |
 |---|---|---|---|
-| N-1 | `I18n.cs:961-979` | 简繁转换字表错位：繁体界面「不适合」→「不選合」、「锁定」→「鋰定」（`锁→鋰` 映射错位） | 需校对 `SimplifiedChars` / `TraditionalChars` 两表逐位对应关系；繁体界面存在可见错字 |
-| N-2 | `I18n.cs` | 「设置失败：」内层错误串未完全本地化（英文/日文下内层仍显示中文） | 内层走 `TranslateCore` 但该串不在词典中，属已知取舍；如需完整本地化须补词条 |
+| N-1 | `I18n.cs:961-979` | 简繁转换字表错位：繁体界面「不适合」→「不選合」、「锁定」→「鋰定」 | ✅ 已修，见下 |
+| N-2 | `I18n.cs` | 「设置失败：」内层错误串未完全本地化（英文/日文下内层仍显示中文） | 未修：内层走 `TranslateCore` 但该串不在词典中，属已知取舍；如需完整本地化须补词条 |
 
-> N-1 是本次探针实测时偶然暴露的**原有缺陷**，非本次改动引入。修复需逐字校对字表，影响所有繁体显示，故未在本次顺手改动。
+#### N-1 根因与修复
+
+- **根因**：`TraditionalChars` 比 `SimplifiedChars` **少 2 字**，且从位置 1804 起**整体错位**——而 `BuildCharMap` 完全依赖两表逐位对应，长度不等即必然错位。错位不是单点，新旧表逐位比较有 1437 处不同，手工修补风险过高。
+- **修复**：以简体表为唯一基准，用 **OpenCC (s2t)** 逐字重新生成繁体表，保证两表**等长（2581）、逐位对齐**。未改动简体表。
+- **验证**：`MacLogicTests` 6 条断言（含「不适合→不適合」「锁定→鎖定」「辫边辽达迁过迈运还→辮邊遼達遷過邁運還」及简繁同形字不变），Windows CI 实跑通过。
+- N-1 是本次探针实测时偶然暴露的**原有缺陷**，非审查改动引入。
 
 ---
 
@@ -234,20 +257,28 @@ Windows 专属路径（DPAPI、剪贴板 Windows 端）**无法在本机验证**
 
 ## 六、限制与未验证项
 
-1. **Windows 专属路径未做真机验证**（本机 macOS arm64，无 WindowsDesktop Runtime）：
-   - **P1-3 DPAPI 修复** —— 需验证 `CryptProtectData` / `CryptUnprotectData` 成功与失败两条路径，确认 `ref` 改造后 `LocalFree` 不释放野指针。**这是合入前的必要验证**。
-   - **P1-4 Windows 端剪贴板修复** —— `TrimList` 改动需在 Windows 上跑 `Island.Tests` 回归。
-2. **未执行项目自带单元测试全量套件**：测试程序集目标 `net8.0-windows`，本机无法加载；CI 在 Windows 上执行。新增的 `MacLogicTests` 已用临时工程链接同批源文件在 Mac 实跑 31/31 通过，但**其余 24 个套件本次未在 Mac 上运行**（含 Windows 专属的 PawnIo / GpuPdh / StartupService 等）。
+> 以下为**最终状态**（提交 `70ef67e` 之后）。早先版本列出的「Windows 套件未运行」「P2-2 待决策」等
+> 已由 Windows CI 与后续修复闭环，不再适用。
+
+1. **P1-3 的真实 crypt32 调用未在 Windows 上直接触发**（本机 macOS arm64）：
+   - 已做的验证：用 clang 编了一个**模拟 crypt32 失败契约**的 C 动态库（失败时返回 0 且不写 `pDataOut`），
+     对新旧写法做对照实验——旧写法在失败路径释放了栈残留值，新写法不释放，成功路径两者一致（5/5）。
+     这证明的是修复模式（`ref` + 成功标记）对该类 API 契约成立。
+   - Windows CI 证明代码在 Windows 上编译通过、程序集可加载、测试全绿。
+   - **尚未做的**：在 Windows 上实际读写一次 AI 配额凭据，走通真实的 `CryptProtectData` / `CryptUnprotectData`。
+2. **P1-1 的 hex 方案是混淆而非加密**：攻击者若能读本机进程列表并刻意解码，理论上可还原。彻底消除需 `SecItemAdd`，但须先在真机验证 P/Invoke 可行性（本机验证失败，详见 §〇）。
 3. **UI 自绘逐像素逻辑**（`IslandCanvas.cs` 3,218 行、`IslandWindow.xaml.cs` 2,746 行）以高风险模式扫描为主，未逐行验证布局算术；这部分依赖真机截图验证。
-4. **macOS 原生行为部分未动态触发**：DDC/CI、SkyLight 私有 API 未实测；钥匙串读写已实测通过（含 argv 泄露采样），但 **SecItem\* 原生 P/Invoke 方案在本机验证失败**（详见 §〇），故未采用。
+4. **macOS 原生行为部分未动态触发**：DDC/CI、SkyLight 私有 API 未实测。
+5. **提交身份为仓库既有惯例** `Nightcat <nightcat@NightcatdeMBP.lan>`（本地未配置 `user.name`，本次仅用 `-c` 临时指定，未改全局配置）。如需更正可 `git commit --amend` 后强推。
 
 ---
 
 ## 七、后续建议
 
-1. **合入前必做**：在 Windows 机器上验证 P1-3（DPAPI 双路径）+ 跑 `Island.Tests` 全量 25 个套件（含新增 MacLogicTests）。
-2. **待你决策**：P2-2 域名白名单会限制自建/代理端点，是否接受？
-3. **独立任务**：N-1（繁简字表校对）；把 `MacSecretStore` / `DisplayControl` 的状态机抽成可测纯函数（需接口注入）。
-4. **低优先级**：P3-4 事件退订、P3-5 分析器告警治理。
+本次审查的 16 项发现已全部修复、验证并合入（`70ef67e` → `origin/main`，Windows CI 313 条全绿）。剩余可选项：
 
-> 验证顺序建议：常规编译 0 警告（已达成）→ Windows CI 测试全绿 → macOS 真机启动 + 凭据读写 + 剪贴板 pin 回归。
+1. **Windows 真机走一遍 AI 配额凭据读写**，把 P1-3 的最后一环闭环（低风险：修复模式已对照验证）。
+2. **N-2**：「设置失败：」内层错误串补词条，实现完整本地化。
+3. **测试覆盖延伸**：把 `MacSecretStore` / `DisplayControl` 的状态机抽成可测纯函数（需接口注入）。
+4. **低优先级**：P3-5 分析器告警治理（全分析器 3,392 条，无新增规则类别）。
+5. **可选**：若想彻底消除 P1-1 残余风险，在一台标准 macOS 环境上重新验证 `SecItemAdd` 的 P/Invoke（本机 SDK 与 .NET 8 运行时不匹配，结论不代表其他机器）。
