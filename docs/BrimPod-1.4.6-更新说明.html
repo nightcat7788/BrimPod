@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrimPod v1.4.6 更新说明</title>
+<style>
+  :root { --fg:#1a1a1a; --sub:#666; --line:#d9d9d9; --bg:#fff; --soft:#f5f5f5; --ok:#1a7f37; --ok-bg:#eaf5ec; --warn:#9a5b00; --warn-bg:#fdf3e3; --brk:#b42318; --brk-bg:#fdecea; --info:#0b57d0; --info-bg:#e8f0fd; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e8e8e8; --sub:#9a9a9a; --line:#333; --bg:#111; --soft:#1c1c1c; --ok:#5fd37e; --ok-bg:#14301c; --warn:#f0b44d; --warn-bg:#2e2412; --brk:#ff7b6e; --brk-bg:#331a17; --info:#7fb0ff; --info-bg:#14233d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:40px 48px; font:14px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif; color:var(--fg); background:var(--bg); }
+  .page { max-width:860px; margin:0 auto; }
+  header { border-bottom:2px solid var(--fg); padding-bottom:14px; margin-bottom:26px; }
+  .eyebrow { font-size:12px; color:var(--sub); letter-spacing:.08em; margin:0 0 4px; }
+  h1 { font-size:26px; font-weight:600; margin:0 0 6px; letter-spacing:-.01em; }
+  h1 .ver { font-family:ui-monospace,Menlo,monospace; }
+  .lede { margin:0; color:var(--sub); font-size:14px; }
+  h2 { font-size:16px; font-weight:600; margin:28px 0 10px; padding-left:10px; border-left:3px solid var(--fg); }
+  h3 { font-size:14px; font-weight:600; margin:16px 0 6px; }
+  p { margin:0 0 8px; }
+  ul { margin:0 0 8px; padding-left:20px; }
+  li { margin-bottom:4px; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; background:var(--soft); padding:1px 5px; border-radius:3px; }
+  a { color:var(--info); text-decoration:none; border-bottom:1px solid var(--line); }
+  a:hover, a:focus { border-bottom-color:currentColor; }
+  @media print { a { color:var(--fg); border-bottom:none; } a[href^="http"]::after { content:" (" attr(href) ")"; font-size:11px; color:var(--sub); } }
+  .num { font-family:ui-monospace,Menlo,monospace; font-variant-numeric:tabular-nums; }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:14px 0 4px; }
+  .card { background:var(--soft); border-radius:6px; padding:12px 14px; }
+  .card .k { font-size:12px; color:var(--sub); margin-bottom:2px; }
+  .card .v { font-size:22px; font-weight:600; letter-spacing:-.02em; }
+  .card .v small { font-size:12px; font-weight:400; color:var(--sub); margin-left:2px; }
+  table { width:100%; border-collapse:collapse; margin:10px 0 14px; font-size:13px; }
+  th { text-align:left; font-weight:600; color:var(--sub); font-size:12px; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.n, th.n { text-align:right; font-family:ui-monospace,Menlo,monospace; }
+  tr.hl td { background:var(--ok-bg); font-weight:600; }
+  .tag { display:inline-block; font-size:11px; padding:1px 7px; border-radius:3px; margin-right:6px; vertical-align:1px; font-weight:500; }
+  .tag.ok { background:var(--ok-bg); color:var(--ok); }
+  .tag.warn { background:var(--warn-bg); color:var(--warn); }
+  .tag.brk { background:var(--brk-bg); color:var(--brk); }
+  .tag.info { background:var(--info-bg); color:var(--info); }
+  .box { border:1px solid var(--line); border-left:3px solid var(--warn); background:var(--soft); border-radius:0 6px 6px 0; padding:10px 14px; margin:12px 0; }
+  .box.info { border-left-color:var(--info); }
+  .box .t { font-weight:600; margin-bottom:4px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  .arrow { color:var(--sub); margin:0 6px; }
+  .foot { margin-top:30px; padding-top:10px; border-top:1px solid var(--line); font-size:12px; color:var(--sub); display:flex; justify-content:space-between; }
+  .foot code { font-size:11px; }
+  @media print { body { padding:0; font-size:12.5px; } h2 { break-after:avoid; } table, .box { break-inside:avoid; } .cards { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <p class="eyebrow">BRIMPOD · 版本更新说明 · 2026-12-08</p>
+  <h1>BrimPod <span class="ver">v1.4.6</span> 更新说明</h1>
+  <p class="lede">上一版 v1.4.1 之后的首次发布。重心在 macOS：修掉两个崩溃、补齐告警；同时合入一次全量代码审查的全部修复。</p>
+</header>
+
+<div class="cards">
+  <div class="card"><div class="k">启动崩溃率（macOS）</div><div class="v">33% <small>→</small> 0%</div></div>
+  <div class="card"><div class="k">macOS 应用包体积</div><div class="v">56 <small>MB →</small> 28 <small>MB</small></div></div>
+  <div class="card"><div class="k">代码审查修复</div><div class="v">16 <small>项</small></div></div>
+  <div class="card"><div class="k">CI 自动化断言</div><div class="v">338 <small>条</small></div></div>
+</div>
+
+<h2>下载</h2>
+<table>
+  <tr><th>文件</th><th>平台</th><th class="n">体积</th><th>SHA-256（前 16 位）</th></tr>
+  <tr><td><code>BrimPod-Setup-1.4.6.exe</code></td><td>Windows x64 安装版</td><td class="n">60.8 MB</td><td><span class="num">a61fae70b2cb2c12…</span></td></tr>
+  <tr><td><code>BrimPod-1.4.6-portable.zip</code></td><td>Windows x64 便携版</td><td class="n">85.7 MB</td><td><span class="num">01bc06e2b2796417…</span></td></tr>
+  <tr><td><code>BrimPod-1.4.6-macos-arm64.zip</code></td><td>macOS Apple Silicon</td><td class="n">11.5 MB</td><td><span class="num">817ec9daa6aa8ae7…</span></td></tr>
+</table>
+<p style="font-size:13px;color:var(--sub);margin-top:-6px;">完整校验和见 Release 页的 <code>SHA256SUMS.txt</code>。<a href="https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.6">github.com/nightcat7788/BrimPod/releases/tag/v1.4.6</a></p>
+
+<div class="box">
+  <div class="t">macOS 用户必读：这一版开始需要安装 .NET 8 运行时</div>
+  <p style="margin:0">从 v1.4.6 起 macOS 包不再自带 .NET 运行时，需要系统已安装 <strong>.NET 8 Runtime</strong>（约 28 MB，<a href="https://dotnet.microsoft.com/download/dotnet/8.0">官方下载</a> 或 <code>brew install dotnet@8</code>）。装任意 8.0.x 补丁版均可。</p>
+  <p style="margin:8px 0 0">没装也不会静默打不开——应用内置启动器会弹出原生对话框说明原因，并一键打开下载页。这是修复启动崩溃的代价，见下节。</p>
+</div>
+
+<h2>改了什么</h2>
+
+<h3><span class="tag brk">崩溃</span>macOS 启动即崩 — 已修复</h3>
+<p>此前 macOS 版有一定概率在启动后 1 秒内直接退出。崩溃发生在 .NET 运行时内部读子进程管道时，与应用代码无关；调查确认早在 v1.4.1 之前就存在。</p>
+<p><strong>根因</strong>是「.NET 运行时被打包进单文件可执行文件」这一发布形态——同一份运行时独立安装时完全正常。因此修法是改用 framework-dependent 发布，而不是改代码。</p>
+<table>
+  <tr><th>发布形态</th><th class="n">实测次数</th><th class="n">崩溃</th><th class="n">崩溃率</th></tr>
+  <tr><td>自包含单文件（v1.4.1 原始状态）</td><td class="n">6</td><td class="n">2</td><td class="n">33%</td></tr>
+  <tr><td>自包含 · 换运行时补丁版 8.0.34</td><td class="n">12</td><td class="n">2</td><td class="n">17%</td></tr>
+  <tr><td>自包含 · 8.0.34 + 温度采样改一次性进程</td><td class="n">30</td><td class="n">1</td><td class="n">3.3%</td></tr>
+  <tr class="hl"><td>framework-dependent（8.0.0 与 8.0.34 运行时各测）</td><td class="n">120</td><td class="n">0</td><td class="n">0%</td></tr>
+</table>
+<p style="font-size:13px;color:var(--sub);margin-top:-6px;">数据来自真实应用连续启动实测。合成负载的探针无法稳定复现此问题，故未采用。</p>
+<p><strong>附带变化</strong>：应用包 56 MB → 28 MB。另外，v1.4.1 的 <code>island-thermal --serve</code> 常驻温度采样在本版改为每 3 秒一次性进程（约 110 ms）——稳定性优先于那点开销，<code>--serve</code> 模式的代码仍在工具里，但应用不再使用。</p>
+
+<h3><span class="tag brk">崩溃</span>macOS 退出时段错误 — 已修复</h3>
+<p>进程退出时若渲染线程还在提交最后一帧，会在已释放的调度器上解引用导致 <code>SIGSEGV</code>。这是 Avalonia 11.2.2 原生库的缺陷（上游 <a href="https://github.com/AvaloniaUI/Avalonia/issues/21519">Issue #21519</a>，修复 <a href="https://github.com/AvaloniaUI/Avalonia/pull/22926">PR #22926</a> 尚未合并）。<strong>任何退出方式都可能触发</strong>——托盘退出、Cmd+Q、被信号终止最终都走 <code>ProcessExit</code>。条件是退出时恰有帧在渲染，pet 视图呼吸动画期间最易命中。</p>
+<p><strong>修法两层</strong>：① 把上游修法应用到 11.2.2 源码，本地编译出补丁版 <code>libAvaloniaNative.dylib</code>，ABI 与原版完全一致（467 个导出符号相同），随仓库提交；② 托盘「退出」前先停止一切渲染、等 150 ms 再关窗口作为兜底。</p>
+<table>
+  <tr><th>版本</th><th>条件</th><th class="n">实测次数</th><th class="n">崩溃</th></tr>
+  <tr><td>未打补丁</td><td>持续渲染中退出</td><td class="n">32</td><td class="n">2</td></tr>
+  <tr class="hl"><td>补丁版</td><td>同条件</td><td class="n">48</td><td class="n">0</td></tr>
+</table>
+
+<h3><span class="tag ok">新增</span>macOS 温度 / 电量告警</h3>
+<p>Windows 端早有完整告警，macOS 此前完全没有。现已接入并与 Windows <strong>行为逐条对齐</strong>：CPU 或 GPU 达阈值、或电池放电至阈值时，收起胶囊正下方弹出红色徽标（如 <code>95°</code>、<code>18%</code>）并让小形象做表情，4 秒后消失；高温每 60 秒、低电每 5 分钟最多提醒一次。判定逻辑抽到两端共享的 <code>Island.Core</code>。</p>
+<p><strong>顺带修了一个会误报的 bug</strong>：macOS 此前只看「正在充电」判断是否在用电池。MacBook 接电源充到 80% 后优化充电会暂停——此时「正在充电」为否但机器确实在用外接电，直接用于低电告警会误报。现已区分「正在充电」与「接着外部电源」。</p>
+
+<h3><span class="tag info">修复</span>全量代码审查 16 项</h3>
+<p>对 v1.4.1 做了一次全量审查（46k 行 C#），无 P0 级问题；合入 4 项 P1、7 项 P2、4 项 P3 及审查中新发现的 1 项。</p>
+<div class="two">
+  <div>
+    <p><strong>凭据与安全（P1）</strong></p>
+    <ul>
+      <li>钥匙串写入改用 <code>security -X</code>，明文不再出现在进程列表</li>
+      <li>回退凭据目录收紧为 <code>700</code>/<code>600</code>，写入改临时文件 + 改名</li>
+      <li>修复 DPAPI 失败路径可能释放栈残留值</li>
+      <li>剪贴板「常驻」项不再被 20 条上限淘汰</li>
+    </ul>
+  </div>
+  <div>
+    <p><strong>正确性与防护（P2/P3）</strong></p>
+    <ul>
+      <li><code>KIMI_CODE_BASE_URL</code> 限定官方域名，防凭据外带</li>
+      <li>修复繁简转换字表错位（繁体界面曾出现「鋰定」等错字）</li>
+      <li>修复 <code>Screens.Changed</code> 未退订、<code>IsLoading</code> 状态残留</li>
+      <li>macOS 纯逻辑首次纳入自动化测试</li>
+    </ul>
+  </div>
+</div>
+<p style="font-size:13px;color:var(--sub);">完整清单见仓库 <code>docs/BrimPod-1.4.1-全量代码审查报告-2026-12-08.md</code>。</p>
+
+<h2>验证情况</h2>
+<table>
+  <tr><th>项</th><th>结果</th></tr>
+  <tr><td>编译（含 Windows WPF 工程）</td><td><span class="tag ok">通过</span>0 警告 0 错误</td></tr>
+  <tr><td>CI 自动化断言</td><td><span class="tag ok">通过</span>338 条，0 失败</td></tr>
+  <tr><td>发布流水线</td><td><span class="tag ok">通过</span>build-windows / build-macos / publish-release 全成功</td></tr>
+  <tr><td>macOS 启动（Release 包）</td><td><span class="tag ok">通过</span>5/5 存活，零异常</td></tr>
+  <tr><td>macOS 持续渲染中退出</td><td><span class="tag ok">通过</span>48 次零崩溃</td></tr>
+  <tr><td>macOS 高温告警渲染</td><td><span class="tag ok">通过</span>真机截图确认徽标位置</td></tr>
+  <tr><td>macOS 启动器四种场景</td><td><span class="tag ok">通过</span>无运行时 / 版本过旧 / 点退出 / 正常启动</td></tr>
+  <tr><td>Windows 真机运行</td><td><span class="tag warn">未验证</span>本机为 macOS，仅验证编译与 CI</td></tr>
+  <tr><td>托盘「退出」按钮</td><td><span class="tag warn">未验证</span>需人工点击（自动化被系统权限拦截）</td></tr>
+</table>
+
+<h2>发版过程中的一次回滚</h2>
+<p>第一次推送 tag 时 Windows 构建失败：此前为修 macOS 启动崩溃钉过的 <code>RuntimeFrameworkVersion=8.0.34</code> 对 Windows 自包含发布同样生效，而其隐式依赖的 <code>Microsoft.Windows.SDK.NET.Ref</code> 包没有任何 8.0.x 版本。CI 的 <code>dotnet build</code> 阶段不解析这个包，所以一直是绿的，只在 <code>dotnet publish</code> 时暴露。</p>
+<p>处理：移除该钉版（macOS 的问题已靠 framework-dependent 解决，Windows 从未有过该崩溃），删除坏 tag 后重新发布。发布流水线的最后一步被正确跳过，<strong>没有半成品 Release 发出去</strong>。</p>
+
+<div class="foot">
+  <span>相对 v1.4.1：8 个提交 · 43 个文件 · +2067 / −317 行</span>
+  <span>tag <code>v1.4.6</code> → <code>5465d0f</code></span>
+</div>
+
+</div>
+</body>
+</html>
