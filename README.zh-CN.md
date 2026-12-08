@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.4.6** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.5.0** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,20 +33,19 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.4.6（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.6>
+**最新版本 v1.5.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.0>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.4.6.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
-| `BrimPod-1.4.6-portable.zip` | Windows (x64) | 自包含便携版，解压即用（独立文件夹内同样支持开启免 UAC 管理员自启） |
-| `BrimPod-1.4.6-macos-arm64.zip` | macOS (Apple Silicon) | 原生 `BrimPod.app` 应用（macOS 13+，约 28 MB，需安装 .NET 8 运行时，见下方说明），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.0.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
+| `BrimPod-1.5.0-portable.zip` | Windows (x64) | 自包含便携版，解压即用（独立文件夹内同样支持开启免 UAC 管理员自启） |
+| `BrimPod-1.5.0-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/BrimPod.app
-> ```>
-> **macOS 运行时说明（v1.4.6 起）**：macOS 版已从自包含改为 **framework-dependent** 发布，`BrimPod.app` 现在需要系统已安装 **.NET 8 运行时**（约 28 MB，[官方下载](https://dotnet.microsoft.com/download/dotnet/8.0) 或 `brew install dotnet@8`）。应用内置启动器：找不到运行时时弹出原生对话框引导安装，不会静默退出。原因：自包含单文件包有概率启动即崩（.NET 运行时打包进单文件时的缺陷，与应用代码无关），framework-dependent 实测 120 次启动零崩溃；代价是多装一个运行时，收益是崩溃归零且体积由 56 MB 降至 28 MB。
+> ```
 
 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -62,7 +61,7 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 - **收起态灵动瞬态通知与全屏游戏 `<16ms` 秒隐**：
   - **Live Activity 瞬态通知**：音量调节、切歌、无线外设低电（`≤20%`）、本机低电/高温及 AI 额度触及 `90%` 红线时，胶囊自动弹簧撑开并在到期后平滑回弹。
   - **全屏自动隐藏**：Windows 接入 `SetWinEventHook` 实时捕获前台窗口（`<16ms` 识别独占与无边框全屏游戏）；macOS 通过 `NSWindow.collectionBehavior` 在全屏空间原生自动隐身。
-  - **Apple Silicon 深度优化（macOS）**：约 `28 MB` 应用包（v1.4.6 起将 .NET 运行时移出包外，体积减半）、`island-thermal` 一次性采样（每 3 秒约 110 ms；原 `--serve` 常驻模式为稳定性已于 v1.4.6 退役，见 CHANGELOG）、`NSPasteboard.changeCount` O(1) 剪贴板轮询、媒体未运行零 `osascript` 子进程、120Hz 零抖动动画与完整快捷键（`⌘⌥M`/`D`/`S`、`1–6`/`Esc`），详见 [README-Mac.md](README-Mac.md)。
+  - **Apple Silicon 深度优化（macOS）**：约 `41 MB` 自包含非单文件应用包（免装 .NET 运行时，避开单文件宿主启动崩溃且完整保留原生菜单栏图标）、`island-thermal` 一次性采样（每 3 秒约 110 ms；原 `--serve` 常驻模式为稳定性已于 v1.4.6 退役，见 CHANGELOG）、`NSPasteboard.changeCount` O(1) 剪贴板轮询、媒体未运行零 `osascript` 子进程、120Hz 零抖动动画与完整快捷键（`⌘⌥M`/`D`/`S`、`1–6`/`Esc`），详见 [README-Mac.md](README-Mac.md)。
 
 - **AI 开发工具额度与本地 Token 统计（Windows & macOS）**：
   - 覆盖 9 大工具：Claude Code、Codex、Kimi（Kimi Code / API / 开放平台）、OpenCode（含 OpenCode Go）、Antigravity（桌面检测 + 可选 `agy` CLI）、Qoder / Qoder CN、WorkBuddy、MiniMax Code、ZCode。

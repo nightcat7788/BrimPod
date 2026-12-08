@@ -1,15 +1,13 @@
 # BrimPod for Mac（Avalonia 版）
 
-桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.4.6**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
+桌面灵动胶囊 **BrimPod**（原 *MyIsland*）的 macOS 版本（当前版本：**1.5.0**），基于 Avalonia 11 原生自绘界面，内置四语言（简体中文 / English / 日本語 / 繁體中文）实时切换。与 Windows 版共用数据模型（`Island.Core`）、弹簧动画、AI 额度引擎、设置与天气服务；监控采样、媒体同步与显示器控制为 macOS 原生实现。
 菜单栏常驻（`LSUIElement`），不在 Dock 显示，原生支持全屏应用空间自动隐藏与自动显卡切换。
 
 > 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)，性能记录见 [PERF.md](PERF.md)。
 
 ## 安装与首次打开
 
-从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.4.6-macos-arm64.zip`（约 28 MB，解压后完整 `.app`），解压后将 `BrimPod.app` 拖入 `/Applications`。
-
-> **运行前提**：macOS 版自 v1.4.6 起需要系统已安装 **.NET 8 运行时**（约 28 MB，[官方下载](https://dotnet.microsoft.com/download/dotnet/8.0) 或 `brew install dotnet@8`）。未安装时 `BrimPod.app` 会弹出对话框引导安装，不会静默退出。原因见[从源码构建](#从源码构建)一节。
+从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.5.0-macos-arm64.zip`（约 41 MB，自包含完整 `.app`，无需额外安装 .NET 运行时），解压后将 `BrimPod.app` 拖入 `/Applications`。
 
 由于目前使用本地 ad-hoc 签名（`codesign --sign -`，未公证），首次打开若提示“已损坏”或“无法验证开发者”，在终端执行一次以下命令解除隔离属性即可：
 
@@ -25,19 +23,18 @@ open -a BrimPod
 ```bash
 cd BrimPod
 
-# 一键发布（framework-dependent，剔除 Windows 依赖）+ 编译全部 7 个原生辅助工具 + 组装与自底向上签名 BrimPod.app
+# 一键发布（自包含非单文件，剔除 Windows 依赖）+ 编译全部 7 个原生辅助工具 + 组装与自底向上签名 BrimPod.app
 bash packaging/macos/publish.sh publish/osx-arm64
 bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
-# → publish/osx-arm64/BrimPod.app（~28 MB；运行需系统已安装 .NET 8 运行时，见下）
+# → publish/osx-arm64/BrimPod.app（压缩包 ~41 MB，免装 .NET 运行时）
 
 # 安装到本地应用程序并启动
 cp -R publish/osx-arm64/BrimPod.app /Applications/ && open -a BrimPod
 ```
 
-- `publish.sh` 在 `osx-*` 目标下自动定义 `MACOS_ONLY`，剔除 Windows 专属 NuGet 依赖与源码，以 **framework-dependent** 方式发布（`--self-contained false`），单文件主程序约 8 MB，仅携带 4 个必需原生 `.dylib`（`libAvaloniaNative` / `libHarfBuzzSharp` / `libSkiaSharp` / `libe_sqlite3`）。
-- **运行前提：系统需安装 .NET 8 运行时**（约 28 MB，[官方下载](https://dotnet.microsoft.com/download/dotnet/8.0)，或 `brew install dotnet@8`）。`.app` 内置启动器 `Contents/MacOS/BrimPod`：它会依次在 `DOTNET_ROOT` → `/etc/dotnet/install_location` → `~/.dotnet` → `/usr/local/share/dotnet` → Homebrew 查找 8.x 运行时，找不到时弹出原生对话框引导安装（不会静默退出），找到后 `exec` 真正的主程序 `BrimPod.Main`。
-- **为什么是 framework-dependent 而不是自包含**：自包含单文件发布在 macOS 上有概率启动即崩（.NET 运行时被打进单文件可执行文件后，读子进程管道时 `AccessViolationException`；与应用代码无关，换运行时补丁版只能降低概率）。真实应用实测：自包含 30 次崩 1，framework-dependent 90 次崩 0。代价是多装一个运行时，收益是启动崩溃归零且体积减半。
-- `make-app.sh` 会按源码时间戳检查 7 个原生辅助工具，仅在缺失或源码更新时重新调用 `tools/display-tools/build.sh`（避免重复编译），把主程序存为 `BrimPod.Main`、启动器 `packaging/macos/launcher.sh` 安装为 `CFBundleExecutable`，并采用自底向上 `codesign` 签名与 `codesign --verify --deep --strict` 校验。
+- `publish.sh` 在 `osx-*` 目标下自动定义 `MACOS_ONLY`，剔除 Windows 专属 NuGet 依赖与源码，以 **自包含非单文件** 方式发布（`--self-contained true -p:PublishSingleFile=false`）：由 102 KB 标准 `apphost`（`Island.Avalonia`）直接动态加载同目录 `libcoreclr.dylib` / `libhostfxr.dylib` / `libSystem.Native.dylib` 及 4 个界面/数据库原生 `.dylib`（`libAvaloniaNative` / `libHarfBuzzSharp` / `libSkiaSharp` / `libe_sqlite3`）。
+- **为什么用「自包含非单文件」**：自包含单文件（`singlefilehost`）在 macOS arm64 上有概率启动即崩（读子进程管道时 `AccessViolationException`，30 次崩 1）；而切去 `framework-dependent` + `launcher.sh exec` 改名后，因实际运行进程 ≠ `CFBundleExecutable`，macOS 会把菜单栏 `NSStatusItem` 窗口高度压成 0 导致托盘图标消失，且还要求用户另装 .NET 8。改为自包含非单文件后，`.app` 对用户依然是单一应用包，既彻底脱离 `singlefilehost`（实测 30/30 启动零崩溃），又让 `CFBundleExecutable` 直接等于 `Island.Avalonia`（托盘图标正常），且用户免装 .NET 运行时。
+- `make-app.sh` 会按源码时间戳检查 7 个原生辅助工具，仅在缺失或源码更新时重新调用 `tools/display-tools/build.sh`（避免重复编译），保持 `CFBundleExecutable = Island.Avalonia`，并采用自底向上 `codesign` 签名与 `codesign --verify --deep --strict` 校验。
 - **Intel Mac 未适配**：显示器与传感器原生工具的 `build.sh` 目前仅支持 `arm64`。
 
 ## 快捷键与交互

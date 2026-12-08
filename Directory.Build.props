@@ -15,19 +15,19 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.4.6 —— 全量代码审查 16 项修复合入 / macOS 启动崩溃归零（改 framework-dependent 发布）/ macOS 补齐温度电量告警 / macOS 退出段错误修复（补丁版 Avalonia 原生库） -->
-    <Version>1.4.6</Version>
+    <!-- 语义化版本：1.5.0 —— macOS 改为自包含非单文件发布，同时根治启动崩溃与菜单栏托盘图标消失，免装 .NET 8 运行时 -->
+    <Version>1.5.0</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
-    <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.6.0</FileVersion>
-    <InformationalVersion>1.4.6</InformationalVersion>
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+    <FileVersion>1.5.0.0</FileVersion>
+    <InformationalVersion>1.5.0</InformationalVersion>
   </PropertyGroup>
 
   <!--
     【不要在这里钉 RuntimeFrameworkVersion】2026-12-08 的教训
 
-    曾经为了修 macOS 自包含包的启动崩溃，在这里钉过 RuntimeFrameworkVersion=8.0.34（限定 SelfContained=true）。
-    它 macOS 侧没帮上忙（那个崩溃的根因是「运行时被打包进单文件」这个形态，最终靠改 framework-dependent
+    曾经为了修 macOS 自包含单文件包的启动崩溃，在这里钉过 RuntimeFrameworkVersion=8.0.34（限定 SelfContained=true）。
+    它 macOS 侧没帮上忙（那个崩溃的根因是「运行时被打包进单文件 singlefilehost」这个形态，最终靠改自包含非单文件
     发布解决，见 packaging/macos/publish.sh），却在 v1.4.6 发版时把 Windows 构建弄挂了：
 
       error NU1102: Unable to find package Microsoft.Windows.SDK.NET.Ref with version (= 8.0.34)

@@ -18,17 +18,18 @@ fi
 echo "==> 清理输出目录（避免增量 publish 丢 dylib）"
 rm -rf "$OUT"
 
-# 【2026-12-08 改为 framework-dependent】
-# 自包含单文件包在 macOS 上有概率启动即崩（.NET 运行时被打进单文件时读子进程管道访问违例，
-# 与应用代码无关，详见 Directory.Build.props 的注释）。真实应用实测：
-#   自包含 8.0.34 → 30 次崩 1；framework-dependent → 90 次崩 0（8.0.0 与 8.0.34 运行时各测过）。
-# 代价：用户需自装 .NET 8 运行时（约 28MB）。make-app.sh 会装一个启动器，
-# 没有运行时时弹对话框引导安装，而不是静默退出。
-# 注意：framework-dependent 不支持单文件压缩（NETSDK1176），必须显式关掉 csproj 里的 true。
-echo "==> 完整 publish（framework-dependent）"
+# 【2026-12-09 改为自包含非单文件（self-contained multi-file）】
+# 1. 自包含单文件（singlefilehost）在 macOS arm64 上约 3%–33% 启动崩溃（N-3，SafePipeHandle /
+#    SocketAsyncContext 访问违例）；framework-dependent 虽零崩溃，但附加的 launcher.sh exec
+#    会导致 CFBundleExecutable ≠ 实际进程，被 macOS 菜单栏隐藏 NSStatusItem（高度压为 0），
+#    且要求用户另行安装 .NET 8 运行时。
+# 2. 自包含非单文件直接把标准 102 KB apphost + libcoreclr.dylib / libhostfxr.dylib / *.dll
+#    装入 BrimPod.app/Contents/MacOS/：底层运行时加载方式与 framework-dependent 一致（彻底避开
+#    singlefilehost），CFBundleExecutable 直接是 Island.Avalonia（托盘图标正常），且用户免装 .NET。
+echo "==> 完整 publish（self-contained multi-file）"
 "$DOTNET" publish src/Island.Avalonia/Island.Avalonia.csproj \
-    -c Release -r osx-arm64 --self-contained false \
-    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=false \
+    -c Release -r osx-arm64 --self-contained true \
+    -p:PublishSingleFile=false -p:EnableCompressionInSingleFile=false \
     -p:SkipDisplayToolsBuild=true \
     -o "$OUT" --nologo
 
@@ -52,9 +53,16 @@ fi
 echo "==> 校验产物"
 fail=0
 dylibs=$(ls "$OUT"/*.dylib 2>/dev/null | wc -l | tr -d ' ')
-for lib in libAvaloniaNative.dylib libHarfBuzzSharp.dylib libSkiaSharp.dylib libe_sqlite3.dylib; do
+dlls=$(ls "$OUT"/*.dll 2>/dev/null | wc -l | tr -d ' ')
+for lib in libAvaloniaNative.dylib libHarfBuzzSharp.dylib libSkiaSharp.dylib libe_sqlite3.dylib libcoreclr.dylib libhostfxr.dylib libSystem.Native.dylib; do
     if [[ ! -f "$OUT/$lib" ]]; then
         echo "[error] 缺少必需运行库 $lib —— .app 会启动即崩" >&2
+        fail=1
+    fi
+done
+for f in Island.Avalonia Island.Avalonia.dll Island.Avalonia.deps.json Island.Avalonia.runtimeconfig.json; do
+    if [[ ! -f "$OUT/$f" ]]; then
+        echo "[error] 缺少主程序产物 $f" >&2
         fail=1
     fi
 done
@@ -69,13 +77,9 @@ for tool in ddc-helper screen-guardian island-screens island-devices island-hotk
         fail=1
     fi
 done
-if [[ ! -f "$OUT/Island.Avalonia" ]]; then
-    echo "[error] 缺少主程序 Island.Avalonia" >&2
-    fail=1
-fi
 if [[ "$fail" -ne 0 ]]; then
     echo "发布产物校验失败。" >&2
     exit 1
 fi
 
-echo "[ok] 发布产物完整：$dylibs 个 dylib / 7 个原生工具 / 主程序"
+echo "[ok] 发布产物完整：$dylibs 个 dylib / $dlls 个 dll / 7 个原生工具 / 标准 apphost 主程序"

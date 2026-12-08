@@ -14,7 +14,6 @@
 
   <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
     <DefineConstants>$(DefineConstants);MACOS_ONLY</DefineConstants>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release' And $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">

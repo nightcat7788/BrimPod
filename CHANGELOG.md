@@ -2,6 +2,18 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.0]
+
+### macOS 启动崩溃归零 + 菜单栏托盘图标修复 + 免装 .NET 运行时（Apple Silicon）
+- **根治「启动崩溃 vs 托盘图标消失」二难问题**：
+  - 经对照实验定位两个问题的真正根因：
+    1. **托盘图标消失（v1.4.6 回归）**：并非 `framework-dependent` 本身导致，而是 `launcher.sh` + 改名 `exec BrimPod.Main` 让实际运行的 Mach-O 进程 ≠ `CFBundleExecutable`（且 `Info.plist=not bound`），导致 macOS 菜单栏管理机制拒绝为该进程的 `NSStatusItem` 分配高度（`NSStatusBarWindow` 被压成 `(0, 0, 38, 0)`，即使 AppKit 层仍报告 `isVisible=true`）。
+    2. **自包含单文件启动崩溃（N-3）**：由 `.NET 8` 单文件宿主 `singlefilehost`（`--self-contained true` + `PublishSingleFile=true`）触发，而非自包含本身。
+- **全面切换为「自包含非单文件」发布（`--self-contained true -p:PublishSingleFile=false`）**：
+  - `BrimPod.app` 入口直接恢复为 102 KB 标准 `apphost`（`CFBundleExecutable = Island.Avalonia`，`Info.plist` 直接绑定在主程序签名内），动态加载同目录 `libcoreclr.dylib` / `libhostfxr.dylib` / `libSystem.Native.dylib` 及补丁版 `libAvaloniaNative.dylib`（N-5 退出段错误修复）。
+  - **真机实测**：30 次连续启动压测（15 次直接启动 + 15 次 `open` 路径）**30/30 零启动崩溃、零退出崩溃**（`.ips` 新增 0 份），菜单栏托盘图标恢复显示。
+  - **免装 .NET 8 运行时**：移除 `launcher.sh` 与运行时安装前置要求，拖入 `/Applications` 双击即用；`.zip` 发布包约 **41 MB**，全量 `Contents/MacOS/*` 自底向上 `codesign` 并通过 `codesign --verify --deep --strict` 及压缩解压闭环校验。
+
 ## [1.4.6]
 
 ### macOS 启动崩溃归零与退出崩溃修复（Apple Silicon）

@@ -4,7 +4,7 @@
 
 **BrimPod**（旧称 *MyIsland*）は、**Windows** と **macOS** の両方に対応した軽量ネイティブなデスクトップ・ダイナミックカプセル（Dynamic Capsule）システムモニター、AI 開発ツールのクォータ・トークン追跡、および生産性コントロールデッキです。画面の端にスマートに配置され、CPU / GPU / メモリ / ディスク / 温度、AI コーディングツールの使用枠、同期歌詞付きメディア再生、ワイヤレス機器のバッテリー残量、ミニペットをリアルタイム表示し、ホバー操作で滑らかに Bento パネルへ展開します。
 
-**最新バージョン：1.4.6** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
+**最新バージョン：1.5.0** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
 
 両プラットフォームともゼロアロケーションのネイティブ描画エンジンを採用し、`src/Island.Core` でセンサー保護機構（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4GHz HID ワイヤレス周辺機器プロトコル（`HidPeripheralProtocol`）、解析的バネ物理演算（`IslandMotion`）、LRCLIB 同期歌詞エンジン（`LyricsEngine`）、AI クォータ＆ローカルトークン集計（`AiQuotaEngine`）、オンデマンド更新確認（`UpdateChecker`）、4言語ローカライズ基盤（`I18n`）を共有しています。
 
@@ -33,20 +33,19 @@
 
 ## ダウンロード
 
-**最新リリース v1.4.6（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.6>
+**最新リリース v1.5.0（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.0>
 
 | ファイル | 対応環境 | 説明 |
 |---|---|---|
-| `BrimPod-Setup-1.4.6.exe` | Windows (x64) | 公式インストーラー（ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 `MyIsland` から自動移行） |
-| `BrimPod-1.4.6-portable.zip` | Windows (x64) | ポータブル版（解凍してすぐ利用可能・専用フォルダ配置で UAC なし管理者自動起動に対応） |
-| `BrimPod-1.4.6-macos-arm64.zip` | macOS (Apple Silicon) | ネイティブ `BrimPod.app`（`macOS 13+`・約 28 MB（.NET 8 ランタイムが必要、下記参照））、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
+| `BrimPod-Setup-1.5.0.exe` | Windows (x64) | 公式インストーラー（ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 `MyIsland` から自動移行） |
+| `BrimPod-1.5.0-portable.zip` | Windows (x64) | ポータブル版（解凍してすぐ利用可能・専用フォルダ配置で UAC なし管理者自動起動に対応） |
+| `BrimPod-1.5.0-macos-arm64.zip` | macOS (Apple Silicon) | 自己完結型ネイティブ `BrimPod.app`（`macOS 13+`・約 41 MB、.NET ランタイム導入不要）、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
 | `SHA256SUMS.txt` | — | 全配布ファイルの SHA-256 チェックサム一覧 |
 
 > **macOS 初回起動時のご案内**：現在ローカル ad-hoc 署名を使用しています。初回起動時に「壊れているため開けません」等が表示された場合は、ターミナルで隔離属性を解除してください：
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/BrimPod.app
-> ```>
-> **macOS ランタイムに関する注記（v1.4.6 以降）**：macOS 版は自己完結型から **framework-dependent** 発行に切り替わりました。`BrimPod.app` の動作には **.NET 8 ランタイム**（約 28 MB、[公式ダウンロード](https://dotnet.microsoft.com/download/dotnet/8.0) または `brew install dotnet@8`）が必要です。ランタイムが見つからない場合、アプリ内蔵のランチャーがネイティブダイアログでインストールを案内し、無言で終了することはありません。理由：自己完結型の単一ファイル版は起動時にクラッシュする可能性があり（.NET ランタイムを単一実行ファイルに同梱した場合の不具合で、アプリのコードとは無関係）、framework-dependent では 120 回の起動でクラッシュ 0 でした。ランタイムの追加インストールが必要になる代わりに、クラッシュ解消とバンドル 56 MB → 28 MB の小型化を実現しています。
+> ```
 
 変更履歴の詳細は [CHANGELOG.md](CHANGELOG.md) をご覧ください。
 
@@ -62,7 +61,7 @@
 - **Live Activity 通知＆フルスクリーンゲーム `<16ms` 即時非表示**：
   - **Live Activity**：音量変更、曲送り、周辺機器の低バッテリー（`≤20%`）、高温警告、AI クォータ `≥90%` 到達時にカプセルがバネアニメーションで展開・自動復帰。
   - **フルスクリーン自動回避**：Windows では `SetWinEventHook` により `<16ms` でフルスクリーン／ボーダレスゲームを検知して非表示化し、macOS では `NSWindow.collectionBehavior` によりフルスクリーン空間でネイティブに自動非表示となります。
-  - **Apple Silicon 向け軽量・省電力最適化（macOS）**：約 `28 MB` のバンドル（v1.4.6 から .NET ランタイムを外部化し半減）、`island-thermal` は都度起動サンプリング（3 秒ごとに約 110 ms。従来の `--serve` 常駐モードは安定性のため v1.4.6 で廃止、CHANGELOG 参照）、`NSPasteboard.changeCount` による O(1) クリップボード監視、120Hz スムーズ展開アニメーション、`⌘⌥M`/`D`/`S`・`1–6`・`Esc` ショートカットに対応（詳細：[README-Mac.md](README-Mac.md)）。
+  - **Apple Silicon 向け軽量・省電力最適化（macOS）**：約 `41 MB` の自己完結・非単一ファイルバンドル（.NET ランタイム導入不要、単一ファイルホスト由来の起動クラッシュを回避しつつメニューバーアイコンを正常表示）、`island-thermal` は都度起動サンプリング（3 秒ごとに約 110 ms。従来の `--serve` 常駐モードは安定性のため v1.4.6 で廃止、CHANGELOG 参照）、`NSPasteboard.changeCount` による O(1) クリップボード監視、120Hz スムーズ展開アニメーション、`⌘⌥M`/`D`/`S`・`1–6`・`Esc` ショートカットに対応（詳細：[README-Mac.md](README-Mac.md)）。
 
 - **AI 開発ツールのクォータ＆トークン集計（Windows & macOS）**：
   - **9大ツール対応**：Claude Code、Codex、Kimi、OpenCode（OpenCode Go 含む）、Antigravity、Qoder、WorkBuddy、MiniMax Code、ZCode。

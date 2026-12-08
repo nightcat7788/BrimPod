@@ -48,18 +48,31 @@ else
     echo "[ok] 原生辅助工具已是最新，跳过重复编译"
 fi
 
-# 【2026-12-08 framework-dependent】启动器成为 .app 的入口（CFBundleExecutable），
-# 负责找 .NET 运行时 / 引导安装，然后 exec 真正的主程序。主程序改名避开与启动器同名。
-cp "$SRC"/Island.Avalonia "$APP/Contents/MacOS/BrimPod.Main"
-cp "$ROOT/packaging/macos/launcher.sh" "$APP/Contents/MacOS/BrimPod"
+# 【2026-12-09 自包含非单文件】CFBundleExecutable 直接是标准 apphost（Island.Avalonia），
+# 不使用 shell 启动器或 exec 改名——macOS 菜单栏要求发起 NSStatusItem 的进程就是 bundle 签名的
+# CFBundleExecutable，否则系统会将 NSStatusBarWindow 高度压为 0 导致图标消失。
+cp "$SRC/Island.Avalonia" "$APP/Contents/MacOS/Island.Avalonia"
 shopt -s nullglob
 _dylibs=("$SRC"/*.dylib)
+_dlls=("$SRC"/*.dll)
+_jsons=("$SRC"/*.json)
 shopt -u nullglob
-if [ ${#_dylibs[@]} -eq 0 ]; then
-    echo "[error] publish 目录里没有任何 .dylib —— 请先完整执行 dotnet publish" >&2
+if [ ${#_dylibs[@]} -eq 0 ] || [ ${#_dlls[@]} -eq 0 ] || [ ${#_jsons[@]} -eq 0 ]; then
+    echo "[error] publish 目录缺少自包含非单文件产物（.dylib / .dll / .json）—— 请先执行 bash packaging/macos/publish.sh" >&2
     exit 1
 fi
-cp "${_dylibs[@]}" "$APP/Contents/MacOS/"
+cp "${_dylibs[@]}" "${_dlls[@]}" "${_jsons[@]}" "$APP/Contents/MacOS/"
+
+# 防呆：确保装进 .app 的是补丁版 libAvaloniaNative.dylib（含 _os_unfair_lock，修退出崩溃 N-5）
+if ! nm -u "$APP/Contents/MacOS/libAvaloniaNative.dylib" 2>/dev/null | grep -q '_os_unfair_lock'; then
+    PATCHED="$ROOT/packaging/macos/patched/libAvaloniaNative.dylib"
+    if [[ -f "$PATCHED" ]]; then
+        cp "$PATCHED" "$APP/Contents/MacOS/libAvaloniaNative.dylib"
+    else
+        echo "[error] libAvaloniaNative.dylib 不是补丁版且缺少 $PATCHED" >&2
+        exit 1
+    fi
+fi
 
 for t in "${TOOLS[@]}"; do
     if [ -f "$SRC/$t" ]; then
@@ -69,11 +82,14 @@ for t in "${TOOLS[@]}"; do
         exit 1
     fi
 done
-chmod +x "$APP/Contents/MacOS/"*
+chmod 644 "$APP/Contents/MacOS/"*.dll "$APP/Contents/MacOS/"*.json
+chmod +x "$APP/Contents/MacOS/Island.Avalonia" "$APP/Contents/MacOS/"*.dylib
+for t in "${TOOLS[@]}"; do
+    chmod +x "$APP/Contents/MacOS/$t"
+done
 
 cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 sed -e "s/__BUILD__/$BUILD_NUM/" \
-    -e "s|<key>CFBundleExecutable</key><string>Island.Avalonia</string>|<key>CFBundleExecutable</key><string>BrimPod</string>|" \
     -e "s|<key>CFBundleShortVersionString</key><string>[^<]*</string>|<key>CFBundleShortVersionString</key><string>$VERSION</string>|" \
     "$APP/Contents/Info.plist" > "$APP/Contents/Info.plist.tmp" && mv "$APP/Contents/Info.plist.tmp" "$APP/Contents/Info.plist"
 
@@ -88,15 +104,13 @@ cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.
     printf "\n"
 } > "$APP/Contents/Resources/NOTICE.txt"
 
-# 自底向上签名（替代已废弃的 codesign --deep）：先签全部 dylib 与原生工具，再签主程序与 .app 包
-for bin in "$APP/Contents/MacOS/"*.dylib; do
-    codesign --force --sign - "$bin"
+# 自底向上签名（替代已废弃的 codesign --deep）：Contents/MacOS 下除主入口外的全部文件先签，
+# 再签主程序 Island.Avalonia 与 .app 包（确保 Info.plist 绑定到主程序且 strict 校验通过）
+for f in "$APP/Contents/MacOS/"*; do
+    [[ "$(basename "$f")" == "Island.Avalonia" ]] && continue
+    codesign --force --sign - "$f" 2>/dev/null
 done
-for t in "${TOOLS[@]}"; do
-    codesign --force --sign - "$APP/Contents/MacOS/$t"
-done
-codesign --force --sign - "$APP/Contents/MacOS/BrimPod.Main"
-codesign --force --sign - "$APP/Contents/MacOS/BrimPod"
+codesign --force --sign - "$APP/Contents/MacOS/Island.Avalonia" 2>/dev/null
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 echo "[ok] codesign 校验通过"

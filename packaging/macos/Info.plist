@@ -8,7 +8,7 @@
     <key>CFBundleIconFile</key><string>island</string>
     <key>CFBundleExecutable</key><string>Island.Avalonia</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.4.6</string>
+    <key>CFBundleShortVersionString</key><string>1.5.0</string>
     <key>CFBundleVersion</key><string>__BUILD__</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key>
