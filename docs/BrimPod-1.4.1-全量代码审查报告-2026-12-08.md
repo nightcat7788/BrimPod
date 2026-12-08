@@ -338,5 +338,29 @@
 
 ### 本次追记仍未解决的
 
-- **退出时的 Avalonia 渲染会话段错误**（30 次 `SIGTERM` 退出中 2 次）：栈为 `AvnGlRenderingSession::~AvnGlRenderingSession → presentSurface`，是 Avalonia 11.2.2 原生库在进程被外部信号终止时的竞争。今天 16:30 自包含版测试期间就出现过，**与发布形态切换无关**。用户正常退出（Cmd+Q / 托盘）走应用自己的关闭路径，与被 `SIGTERM` 杀不完全一样，但尚未验证正常退出是否也会触发。属独立问题，本轮未处理。
+- **退出时的渲染会话段错误（N-5）— Avalonia 上游 bug，已验证正常退出同样会触发**
+
+  栈：`AvnGlRenderingSession::~AvnGlRenderingSession → presentSurface → PostDispatcherCallback`。与发布形态无关（自包含版当天 16:30 就有同栈崩溃）。
+
+  **根因**（读 Avalonia 11.2.2 源码确认）：`native/Avalonia.Native/src/OSX/main.mm` 里
+  ```objc
+  extern void PostDispatcherCallback(IAvnActionCallback* cb) { _dispatcher->Post(cb); }  // 无空检查
+  virtual ~AvaloniaNative() { _dispatcher = nullptr; }                                    // 进程退出释放工厂时置空
+  ```
+  完整链条：进程退出 → .NET 触发 `AppDomain.ProcessExit` → Avalonia 释放原生工厂、`_dispatcher = nullptr` → **渲染线程此时还在 present 最后一帧** → `~AvnGlRenderingSession()` → `presentSurface` → `_dispatcher->Post()` 空指针解引用。
+
+  **正常退出也会触发**（之前的判断「仅 SIGTERM」是错的）：触发点是 `ProcessExit`，这是 .NET 进程退出的必经之路，托盘「退出」/ Cmd+Q / 信号最终都走这里。上游 PR #22926 作者的复现代码用的就是普通的 `Environment.Exit(0)`。
+
+  **决定性实验**：触发条件是「退出时恰好有帧在 present」。
+
+  | 退出时机 | 次数 | 崩溃 |
+  |---|---|---|
+  | 静止状态（combo 阶段，无帧在渲染） | 110 | 0 |
+  | 持续渲染中（pet 视图呼吸动画，10fps） | 20 | 1 |
+
+  真实风险：用户的 combo⇄pet 自动轮播下，**pet 阶段是持续渲染的**，在该阶段点退出约 5% 概率崩。崩在退出流程里——设置已保存、子进程已清理，**不丢数据，只多一份崩溃报告**。
+
+  **上游状态**：Issue #21519（open）、PR #22926（open，**未合并**，11 行修复：`os_unfair_lock` + 空检查，标签 `backport-candidate-12.2.x`）。最新 11.x 发布版 11.3.23 **不含修复**。修复只在原生库，应用层碰不到 `_dispatcher`。
+
+  **可选路径**：等上游合并后升级 Avalonia（最干净）；应用层缓解——退出前先停帧循环让弹簧静止、等一小段时间再 `Close()`，能压低概率但不保证归零；或接受它（不丢数据）。本轮未处理，待决策。
 - **合成的探针无法稳定复现 N-3**，因此无法给 .NET 上游提一个最小复现。若要彻底根治（而非绕开），需升级 .NET 大版本——实测 net8.0 应用跑在 .NET 9/10 运行时上会因 SQLite 依赖解析失败而无法启动，所以那需要整个项目升级 TargetFramework 与全部 NuGet 包，是独立的大任务。
