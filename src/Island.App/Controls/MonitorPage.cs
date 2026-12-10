@@ -30,10 +30,15 @@ public sealed class MonitorPage : FrameworkElement
     // 交互热区与悬停态
     private Rect _sortToggleRect;
     private Rect _taskMgrRect;
+    private Rect _procCardRect;
     private readonly List<Rect> _procRowRects = new(6);
     private bool _hoverSort;
     private bool _hoverTaskMgr;
+    private bool _hoverProcCard;
     private int _hoverProcIdx = -1;
+    private readonly ProcessOrderFreezer _procFreezer = new();
+    private MonitorSnapshot? _pausedSnapshot;
+    private ThermalSnapshot? _pausedThermal;
 
     // 显示项过滤（null = 全部；宿主由 Settings.MonitorItems 注入）
     public HashSet<string>? Items { get; set; }
@@ -196,16 +201,18 @@ public sealed class MonitorPage : FrameworkElement
         var pt = e.GetPosition(this);
         bool hSort = _sortToggleRect.Contains(pt);
         bool hTm = _taskMgrRect.Contains(pt);
+        bool hCard = _procCardRect.Contains(pt);
         int hProc = -1;
         for (int i = 0; i < _procRowRects.Count; i++)
         {
             if (_procRowRects[i].Contains(pt)) { hProc = i; break; }
         }
         Cursor = (hSort || hTm) ? Cursors.Hand : Cursors.Arrow;
-        if (hSort != _hoverSort || hTm != _hoverTaskMgr || hProc != _hoverProcIdx)
+        if (hSort != _hoverSort || hTm != _hoverTaskMgr || hProc != _hoverProcIdx || hCard != _hoverProcCard)
         {
             _hoverSort = hSort;
             _hoverTaskMgr = hTm;
+            _hoverProcCard = hCard;
             _hoverProcIdx = hProc;
             InvalidateVisual();
         }
@@ -214,10 +221,11 @@ public sealed class MonitorPage : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverSort || _hoverTaskMgr || _hoverProcIdx != -1)
+        if (_hoverSort || _hoverTaskMgr || _hoverProcIdx != -1 || _hoverProcCard)
         {
             _hoverSort = false;
             _hoverTaskMgr = false;
+            _hoverProcCard = false;
             _hoverProcIdx = -1;
             Cursor = Cursors.Arrow;
             InvalidateVisual();
@@ -233,8 +241,22 @@ public sealed class MonitorPage : FrameworkElement
         // 透明底保障全区域鼠标移动/离开命中
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, H));
 
-        var s = Snapshot;
-        var th = Thermal;
+        // 按住 Ctrl 临时暂停监控刷新（借鉴 Argus），松开自动恢复实时快照
+        bool ctrlPaused = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        MonitorSnapshot? s;
+        ThermalSnapshot? th;
+        if (ctrlPaused && _pausedSnapshot is not null)
+        {
+            s = _pausedSnapshot;
+            th = _pausedThermal;
+        }
+        else
+        {
+            s = Snapshot;
+            th = Thermal;
+            _pausedSnapshot = s;
+            _pausedThermal = th;
+        }
         double ppd = Ppd;
 
         bool showTopProc = Want("topproc") && W >= 320;
@@ -310,7 +332,17 @@ public sealed class MonitorPage : FrameworkElement
         {
             _sortToggleRect = Rect.Empty;
             _taskMgrRect = Rect.Empty;
+            _procCardRect = Rect.Empty;
             _procRowRects.Clear();
+        }
+
+        if (ctrlPaused)
+        {
+            var badgeFt = RenderKit.Text("已暂停", 9, pal.Accent, true, ppd);
+            double bw = badgeFt.WidthIncludingTrailingWhitespace + 12;
+            var badgeRect = RenderKit.SafeRect(W - bw - 6, 4, bw, 16);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, 0.92), RenderKit.PenOf(pal.Accent, 0.9, 0.7), badgeRect, 8, 8);
+            dc.DrawText(badgeFt, new Point(badgeRect.X + 6, badgeRect.Y + (16 - badgeFt.Height) / 2));
         }
     }
 
@@ -751,6 +783,7 @@ public sealed class MonitorPage : FrameworkElement
     /// <summary>右栏整高卡片：进程榜（CPU/内存胶囊开关 + 真实图标 + 迷你占比条 + 任务管理器 + 底部今日/会话流量盒）。</summary>
     private void DrawTopProcessesCard(DrawingContext dc, Palette pal, MonitorSnapshot? s, Rect card, double ppd)
     {
+        _procCardRect = card;
         const double padX = 10;
         double x0 = card.X + padX;
         double iw = Math.Max(80, card.Width - padX * 2);
@@ -804,7 +837,8 @@ public sealed class MonitorPage : FrameworkElement
         double listBottom = card.Bottom - (footBoxH > 0 ? footBoxH + 10 : 8);
 
         _procRowRects.Clear();
-        var tops = TopSort == "mem" ? s?.TopProcessesByMem : s?.TopProcesses;
+        var rawTops = TopSort == "mem" ? s?.TopProcessesByMem : s?.TopProcesses;
+        var tops = _procFreezer.Apply(rawTops, frozen: _hoverProcCard || _hoverProcIdx >= 0, sortKey: TopSort);
         if (tops is null || tops.Length == 0)
         {
             var wait = RenderKit.Text("采样中…", 10, pal.TextTertiary, ppd: ppd);

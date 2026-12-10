@@ -10,6 +10,18 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // 只读本地 MCP 模式：不抢单实例锁、不重定向 stdout/stderr、不初始化图形界面
+        foreach (string a in args)
+        {
+            if (a.Equals("--mcp", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = Island.Core.Monitoring.McpReadOnlyServer.RunStdioLoop(
+                    isEnabled: () => { try { using var s = Island.App.Services.Settings.Load(); return s.McpEnabled; } catch { return false; } },
+                    loadState: () => Island.Core.Monitoring.McpStateStore.Load());
+                return;
+            }
+        }
+
         // 先获取单实例锁再轮转日志：避免二次启动在退出前覆盖/截断运行中实例的 app.log 与 app.log.1（PanicWatch 基线）
         if (!TryAcquireSingleInstance())
         {

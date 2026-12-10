@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.5.2** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.5.3** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,13 +33,13 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.5.2（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.2>
+**最新版本 v1.5.3（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.3>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.5.2.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
-| `BrimPod-1.5.2-portable.zip` | Windows (x64) | 自包含便携版，解压即用（放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持开启免 UAC 管理员自启） |
-| `BrimPod-1.5.2-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.3.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
+| `BrimPod-1.5.3-portable.zip` | Windows (x64) | 自包含便携版，解压即用（放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持开启免 UAC 管理员自启） |
+| `BrimPod-1.5.3-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：

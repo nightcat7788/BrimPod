@@ -1413,6 +1413,8 @@ public partial class IslandWindow : Window
             if (showMonitorPage)
                 mon.InvalidateVisual();
 
+            MaybePersistMcpState(s, force: false);
+
             bool mic = _volume.MicInUse;
             bool micChanged = islandCanvas.MicActive != mic;
             islandCanvas.MicActive = mic;   // 隐私点：麦克风使用中亮绿点（读后台缓存 volatile bool，零 UI COM 阻塞）
@@ -1535,6 +1537,27 @@ public partial class IslandWindow : Window
     // ---------- 高温与低电量告警（BrimDeck compact-alert 同款思路：超阈值在收起态弹 4 秒浮条） ----------
     // 告警判定与防抖状态已抽到 Island.Core.AlertEvaluator（2026-12-08），与 macOS 版共用同一份语义。
     private readonly Island.Core.Monitoring.AlertEvaluator _alerts = new();
+    private readonly List<Island.Core.Monitoring.McpAlertRecord> _mcpAlerts = new(Island.Core.Monitoring.McpStateStore.MaxAlerts + 2);
+    private DateTime _lastMcpSaveUtc = DateTime.MinValue;
+
+    private void MaybePersistMcpState(MonitorSnapshot? s, bool force)
+    {
+        if (!_settings.McpEnabled || s is null) return;
+        var nowUtc = DateTime.UtcNow;
+        if (!force && (nowUtc - _lastMcpSaveUtc).TotalSeconds < 5) return;
+        _lastMcpSaveUtc = nowUtc;
+
+        var th = _thermal.Current;
+        var hw = Island.Core.Monitoring.McpStateStore.FromMonitor(s, th?.CpuTemp, th?.GpuTemp, th?.SsdTemp);
+        var ai = Island.Core.Monitoring.McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
+        var alertsCopy = new List<Island.Core.Monitoring.McpAlertRecord>(_mcpAlerts);
+        _ = Task.Run(() => Island.Core.Monitoring.McpStateStore.Save(new Island.Core.Monitoring.McpStateSnapshot
+        {
+            Hardware = hw,
+            AiQuotas = ai,
+            RecentAlerts = alertsCopy,
+        }));
+    }
 
     private void CheckAlerts()
     {
@@ -1565,6 +1588,14 @@ public partial class IslandWindow : Window
 
         // 展示层仍留在 Windows 端：复用原有 ActivityView 浮条，文案走 I18n 精确词条
         bool isTemp = ev.Kind == Island.Core.Monitoring.AlertKind.HighTemperature;
+        _mcpAlerts.Add(Island.Core.Monitoring.McpStateStore.FromAlert(
+            ev,
+            isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold,
+            _snapshot?.TopProcesses));
+        if (_mcpAlerts.Count > Island.Core.Monitoring.McpStateStore.MaxAlerts)
+            _mcpAlerts.RemoveAt(0);
+        MaybePersistMcpState(_snapshot, force: true);
+
         ShowLiveActivity(new ActivityView
         {
             Kind = isTemp ? "temp" : "battery",

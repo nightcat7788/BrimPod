@@ -235,3 +235,78 @@ public sealed record TopProcess
     /// <summary>可执行文件路径（图标提取用；无权限时为空）。</summary>
     public string ExePath { get; init; } = "";
 }
+
+/// <summary>
+/// 进程榜悬停行序冻结器（借鉴 Argus）：
+/// 指针停在进程榜上时保持已有行位置不跳动、同时每行 CPU/内存数值继续实时更新；
+/// 指针移开或切换排序维度后立即恢复按新快照排序。
+/// </summary>
+public sealed class ProcessOrderFreezer
+{
+    private readonly List<string> _frozenKeys = new(8);
+    private readonly Dictionary<string, TopProcess> _lastByKey = new(8, StringComparer.OrdinalIgnoreCase);
+    private string _lastSortKey = "";
+
+    private static string KeyOf(TopProcess p)
+        => string.IsNullOrEmpty(p.ExePath) ? p.Name : $"{p.Name}\0{p.ExePath}";
+
+    public TopProcess[] Apply(TopProcess[]? incoming, bool frozen, string sortKey)
+    {
+        if (incoming is null || incoming.Length == 0)
+        {
+            if (!frozen) Reset();
+            return Array.Empty<TopProcess>();
+        }
+
+        if (!frozen || !string.Equals(_lastSortKey, sortKey, StringComparison.Ordinal) || _frozenKeys.Count == 0)
+        {
+            _lastSortKey = sortKey;
+            _frozenKeys.Clear();
+            _lastByKey.Clear();
+            foreach (var p in incoming)
+            {
+                string key = KeyOf(p);
+                if (_lastByKey.TryAdd(key, p))
+                    _frozenKeys.Add(key);
+            }
+            return incoming;
+        }
+
+        var freshByKey = new Dictionary<string, TopProcess>(incoming.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var p in incoming)
+        {
+            string key = KeyOf(p);
+            freshByKey[key] = p;
+            _lastByKey[key] = p;
+        }
+
+        var result = new List<TopProcess>(Math.Max(_frozenKeys.Count, incoming.Length));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string key in _frozenKeys)
+        {
+            if (freshByKey.TryGetValue(key, out var updated))
+            {
+                result.Add(updated);
+                seen.Add(key);
+            }
+            else if (_lastByKey.TryGetValue(key, out var cached))
+            {
+                result.Add(cached);
+                seen.Add(key);
+            }
+        }
+        foreach (var p in incoming)
+        {
+            if (result.Count >= incoming.Length) break;
+            if (seen.Add(KeyOf(p))) result.Add(p);
+        }
+        return result.ToArray();
+    }
+
+    public void Reset()
+    {
+        _frozenKeys.Clear();
+        _lastByKey.Clear();
+        _lastSortKey = "";
+    }
+}

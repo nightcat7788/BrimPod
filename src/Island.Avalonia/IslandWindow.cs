@@ -304,6 +304,18 @@ public sealed class IslandWindow : Window
             bool near = !_expanded && _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             _canvas.PointerNear = near;
             ApplyHoverGrow(near);
+            bool hoverProc = _expanded && _canvas.Page == "monitor" && _canvas.ProcessCardRect.Contains(pos);
+            if (_canvas.HoverProcessCard != hoverProc)
+            {
+                _canvas.HoverProcessCard = hoverProc;
+                _canvas.MarkDirty();
+            }
+            bool ctrlPause = _expanded && _canvas.Page == "monitor" && e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            if (_canvas.MonitorPaused != ctrlPause)
+            {
+                _canvas.MonitorPaused = ctrlPause;
+                _canvas.MarkDirty();
+            }
         };
         // 松开/移出不需要强制 flush：实时写入是"合并最新目标 + 写完自动续排"，最后一次一定会落地
         _canvas.PointerReleased += (_, e) =>
@@ -1267,6 +1279,26 @@ public sealed class IslandWindow : Window
     // ---------- 温度 / 电量告警（2026-12-08 补齐：此前 macOS 版没有告警能力）----------
     /// <summary>判定与防抖在 Core，与 Windows 版共用同一份语义。</summary>
     private readonly AlertEvaluator _alertEvaluator = new();
+    private readonly List<McpAlertRecord> _mcpAlerts = new(McpStateStore.MaxAlerts + 2);
+    private DateTime _lastMcpSaveUtc = DateTime.MinValue;
+
+    private void MaybePersistMcpState(MonitorSnapshot s, bool force)
+    {
+        if (!_settings.McpEnabled) return;
+        var nowUtc = DateTime.UtcNow;
+        if (!force && (nowUtc - _lastMcpSaveUtc).TotalSeconds < 5) return;
+        _lastMcpSaveUtc = nowUtc;
+
+        var hw = McpStateStore.FromMonitor(s);
+        var ai = McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
+        var alertsCopy = new List<McpAlertRecord>(_mcpAlerts);
+        _ = Task.Run(() => McpStateStore.Save(new McpStateSnapshot
+        {
+            Hardware = hw,
+            AiQuotas = ai,
+            RecentAlerts = alertsCopy,
+        }));
+    }
     /// <summary>告警展示时长：与 Windows 版浮条一致（4 秒）。到期把 <see cref="IslandCanvas.Alert"/> 置 null。</summary>
     private DispatcherTimer? _alertClearTimer;
 
@@ -1290,6 +1322,10 @@ public sealed class IslandWindow : Window
         if (ev is null) return;
 
         _canvas.Alert = ev;
+        bool isTemp = ev.Kind == AlertKind.HighTemperature;
+        _mcpAlerts.Add(McpStateStore.FromAlert(ev, isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold, s.TopProcesses));
+        if (_mcpAlerts.Count > McpStateStore.MaxAlerts) _mcpAlerts.RemoveAt(0);
+        MaybePersistMcpState(s, force: true);
         // 小形象做个表情（仅 pet 视图有形象可动，其它视图忽略）
         if (_canvas.View == "pet") _canvas.Pet.React("surprise");
         Console.Error.WriteLine($"[alert] {ev.Kind} = {AlertEvaluator.FormatValue(ev.Kind, ev.Value)}（阈值判定命中）");
@@ -1311,9 +1347,11 @@ public sealed class IslandWindow : Window
     private void OnSnapshot(MonitorSnapshot s)
         => Dispatcher.UIThread.Post(() =>
         {
-            _canvas.Snapshot = s;   // setter 自动标脏
+            if (!_canvas.MonitorPaused)
+                _canvas.Snapshot = s;   // setter 自动标脏
             // 告警判定放在下面那个早退 return 之前：否则非 dash/combo 视图或展开态下永远判定不到
             CheckAlerts(s);
+            MaybePersistMcpState(s, force: false);
             // 宽度实测的视图（dash / combo）：内容随数据变（网速位数、温度有无、表盘有无），
             // 胶囊宽度必须跟着变。之前只在切视图/悬停/展开时设宽度，**新数据到了不重量**——
             // 启动瞬间 Snapshot 还是 null，combo 被量成 192（只有时间+网速），数据到了内容变多，

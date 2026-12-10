@@ -463,6 +463,13 @@ public sealed class ThermalService : IDisposable
                 cpuTemp = ReadWmiThermal();
             }
 
+            // 借鉴 Argus 3 秒短暂缺测保持：单次瞬时抖动沿用上次有效值，超 3 秒才回落 null（显示 "—"）
+            var nowUtc = DateTime.UtcNow;
+            cpuTemp = _cpuHold.Update(cpuTemp, nowUtc);
+            gpuTemp = _gpuHold.Update(gpuTemp, nowUtc);
+            ssdTemp = _ssdHold.Update(ssdTemp, nowUtc);
+            mbTemp = _mbHold.Update(mbTemp, nowUtc);
+
             _last = new ThermalSnapshot
             {
                 CpuTemp = cpuTemp, GpuTemp = gpuTemp, MotherboardTemp = mbTemp,
@@ -543,6 +550,10 @@ public sealed class ThermalService : IDisposable
 
     /// <summary>WMI 冷却状态的锁：探测可能在采样线程上进行，冷却时间戳要线程安全地读写。</summary>
     private readonly object _wmiGate = new();
+    private readonly ThermalHoldFilter _cpuHold = new();
+    private readonly ThermalHoldFilter _gpuHold = new();
+    private readonly ThermalHoldFilter _ssdHold = new();
+    private readonly ThermalHoldFilter _mbHold = new();
 
     /// <summary>下次允许再试 WMI 兜底的时间；DateTime.MinValue = 不在冷却期。</summary>
     private DateTime _wmiNextTry = DateTime.MinValue;

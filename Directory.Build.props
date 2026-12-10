@@ -15,12 +15,12 @@
     另外，产物文件名（MyIsland-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.5.2 —— Windows 安装包补齐简繁中文四语种支持与旧版 MyIsland 升级权限/路径修复 -->
-    <Version>1.5.2</Version>
+    <!-- 语义化版本：1.5.3 —— 悬停冻结进程榜、按住 Ctrl 暂停刷新、传感器 3 秒防抖与只读本地 MCP -->
+    <Version>1.5.3</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.5.0.0</AssemblyVersion>
-    <FileVersion>1.5.2.0</FileVersion>
-    <InformationalVersion>1.5.2</InformationalVersion>
+    <FileVersion>1.5.3.0</FileVersion>
+    <InformationalVersion>1.5.3</InformationalVersion>
   </PropertyGroup>
 
   <!--

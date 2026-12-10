@@ -507,6 +507,13 @@ public partial class App : Application
                 exitCode = err is null ? 0 : 1;
                 return true;
             }
+            if (args[i].Equals("--mcp", StringComparison.OrdinalIgnoreCase))
+            {
+                exitCode = Island.Core.Monitoring.McpReadOnlyServer.RunStdioLoop(
+                    isEnabled: () => { try { using var s = Settings.Load(); return s.McpEnabled; } catch { return false; } },
+                    loadState: () => Island.Core.Monitoring.McpStateStore.Load());
+                return true;
+            }
             if (args[i].Equals("--init-language", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 string picked = Island.Core.Monitoring.I18n.NormalizeSettingCode(args[i + 1]);

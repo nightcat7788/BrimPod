@@ -60,6 +60,7 @@
     <Compile Include="..\Island.Core\Monitoring\I18n.cs" Link="Merged\I18n.cs" />
     <!-- 温度/电量告警判定（Windows/macOS 共用；macOS 端此前没有告警能力，2026-12-08 补齐） -->
     <Compile Include="..\Island.Core\Monitoring\AlertEvaluator.cs" Link="Merged\AlertEvaluator.cs" />
+    <Compile Include="..\Island.Core\Monitoring\McpReadOnlyServer.cs" Link="Merged\McpReadOnlyServer.cs" />
     <Compile Include="..\Island.App\Animation\Spring.cs" Link="Merged\Spring.cs" />
     <!-- 天气/设置是纯 .NET（Open-Meteo + JSON），跨平台直接复用 -->
     <Compile Include="..\Island.App\Services\WeatherService.cs" Link="Merged\WeatherService.cs" />

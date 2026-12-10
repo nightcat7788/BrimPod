@@ -121,6 +121,10 @@ public sealed partial class IslandCanvas : Control
     public bool ProcessListByMemory { get; set; }
     /// <summary>「CPU / 内存」切换按钮热区（点击切换榜单排序依据）。</summary>
     public Rect ProcessSortButton;
+    public Rect ProcessCardRect;
+    public bool HoverProcessCard { get; set; }
+    public bool MonitorPaused { get; set; }
+    private readonly ProcessOrderFreezer _procFreezer = new();
     public event Action? ProcessSortToggled;
     /// <summary>应用图标缓存（PNG 字节 → 位图）。</summary>
     public AppIconCache? AppIcons { get; set; }
@@ -2311,6 +2315,7 @@ public sealed partial class IslandCanvas : Control
 
         // ④ 应用榜（右下）：真实应用图标 + 名称 + 数值，右上角「CPU / 内存」切换排序依据。
         //    对齐 BrimDeck 监控页右区。电池信息挪到速度卡底部（那里本来就有"网络"这类信息位）。
+        ProcessCardRect = SafeRect(x2, y2, cardW, botH);
         cy = Card(x2, y2, botH, ProcessListByMemory ? "占用最高 · 内存" : "占用最高 · CPU", Glyph.Ping, pal.Accent);
 
         // 右上角：CPU / 内存 分段切换
@@ -2329,10 +2334,10 @@ public sealed partial class IslandCanvas : Control
             ProcessSortButton = SafeRect(sx2, sy2, sw, 20);
         }
 
-        // 榜体：图标 + 名称 + 右侧数值
-        var top = s?.TopProcessesByMem;
-        var list = ProcessListByMemory ? (s?.TopProcessesByMem ?? System.Array.Empty<Island.Core.Monitoring.TopProcess>())
-                                       : (s?.TopProcesses ?? System.Array.Empty<Island.Core.Monitoring.TopProcess>());
+        // 榜体：图标 + 名称 + 右侧数值（悬停时冻结行序、数值照常更新）
+        var rawList = ProcessListByMemory ? (s?.TopProcessesByMem ?? System.Array.Empty<Island.Core.Monitoring.TopProcess>())
+                                          : (s?.TopProcesses ?? System.Array.Empty<Island.Core.Monitoring.TopProcess>());
+        var list = _procFreezer.Apply(rawList, frozen: HoverProcessCard, sortKey: ProcessListByMemory ? "mem" : "cpu");
         int rows = Math.Min(list.Length, 5);   // 数组用 Length：.Count 是 LINQ 扩展方法（方法组）
         for (int i = 0; i < rows; i++)
         {
@@ -2388,6 +2393,14 @@ public sealed partial class IslandCanvas : Control
                 var ok = RenderKit.Text("读数正常", 9, pal.TextTertiary);
                 dc.DrawText(ok, new Point(r.X + pad, sy));
             }
+        }
+        if (MonitorPaused)
+        {
+            var pt = RenderKit.Text("已暂停", 9.5, pal.Accent, true);
+            double pw = pt.WidthIncludingTrailingWhitespace + 12;
+            var pr = SafeRect(r.Right - pad - pw, y0 - 20, pw, 16);
+            dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.92), RenderKit.PenOf(pal.Accent, 0.9, 0.7), new RoundedRect(pr, 8));
+            dc.DrawText(pt, new Point(pr.X + 6, pr.Y + 2));
         }
     }
 

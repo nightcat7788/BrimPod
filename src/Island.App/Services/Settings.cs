@@ -65,6 +65,8 @@ public sealed class Settings : IDisposable
     public bool AiQuotaNestedRings { get; set; } = true;
     public bool AiQuotaRingLetters { get; set; } = true;
     public string AiQuotaCustomPricesJson { get; set; } = "";
+    /// <summary>允许本地 AI 客户端通过 `--mcp` 只读查询硬件状态、AI 额度汇总与近期告警（默认关闭）。</summary>
+    public bool McpEnabled { get; set; } = false;
 
     /// <summary>当前应用语义化版本号（从程序集 InformationalVersion 读取，避免手写版本号漂移）。</summary>
     public static string AppVersion { get; } = ReadAppVersion();
@@ -297,6 +299,7 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(AiQuotaNestedRings), out bool aiNested)) AiQuotaNestedRings = aiNested;
         if (TryReadField(root, nameof(AiQuotaRingLetters), out bool aiLetters)) AiQuotaRingLetters = aiLetters;
         if (TryReadField(root, nameof(AiQuotaCustomPricesJson), out string aiPrices)) AiQuotaCustomPricesJson = aiPrices;
+        if (TryReadField(root, nameof(McpEnabled), out bool mcpEnabled)) McpEnabled = mcpEnabled;
 
         // 一次性平滑迁移：对齐悬浮圆角信息胶囊（03:08 [C]% [M]% [G]% [D]% │ [C]° [G]° [B]% │ ↓ ↑），
         // 仅在未手动固定视图时迁移，避免覆盖用户明确锁定的视图选择。

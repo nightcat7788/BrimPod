@@ -750,6 +750,25 @@ public sealed class SettingsWindow : Window
             v => { _settings.BatteryAlertThreshold = int.Parse(v); _settings.RequestSave(); }), last: true));
         panel.Children.Add(monitor);
 
+        var mcp = Card("本地 AI 访问（MCP 只读）");
+        mcp.Add(ToggleRow("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", _settings.McpEnabled,
+            v => { _settings.McpEnabled = v; _settings.RequestSave(); }));
+        var mcpBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        string exePath = Environment.ProcessPath ?? "Island.App.exe";
+        var copyCfgBtn = GhostLink("复制 MCP 配置", () =>
+        {
+            try { Clipboard.SetText(McpReadOnlyServer.BuildClientConfigJson(exePath)); } catch { }
+        });
+        copyCfgBtn.Margin = new Thickness(0, 0, 8, 0);
+        var copyPromptBtn = GhostLink("复制 AI 配置指令", () =>
+        {
+            try { Clipboard.SetText(McpReadOnlyServer.BuildAiSetupPrompt(exePath, I18n.Current)); } catch { }
+        });
+        mcpBtns.Children.Add(copyCfgBtn);
+        mcpBtns.Children.Add(copyPromptBtn);
+        mcp.Add(Row("快捷接入", mcpBtns, last: true));
+        panel.Children.Add(mcp);
+
         var hotkeys = Card("全局快捷键与手势速查");
         hotkeys.Add(Hint("Ctrl + Alt + Space：展开 / 收起灵动岛\n"
             + "Ctrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\n"

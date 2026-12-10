@@ -254,3 +254,40 @@ public sealed class HardwareProbeGuard
     }
 }
 
+/// <summary>
+/// 传感器短暂缺测保持器（借鉴 Argus 3 秒缺测防抖）：
+/// 单次采样偶尔读不到温度（如 AMD Ryzen Tctl/CCD 或 IOHID 瞬时抖动）时，在 HoldWindow（默认 3 秒）内
+/// 沿用上次有效读数；超过窗口仍缺测则返回 null（界面显示 "—"，绝不伪造 0°）。
+/// </summary>
+public sealed class ThermalHoldFilter
+{
+    public static readonly TimeSpan DefaultHoldWindow = TimeSpan.FromSeconds(3);
+    private readonly TimeSpan _holdWindow;
+    private double? _lastValid;
+    private DateTime _lastValidAt = DateTime.MinValue;
+
+    public ThermalHoldFilter(TimeSpan? holdWindow = null)
+        => _holdWindow = holdWindow ?? DefaultHoldWindow;
+
+    public double? Update(double? rawCelsius, DateTime nowUtc)
+    {
+        if (ThermalSensorGuard.IsValidTemp(rawCelsius))
+        {
+            _lastValid = rawCelsius;
+            _lastValidAt = nowUtc;
+            return rawCelsius;
+        }
+        if (_lastValid is not null && nowUtc >= _lastValidAt && nowUtc - _lastValidAt <= _holdWindow)
+            return _lastValid;
+        _lastValid = null;
+        return null;
+    }
+
+    public void Reset()
+    {
+        _lastValid = null;
+        _lastValidAt = DateTime.MinValue;
+    }
+}
+
+

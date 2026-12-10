@@ -154,6 +154,9 @@ public sealed class MacSampler : ISampler
     private DateTime _tempChecked = DateTime.MinValue;
     private string? _thermalProbePath;
     private string _tempError = "";
+    private readonly ThermalHoldFilter _cpuHold = new();
+    private readonly ThermalHoldFilter _gpuHold = new();
+    private readonly ThermalHoldFilter _ssdHold = new();
 
     /// <summary>
     /// 读一次温度（<c>CPU=.. GPU=.. SSD=..</c>）。失败返回 null。
@@ -211,10 +214,11 @@ public sealed class MacSampler : ISampler
                 }
             }
             string line = QueryThermalDaemon(_thermalProbePath) ?? "";
-            // 解析 "CPU=48.4 GPU=60.1 SSD=32.0"
-            double? cpu = ParseTempField(line, "CPU=");
-            double? gpu = ParseTempField(line, "GPU=");
-            double? ssd = ParseTempField(line, "SSD=");
+            // 解析 "CPU=48.4 GPU=60.1 SSD=32.0"，并经过 3 秒短暂缺测保持防闪烁
+            var nowUtc = DateTime.UtcNow;
+            double? cpu = _cpuHold.Update(ParseTempField(line, "CPU="), nowUtc);
+            double? gpu = _gpuHold.Update(ParseTempField(line, "GPU="), nowUtc);
+            double? ssd = _ssdHold.Update(ParseTempField(line, "SSD="), nowUtc);
             if (cpu is not null || gpu is not null || ssd is not null)
             {
                 _temps = new Temps(

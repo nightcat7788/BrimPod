@@ -485,6 +485,27 @@ public sealed class MacSettingsWindow : Window
         stack.Children.Add(_aiSectionBorder);
         stack.Children.Add(Section("交互与行为", behavior));
         stack.Children.Add(Section("剪贴板与天气", content));
+
+        // 本地 AI 访问（只读 MCP，默认关闭）
+        var mcpPanel = new StackPanel { Spacing = 8 };
+        mcpPanel.Children.Add(Row("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", Switch(settings.McpEnabled, v => { settings.McpEnabled = v; settings.RequestSave(); })));
+        var mcpBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        string macExePath = Environment.ProcessPath ?? "/Applications/BrimPod.app/Contents/MacOS/Island.Avalonia";
+        var copyMcpCfg = new Button { Content = I18n.T("复制 MCP 配置") };
+        copyMcpCfg.Click += async (_, _) =>
+        {
+            try { if (Clipboard is not null) await Clipboard.SetTextAsync(McpReadOnlyServer.BuildClientConfigJson(macExePath)); } catch { }
+        };
+        var copyMcpPrompt = new Button { Content = I18n.T("复制 AI 配置指令") };
+        copyMcpPrompt.Click += async (_, _) =>
+        {
+            try { if (Clipboard is not null) await Clipboard.SetTextAsync(McpReadOnlyServer.BuildAiSetupPrompt(macExePath, I18n.Current)); } catch { }
+        };
+        mcpBtns.Children.Add(copyMcpCfg);
+        mcpBtns.Children.Add(copyMcpPrompt);
+        mcpPanel.Children.Add(mcpBtns);
+        stack.Children.Add(Section("本地 AI 访问（MCP 只读）", mcpPanel));
+
         stack.Children.Add(Section("全局快捷键与手势", hotkeys));
 
         // 版本与按需更新检测（与 Windows 版共享 UpdateChecker）

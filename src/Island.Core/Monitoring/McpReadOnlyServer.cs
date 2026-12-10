@@ -1,0 +1,411 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace Island.Core.Monitoring;
+
+/// <summary>
+/// 极简只读本地 MCP 快照数据结构（严禁包含任何凭据、Cookie、Token、剪贴板、命令行、文件路径或窗口标题）。
+/// 由主进程在 McpEnabled=true 时节流落盘到 %LOCALAPPDATA%\MyIsland\mcp-state.json，供 `--mcp` 只读读取。
+/// </summary>
+public sealed class McpStateSnapshot
+{
+    public McpHardwareStatus? Hardware { get; set; }
+    public List<McpAiToolQuota> AiQuotas { get; set; } = new();
+    public List<McpAlertRecord> RecentAlerts { get; set; } = new();
+}
+
+public sealed class McpHardwareStatus
+{
+    public DateTime TimestampUtc { get; set; }
+    public double CpuUsagePct { get; set; }
+    public double MemoryUsagePct { get; set; }
+    public double MemoryUsedGB { get; set; }
+    public double MemoryTotalGB { get; set; }
+    public double GpuUsagePct { get; set; }
+    public double? CpuTempC { get; set; }
+    public double? GpuTempC { get; set; }
+    public double? SsdTempC { get; set; }
+    public double? BatteryPct { get; set; }
+    public bool BatteryOnExternalPower { get; set; }
+    public double DownloadBps { get; set; }
+    public double UploadBps { get; set; }
+    public double UptimeHours { get; set; }
+}
+
+public sealed class McpAiQuotaWindow
+{
+    public string Label { get; set; } = "";
+    public double UsedPct { get; set; }
+    public string ResetsAt { get; set; } = "";
+}
+
+public sealed class McpAiToolQuota
+{
+    public string ToolId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public long TodayTokens { get; set; }
+    public double TodayCostUsd { get; set; }
+    public long MonthTokens { get; set; }
+    public double MonthCostUsd { get; set; }
+    public List<McpAiQuotaWindow> Windows { get; set; } = new();
+}
+
+public sealed class McpAlertProcess
+{
+    public string Name { get; set; } = "";
+    public double CpuPct { get; set; }
+}
+
+public sealed class McpAlertRecord
+{
+    public DateTime TimestampUtc { get; set; }
+    public string Kind { get; set; } = "";
+    public double Value { get; set; }
+    public double Threshold { get; set; }
+    public List<McpAlertProcess> TopProcesses { get; set; } = new();
+}
+
+/// <summary>
+/// 只读 MCP 状态与最近告警环形缓冲（最多保留 20 条，原子写入，macOS/Linux 0600 权限）。
+/// </summary>
+public static class McpStateStore
+{
+    public const int MaxAlerts = 20;
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = false,
+    };
+
+    private static readonly object Gate = new();
+
+    public static string DefaultFilePath()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(local)) local = Path.GetTempPath();
+        return Path.Combine(local, "MyIsland", "mcp-state.json");
+    }
+
+    public static McpStateSnapshot? Load(string? filePath = null)
+    {
+        string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+        try
+        {
+            if (!File.Exists(path)) return null;
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize<McpStateSnapshot>(json, JsonOpts);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void Save(McpStateSnapshot state, string? filePath = null)
+    {
+        string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+        lock (Gate)
+        {
+            try
+            {
+                if (state.RecentAlerts.Count > MaxAlerts)
+                    state.RecentAlerts.RemoveRange(0, state.RecentAlerts.Count - MaxAlerts);
+
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tmp = path + ".tmp." + Environment.ProcessId;
+                string json = JsonSerializer.Serialize(state, JsonOpts);
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                if (!OperatingSystem.IsWindows())
+                {
+                    try { File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+                }
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    public static McpHardwareStatus FromMonitor(MonitorSnapshot s, double? cpuTempOverride = null, double? gpuTempOverride = null, double? ssdTempOverride = null) => new()
+    {
+        TimestampUtc = s.Timestamp.ToUniversalTime(),
+        CpuUsagePct = Math.Round(s.CpuUsage, 1),
+        MemoryUsagePct = Math.Round(s.MemoryUsagePercent, 1),
+        MemoryUsedGB = Math.Round(s.MemoryUsedGB, 2),
+        MemoryTotalGB = Math.Round(s.MemoryTotalGB, 2),
+        GpuUsagePct = Math.Round(s.GpuUsage, 1),
+        CpuTempC = RoundOpt(cpuTempOverride ?? s.CpuTemp),
+        GpuTempC = RoundOpt(gpuTempOverride ?? s.GpuTemp),
+        SsdTempC = RoundOpt(ssdTempOverride ?? s.SsdTemp),
+        BatteryPct = RoundOpt(s.BatteryPercent),
+        BatteryOnExternalPower = s.BatteryOnExternalPower,
+        DownloadBps = Math.Round(s.DownloadSpeed, 0),
+        UploadBps = Math.Round(s.UploadSpeed, 0),
+        UptimeHours = Math.Round(s.UptimeHours, 2),
+    };
+
+    public static List<McpAiToolQuota> FromAiQuotas(IReadOnlyList<QuotaColumnSnapshot>? snapshots)
+    {
+        var list = new List<McpAiToolQuota>();
+        if (snapshots is null) return list;
+        foreach (var snap in snapshots)
+        {
+            var item = new McpAiToolQuota
+            {
+                ToolId = snap.Config.QuotaSource != AiToolCatalog.None ? snap.Config.QuotaSource : snap.Config.StatsApp,
+                DisplayName = snap.Config.EffectiveName,
+                TodayTokens = snap.Usage?.TodayTotalTokens ?? 0,
+                TodayCostUsd = Math.Round(snap.Usage?.TodayCostUsd ?? 0, 4),
+                MonthTokens = snap.Usage?.MonthTokens ?? 0,
+                MonthCostUsd = Math.Round(snap.Usage?.MonthCostUsd ?? 0, 4),
+            };
+            if (snap.Windows is not null)
+            {
+                foreach (var w in snap.Windows)
+                {
+                    double? used = w.ComputeUsedPercent(snap.Config.TargetAmount);
+                    item.Windows.Add(new McpAiQuotaWindow
+                    {
+                        Label = string.IsNullOrWhiteSpace(w.Title) ? w.Key : w.Title,
+                        UsedPct = used is { } u ? Math.Round(u, 1) : 0,
+                        ResetsAt = w.ResetAt?.ToUniversalTime().ToString("O") ?? w.ResetText,
+                    });
+                }
+            }
+            list.Add(item);
+        }
+        return list;
+    }
+
+    public static McpAlertRecord FromAlert(AlertEvent ev, double threshold, TopProcess[]? topProcesses)
+    {
+        var rec = new McpAlertRecord
+        {
+            TimestampUtc = ev.At.ToUniversalTime(),
+            Kind = ev.Kind.ToString(),
+            Value = Math.Round(ev.Value, 1),
+            Threshold = Math.Round(threshold, 1),
+        };
+        if (topProcesses is not null)
+        {
+            foreach (var p in topProcesses.Take(3))
+            {
+                if (!string.IsNullOrWhiteSpace(p.Name))
+                    rec.TopProcesses.Add(new McpAlertProcess { Name = p.Name, CpuPct = Math.Round(p.CpuPercent, 1) });
+            }
+        }
+        return rec;
+    }
+
+    private static double? RoundOpt(double? v)
+        => v is { } x && double.IsFinite(x) ? Math.Round(x, 1) : null;
+}
+
+/// <summary>
+/// 零依赖本地只读 MCP（Model Context Protocol）JSON-RPC 2.0 Stdio 服务端。
+/// 仅在用户于设置中显式开启 McpEnabled 时响应工具调用，仅暴露 3 个脱敏只读工具。
+/// </summary>
+public static class McpReadOnlyServer
+{
+    public const string ProtocolVersion = "2024-11-05";
+
+    private static readonly JsonSerializerOptions OutJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = false,
+    };
+
+    public static int RunStdioLoop(Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)
+    {
+        try
+        {
+            Console.InputEncoding = new UTF8Encoding(false);
+            Console.OutputEncoding = new UTF8Encoding(false);
+        }
+        catch { }
+
+        string? line;
+        while ((line = Console.In.ReadLine()) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            string? response = HandleRequestLine(line, isEnabled, loadState);
+            if (response is not null)
+            {
+                Console.Out.WriteLine(response);
+                Console.Out.Flush();
+            }
+        }
+        return 0;
+    }
+
+    public static string? HandleRequestLine(string line, Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(line);
+        }
+        catch
+        {
+            return ErrorJson(null, -32700, "Parse error");
+        }
+
+        if (root is not JsonObject obj)
+            return ErrorJson(null, -32600, "Invalid Request");
+
+        JsonNode? id = obj["id"]?.DeepClone();
+        string? method = obj["method"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(method))
+            return id is null ? null : ErrorJson(id, -32600, "Missing method");
+
+        // JSON-RPC notifications (no id) must not receive a response
+        if (method.StartsWith("notifications/", StringComparison.Ordinal) || id is null)
+            return null;
+
+        return method switch
+        {
+            "initialize" => OkJson(id, new JsonObject
+            {
+                ["protocolVersion"] = ProtocolVersion,
+                ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+                ["serverInfo"] = new JsonObject
+                {
+                    ["name"] = "brimpod",
+                    ["version"] = AiQuotaEngine.CoreVersionString,
+                },
+            }),
+            "ping" => OkJson(id, new JsonObject()),
+            "tools/list" => OkJson(id, BuildToolsList()),
+            "tools/call" => HandleToolCall(id, obj["params"] as JsonObject, isEnabled, loadState),
+            _ => ErrorJson(id, -32601, $"Method not found: {method}"),
+        };
+    }
+
+    private static JsonObject BuildToolsList()
+    {
+        static JsonObject Tool(string name, string desc) => new()
+        {
+            ["name"] = name,
+            ["description"] = desc,
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject(),
+                ["additionalProperties"] = false,
+            },
+            ["annotations"] = new JsonObject
+            {
+                ["readOnlyHint"] = true,
+                ["destructiveHint"] = false,
+                ["idempotentHint"] = true,
+                ["openWorldHint"] = false,
+            },
+        };
+
+        return new JsonObject
+        {
+            ["tools"] = new JsonArray
+            {
+                Tool("get_hardware_status", "Read latest BrimPod hardware snapshot (CPU, RAM, GPU, temperatures, battery, network speed, uptime). Read-only."),
+                Tool("get_ai_quota_summary", "Read latest BrimPod AI developer quota usage and local token/cost totals (sanitized metadata only, no keys or prompts). Read-only."),
+                Tool("get_recent_alerts", "Read recent BrimPod high-temperature and low-battery alerts with top process names. Read-only."),
+            },
+        };
+    }
+
+    private static string HandleToolCall(JsonNode id, JsonObject? @params, Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)
+    {
+        if (!isEnabled())
+            return ErrorJson(id, -32001, "MCP read-only access is disabled in BrimPod Settings.");
+
+        string toolName = @params?["name"]?.GetValue<string>() ?? "";
+        var state = loadState() ?? new McpStateSnapshot();
+
+        object? payload = toolName switch
+        {
+            "get_hardware_status" => state.Hardware is not null
+                ? state.Hardware
+                : new { status = "unavailable", hint = "Ensure BrimPod is running with MCP enabled." },
+            "get_ai_quota_summary" => new { tools = state.AiQuotas },
+            "get_recent_alerts" => new { alerts = state.RecentAlerts },
+            _ => null,
+        };
+
+        if (payload is null)
+            return ErrorJson(id, -32602, $"Unknown tool: {toolName}");
+
+        string text = JsonSerializer.Serialize(payload, OutJson);
+        return OkJson(id, new JsonObject
+        {
+            ["content"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = text,
+                },
+            },
+        });
+    }
+
+    private static string OkJson(JsonNode id, JsonNode result)
+    {
+        var resp = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["result"] = result,
+        };
+        return resp.ToJsonString();
+    }
+
+    private static string ErrorJson(JsonNode? id, int code, string message)
+    {
+        var resp = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["error"] = new JsonObject
+            {
+                ["code"] = code,
+                ["message"] = message,
+            },
+        };
+        return resp.ToJsonString();
+    }
+
+    /// <summary>生成可直接粘贴进 Claude Desktop / Cursor / Antigravity MCP 配置的 JSON。</summary>
+    public static string BuildClientConfigJson(string exePath)
+    {
+        var obj = new JsonObject
+        {
+            ["mcpServers"] = new JsonObject
+            {
+                ["brimpod"] = new JsonObject
+                {
+                    ["command"] = exePath,
+                    ["args"] = new JsonArray("--mcp"),
+                },
+            },
+        };
+        return obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// <summary>生成发给 AI 编程助手的一句话自动配置指令。</summary>
+    public static string BuildAiSetupPrompt(string exePath, AppLanguage lang) => lang switch
+    {
+        AppLanguage.En => $"Please add a read-only local MCP server named \"brimpod\" to my MCP configuration with command \"{exePath}\" and args [\"--mcp\"].",
+        AppLanguage.Ja => $"MCP 設定に読み取り専用ローカル MCP サーバー \"brimpod\" を追加してください。command は \"{exePath}\"、args は [\"--mcp\"] です。",
+        AppLanguage.ZhTw => $"請在我的 MCP 設定中新增名為 \"brimpod\" 的唯讀本機 MCP 伺服器，command 為 \"{exePath}\"，args 為 [\"--mcp\"]。",
+        _ => $"请在我的 MCP 配置中添加名为 \"brimpod\" 的只读本地 MCP 服务器，command 为 \"{exePath}\"，args 为 [\"--mcp\"]。",
+    };
+}
