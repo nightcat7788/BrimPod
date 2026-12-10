@@ -507,6 +507,25 @@ public partial class App : Application
                 exitCode = err is null ? 0 : 1;
                 return true;
             }
+            if (args[i].Equals("--init-language", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                string picked = Island.Core.Monitoring.I18n.NormalizeSettingCode(args[i + 1]);
+                if (picked != "auto")
+                {
+                    try
+                    {
+                        using var s = Settings.Load();
+                        if (Island.Core.Monitoring.I18n.NormalizeSettingCode(s.Language) == "auto"
+                            && Island.Core.Monitoring.I18n.ResolveSetting(picked) != Island.Core.Monitoring.I18n.ResolveCulture(System.Globalization.CultureInfo.CurrentUICulture))
+                        {
+                            s.Language = picked;
+                            s.Save();
+                        }
+                    }
+                    catch { exitCode = 1; }
+                }
+                return true;
+            }
             if (args[i].Equals("--set-startup-mode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 string modeStr = args[i + 1].Trim().ToLowerInvariant();

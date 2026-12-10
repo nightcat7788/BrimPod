@@ -66,10 +66,60 @@ internal static class I18nTests
                 Settings.DirectoryOverride = prevOverride;
                 try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
+
+            check("I18n: NormalizeSettingCode 兼容 Inno Setup 下划线语言代码",
+                I18n.NormalizeSettingCode("zh_CN") == "zh-CN"
+                && I18n.NormalizeSettingCode("zh_TW") == "zh-TW"
+                && I18n.NormalizeSettingCode("en") == "en"
+                && I18n.NormalizeSettingCode("ja") == "ja");
+
+            string? repoRoot = FindRepoRoot();
+            check("Installer: MyIsland.iss 完整收录简中/英文/日文/繁中四语种与 .isl 语言文件",
+                repoRoot is not null
+                && VerifyInstallerLanguages(repoRoot));
         }
         finally
         {
             I18n.SetLanguage("auto");
         }
+    }
+
+    private static string? FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Island.sln")))
+                return dir.FullName;
+        }
+        return null;
+    }
+
+    private static bool VerifyInstallerLanguages(string repoRoot)
+    {
+        string issPath = Path.Combine(repoRoot, "installer", "MyIsland.iss");
+        string zhCnPath = Path.Combine(repoRoot, "installer", "Languages", "ChineseSimplified.isl");
+        string zhTwPath = Path.Combine(repoRoot, "installer", "Languages", "ChineseTraditional.isl");
+        if (!File.Exists(issPath) || !File.Exists(zhCnPath) || !File.Exists(zhTwPath))
+            return false;
+
+        string iss = File.ReadAllText(issPath);
+        string zhCn = File.ReadAllText(zhCnPath);
+        string zhTw = File.ReadAllText(zhTwPath);
+        return iss.Contains("Name: \"zh_CN\"", StringComparison.Ordinal)
+            && iss.Contains("Name: \"en\"", StringComparison.Ordinal)
+            && iss.Contains("Name: \"ja\"", StringComparison.Ordinal)
+            && iss.Contains("Name: \"zh_TW\"", StringComparison.Ordinal)
+            && iss.Contains("zh_CN.AdminAutoStart=", StringComparison.Ordinal)
+            && iss.Contains("zh_TW.AdminAutoStart=", StringComparison.Ordinal)
+            && iss.Contains("zh_CN.LaunchNow=", StringComparison.Ordinal)
+            && iss.Contains("zh_TW.LaunchNow=", StringComparison.Ordinal)
+            && iss.Contains("UsePreviousPrivileges=no", StringComparison.Ordinal)
+            && iss.Contains("DisableDirPage=no", StringComparison.Ordinal)
+            && iss.Contains("OldUserDir :=", StringComparison.Ordinal)
+            && zhCn.Contains("LanguageID=$0804", StringComparison.OrdinalIgnoreCase)
+            && zhCn.Contains("SelectLanguageTitle=", StringComparison.Ordinal)
+            && zhTw.Contains("LanguageID=$0404", StringComparison.OrdinalIgnoreCase)
+            && zhTw.Contains("SelectLanguageTitle=", StringComparison.Ordinal);
     }
 }

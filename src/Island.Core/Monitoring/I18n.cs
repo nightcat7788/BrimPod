@@ -52,7 +52,7 @@ public static class I18n
     public static string NormalizeSettingCode(string? code)
     {
         if (string.IsNullOrWhiteSpace(code)) return "auto";
-        string c = code.Trim();
+        string c = code.Trim().Replace('_', '-');
         if (c.Equals("auto", StringComparison.OrdinalIgnoreCase)) return "auto";
         if (c.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) || c.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase)) return "zh-CN";
         if (c.Equals("zh-TW", StringComparison.OrdinalIgnoreCase) || c.Equals("zh-HK", StringComparison.OrdinalIgnoreCase) || c.Equals("zh-Hant", StringComparison.OrdinalIgnoreCase)) return "zh-TW";

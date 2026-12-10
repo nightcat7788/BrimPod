@@ -2,6 +2,13 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.2]
+
+### Windows 安装包四语种支持与旧版 MyIsland 升级修复
+- **Windows 安装向导补齐简繁中文**：内置完整 UTF-8 BOM 的 `ChineseSimplified.isl`（`$0804`）与 `ChineseTraditional.isl`（`$0404`）语言文件，安装程序现原生支持 **简体中文 / 繁體中文 / English / 日本語** 四语种并按系统区域自动预选；新增 `--init-language` 首次语言联动，使交互安装所选语言与首次启动语言保持一致。
+- **修复旧版 MyIsland 1.3.x 升级报错（`unins000.exe 拒绝访问`）**：在 `MyIsland.iss` 中设置 `UsePreviousPrivileges=no` 与 `DisableDirPage=no`，阻止 Inno Setup 因旧版 `HKCU` 卸载记录静默降级为非管理员模式并覆写旧版管理员锁定的 `%LOCALAPPDATA%\Programs\MyIsland`；同时补齐管理员与非管理员双模式下的旧目录自动迁移逻辑（分别迁至 `C:\Program Files\BrimPod` 与 `%LOCALAPPDATA%\Programs\BrimPod`，保留 `%LOCALAPPDATA%\MyIsland\settings.json` 配置）。
+- **回归测试补强**：`I18nTests` 新增四语种安装包完整性、下划线语言码归一与旧版升级防降级配置断言（全量 **348 条**断言通过）。
+
 ## [1.5.1]
 
 ### 安全加固、常驻资源优化与本地统计修复（Windows & macOS）

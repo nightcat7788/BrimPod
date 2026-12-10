@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.5.1"
+#define MyAppVersion "1.5.2"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "Island.App.exe"
 
@@ -22,6 +22,8 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog commandline
+UsePreviousPrivileges=no
+DisableDirPage=no
 OutputDir=dist
 OutputBaseFilename=BrimPod-Setup-{#MyAppVersion}
 Compression=lzma2/max
@@ -33,20 +35,31 @@ CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=no
 Uninstallable=yes
+LanguageDetectionMethod=locale
 
 [Languages]
+Name: "zh_CN"; MessagesFile: "compiler:Default.isl,Languages\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "zh_TW"; MessagesFile: "compiler:Default.isl,Languages\ChineseTraditional.isl"
 
 [CustomMessages]
+zh_CN.AdminAutoStart=开机以管理员权限自动启动（免 UAC 弹窗，启用 CPU 温度传感器）
 en.AdminAutoStart=Launch as Administrator at Windows login (skip UAC, enable CPU temp sensors)
 ja.AdminAutoStart=Windows ログイン時に管理者権限で自動起動（UAC なし・CPU 温度センサー有効化）
+zh_TW.AdminAutoStart=開機以系統管理員權限自動啟動（免 UAC 彈窗，啟用 CPU 溫度感測器）
+zh_CN.DesktopShortcut=创建桌面快捷方式(&D)
 en.DesktopShortcut=Create a &desktop shortcut
 ja.DesktopShortcut=デスクトップにショートカットを作成(&D)
+zh_TW.DesktopShortcut=建立桌面捷徑(&D)
+zh_CN.LaunchNow=立即启动 {#MyAppName}（管理员模式）
 en.LaunchNow=Launch {#MyAppName} now (Administrator)
 ja.LaunchNow=今すぐ {#MyAppName} を起動（管理者モード）
+zh_TW.LaunchNow=立即啟動 {#MyAppName}（系統管理員模式）
+zh_CN.LaunchNowUser=立即启动 {#MyAppName}
 en.LaunchNowUser=Launch {#MyAppName} now
 ja.LaunchNowUser=今すぐ {#MyAppName} を起動
+zh_TW.LaunchNowUser=立即啟動 {#MyAppName}
 
 [Files]
 Source: "..\publish\win-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "inpout*.dll,*.pdb,LhmProbe*.exe,LhmProbe*.dll"
@@ -63,6 +76,7 @@ Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
 [Run]
 Filename: "icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-admin-autostart"; Flags: runhidden runascurrentuser waituntilterminated; Tasks: adminautostart
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--init-language {language}"; Flags: runhidden waituntilterminated; Check: not WizardSilent
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent; Check: not IsAdminInstallMode
 
@@ -78,15 +92,24 @@ Type: dirifempty; Name: "{app}"
 [Code]
 procedure InitializeWizard();
 var
-  CurLower, LocalPrefix, OldPfDir: String;
+  CurLower, LocalPrefix, CommonPfPrefix, OldUserDir, OldPfDir: String;
 begin
-  { Migrate legacy MyIsland install paths (both %LOCALAPPDATA%\Programs\MyIsland and C:\Program Files\MyIsland) to C:\Program Files\BrimPod }
+  CurLower := LowerCase(RemoveBackslashUnlessRoot(WizardForm.DirEdit.Text));
+  LocalPrefix := LowerCase(ExpandConstant('{localappdata}'));
+  CommonPfPrefix := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf}')));
+  OldUserDir := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\Programs\MyIsland')));
+  OldPfDir := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf}\MyIsland')));
+
   if IsAdminInstallMode then
   begin
-    CurLower := LowerCase(RemoveBackslashUnlessRoot(WizardForm.DirEdit.Text));
-    LocalPrefix := LowerCase(ExpandConstant('{localappdata}'));
-    OldPfDir := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{autopf}\MyIsland')));
+    { Admin mode: migrate legacy %LOCALAPPDATA% or Program Files\MyIsland paths to C:\Program Files\BrimPod }
     if ((LocalPrefix <> '') and (Pos(LocalPrefix, CurLower) = 1)) or (CurLower = OldPfDir) then
+      WizardForm.DirEdit.Text := ExpandConstant('{autopf}\{#MyAppName}');
+  end
+  else
+  begin
+    { Current-user mode: migrate legacy admin-ACL-locked MyIsland path or Program Files path to %LOCALAPPDATA%\Programs\BrimPod }
+    if (CurLower = OldUserDir) or (CurLower = OldPfDir) or ((CommonPfPrefix <> '') and (Pos(CommonPfPrefix, CurLower) = 1)) then
       WizardForm.DirEdit.Text := ExpandConstant('{autopf}\{#MyAppName}');
   end;
 end;
