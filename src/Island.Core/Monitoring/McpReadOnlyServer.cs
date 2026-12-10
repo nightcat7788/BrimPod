@@ -152,6 +152,41 @@ public static class McpStateStore
         UptimeHours = Math.Round(s.UptimeHours, 2),
     };
 
+    /// <summary>
+    /// 将一轮按 UI 需求裁剪的采样合并进 MCP 快照。
+    /// MonitorSnapshot 的旧数值字段在未请求/读取失败时通常是 0，不能把这些默认值
+    /// 当成真实测量值覆盖上一份有效读数；有明确 Available 状态时才更新对应字段。
+    /// 温度由 ThermalHoldFilter/平台采样器单独表达不可用，因此继续保留本轮 null 语义。
+    /// </summary>
+    public static McpHardwareStatus MergeHardware(
+        McpHardwareStatus? previous,
+        MonitorSnapshot s,
+        double? cpuTempOverride = null,
+        double? gpuTempOverride = null,
+        double? ssdTempOverride = null)
+    {
+        var next = FromMonitor(s, cpuTempOverride, gpuTempOverride, ssdTempOverride);
+        if (previous is null) return next;
+
+        var status = s.Status;
+        if (!status.Cpu.HasValue) next.CpuUsagePct = previous.CpuUsagePct;
+        if (!status.Memory.HasValue)
+        {
+            next.MemoryUsagePct = previous.MemoryUsagePct;
+            next.MemoryUsedGB = previous.MemoryUsedGB;
+            next.MemoryTotalGB = previous.MemoryTotalGB;
+        }
+        if (!status.Gpu.HasValue) next.GpuUsagePct = previous.GpuUsagePct;
+        if (!status.NetDown.HasValue) next.DownloadBps = previous.DownloadBps;
+        if (!status.NetUp.HasValue) next.UploadBps = previous.UploadBps;
+        if (!status.Battery.HasValue)
+        {
+            next.BatteryPct = previous.BatteryPct;
+            next.BatteryOnExternalPower = previous.BatteryOnExternalPower;
+        }
+        return next;
+    }
+
     public static List<McpAiToolQuota> FromAiQuotas(IReadOnlyList<QuotaColumnSnapshot>? snapshots)
     {
         var list = new List<McpAiToolQuota>();
@@ -263,31 +298,44 @@ public static class McpReadOnlyServer
             return ErrorJson(null, -32600, "Invalid Request");
 
         JsonNode? id = obj["id"]?.DeepClone();
-        string? method = obj["method"]?.GetValue<string>();
-        if (string.IsNullOrEmpty(method))
-            return id is null ? null : ErrorJson(id, -32600, "Missing method");
-
-        // JSON-RPC notifications (no id) must not receive a response
-        if (method.StartsWith("notifications/", StringComparison.Ordinal) || id is null)
-            return null;
-
-        return method switch
+        try
         {
-            "initialize" => OkJson(id, new JsonObject
+            // GetValue<string>() 对数字/对象会抛异常；先验类型，避免一个坏请求杀掉 stdio 服务。
+            JsonNode? methodNode = obj["method"];
+            if (methodNode is null || methodNode.GetValueKind() != JsonValueKind.String)
+                return id is null ? null : ErrorJson(id, -32600, "Invalid method");
+            string? method = methodNode.GetValue<string>();
+            if (string.IsNullOrEmpty(method))
+                return id is null ? null : ErrorJson(id, -32600, "Missing method");
+
+            // JSON-RPC notifications (no id) must not receive a response
+            if (method.StartsWith("notifications/", StringComparison.Ordinal) || id is null)
+                return null;
+
+            return method switch
             {
-                ["protocolVersion"] = ProtocolVersion,
-                ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
-                ["serverInfo"] = new JsonObject
+                "initialize" => OkJson(id, new JsonObject
                 {
-                    ["name"] = "brimpod",
-                    ["version"] = AiQuotaEngine.CoreVersionString,
-                },
-            }),
-            "ping" => OkJson(id, new JsonObject()),
-            "tools/list" => OkJson(id, BuildToolsList()),
-            "tools/call" => HandleToolCall(id, obj["params"] as JsonObject, isEnabled, loadState),
-            _ => ErrorJson(id, -32601, $"Method not found: {method}"),
-        };
+                    ["protocolVersion"] = ProtocolVersion,
+                    ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+                    ["serverInfo"] = new JsonObject
+                    {
+                        ["name"] = "brimpod",
+                        ["version"] = AiQuotaEngine.CoreVersionString,
+                    },
+                }),
+                "ping" => OkJson(id, new JsonObject()),
+                "tools/list" => OkJson(id, BuildToolsList()),
+                "tools/call" => HandleToolCall(id, obj["params"] as JsonObject, isEnabled, loadState),
+                _ => ErrorJson(id, -32601, $"Method not found: {method}"),
+            };
+        }
+        catch (Exception)
+        {
+            // 单条请求的类型/序列化/状态读取异常不能终止整个 MCP 会话；
+            // notification 没有 id，仍严格遵守不回应的协议约定。
+            return id is null ? null : ErrorJson(id, -32603, "Internal error");
+        }
     }
 
     private static JsonObject BuildToolsList()
@@ -327,7 +375,10 @@ public static class McpReadOnlyServer
         if (!isEnabled())
             return ErrorJson(id, -32001, "MCP read-only access is disabled in BrimPod Settings.");
 
-        string toolName = @params?["name"]?.GetValue<string>() ?? "";
+        JsonNode? nameNode = @params?["name"];
+        if (nameNode is null || nameNode.GetValueKind() != JsonValueKind.String)
+            return ErrorJson(id, -32602, "Invalid tool name");
+        string toolName = nameNode.GetValue<string>();
         var state = loadState() ?? new McpStateSnapshot();
 
         object? payload = toolName switch

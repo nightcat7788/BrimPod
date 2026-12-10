@@ -222,6 +222,7 @@ public sealed class IslandWindow : Window
         // 展开态键盘快捷键（对齐 Windows 版）：Esc 关闭菜单或收起面板，数字键 1–6 直达页签
         KeyDown += (_, e) =>
         {
+            UpdateMonitorPause(e.KeyModifiers);
             if (!_expanded) return;
             if (e.Key == Key.Escape)
             {
@@ -245,6 +246,14 @@ public sealed class IslandWindow : Window
                 UserPickedPage(keyPage);
                 e.Handled = true;
             }
+        };
+
+        KeyUp += (_, e) =>
+        {
+            var modifiers = e.KeyModifiers;
+            // 某些平台在 Ctrl 的 KeyUp 事件里仍带回 Control 标志，显式清除。
+            if (e.Key is Key.LeftCtrl or Key.RightCtrl) modifiers &= ~KeyModifiers.Control;
+            UpdateMonitorPause(modifiers);
         };
 
         // 秒级心跳：仅在时钟胶囊（秒进环/秒数跳动）或展开态顶栏分钟变化时标脏，
@@ -310,12 +319,7 @@ public sealed class IslandWindow : Window
                 _canvas.HoverProcessCard = hoverProc;
                 _canvas.MarkDirty();
             }
-            bool ctrlPause = _expanded && _canvas.Page == "monitor" && e.KeyModifiers.HasFlag(KeyModifiers.Control);
-            if (_canvas.MonitorPaused != ctrlPause)
-            {
-                _canvas.MonitorPaused = ctrlPause;
-                _canvas.MarkDirty();
-            }
+            UpdateMonitorPause(e.KeyModifiers);
         };
         // 松开/移出不需要强制 flush：实时写入是"合并最新目标 + 写完自动续排"，最后一次一定会落地
         _canvas.PointerReleased += (_, e) =>
@@ -354,6 +358,7 @@ public sealed class IslandWindow : Window
             ArmHover(open: false); _canvas.PointerNear = false;
             ApplyHoverGrow(false);
             _canvas.EndScreenDrag();
+            ResetMonitorInteraction();
             if (_capsuleDragging)
             {
                 _capsuleDragging = false;
@@ -933,6 +938,22 @@ public sealed class IslandWindow : Window
     private int _pluginPolling;
     private int _frameTier = -1;
 
+    private void UpdateMonitorPause(KeyModifiers modifiers)
+    {
+        bool paused = _expanded && _canvas.Page == "monitor" && modifiers.HasFlag(KeyModifiers.Control);
+        if (_canvas.MonitorPaused == paused) return;
+        _canvas.MonitorPaused = paused;
+        _canvas.MarkDirty();
+    }
+
+    private void ResetMonitorInteraction()
+    {
+        bool dirty = _canvas.HoverProcessCard || _canvas.MonitorPaused;
+        _canvas.HoverProcessCard = false;
+        _canvas.MonitorPaused = false;
+        if (dirty) _canvas.MarkDirty();
+    }
+
     private void ApplyPartUnderPointer(Point pos)
     {
         var pageId = Island.Core.Monitoring.MotionCoupling.PickExpandedPage(
@@ -1009,6 +1030,7 @@ public sealed class IslandWindow : Window
         if (_expanded == expanded) return;
         _expanded = expanded;
         _canvas.IsExpanded = expanded;
+        if (!expanded) ResetMonitorInteraction();
         // 展开/收起要重新设采样需求：展开监控页才需要进程榜 / GPU / 频率，
         // 收起后就不该继续采（按需采样，省 ioreg 子进程和 DDC 总线占用）。
         // 之前漏了这里 → 展开监控页时需求还是 Collapsed（无 Processes）→ 应用榜永远是空的。
@@ -1099,6 +1121,10 @@ public sealed class IslandWindow : Window
             : view == "pet"
             ? Island.Core.Monitoring.SamplerDemand.Temperatures
             : Island.Core.Monitoring.SamplerDemand.None;
+        // MCP 是独立消费者：即使用户停留在媒体/AI 页，也要继续采集硬件快照；
+        // 否则 None 会让 MacSampler 完全不发 Snapshot，MCP 只能返回旧数据。
+        if (_settings.McpEnabled)
+            d |= Island.Core.Monitoring.SamplerDemand.Combo;
         _sampler.SetDemand(d);
 
         // 应用榜图标：监控页可见时后台取一次（app-icon 探针）。
@@ -1270,6 +1296,7 @@ public sealed class IslandWindow : Window
     private void UserPickedPage(string page)
     {
         _canvas.Page = page;
+        if (page != "monitor") ResetMonitorInteraction();
         UpdateDemand();
         UpdateExpandHeight();
         _canvas.MarkDirty();
@@ -1281,6 +1308,7 @@ public sealed class IslandWindow : Window
     private readonly AlertEvaluator _alertEvaluator = new();
     private readonly List<McpAlertRecord> _mcpAlerts = new(McpStateStore.MaxAlerts + 2);
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
+    private McpHardwareStatus? _lastMcpHardware;
 
     private void MaybePersistMcpState(MonitorSnapshot s, bool force)
     {
@@ -1289,7 +1317,8 @@ public sealed class IslandWindow : Window
         if (!force && (nowUtc - _lastMcpSaveUtc).TotalSeconds < 5) return;
         _lastMcpSaveUtc = nowUtc;
 
-        var hw = McpStateStore.FromMonitor(s);
+        var hw = McpStateStore.MergeHardware(_lastMcpHardware, s);
+        _lastMcpHardware = hw;
         var ai = McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
         var alertsCopy = new List<McpAlertRecord>(_mcpAlerts);
         _ = Task.Run(() => McpStateStore.Save(new McpStateSnapshot
@@ -2669,6 +2698,13 @@ public sealed class IslandWindow : Window
                 SetHideFullscreen = on => { _hideFullscreen = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideFullscreen = on); },
                 SetClickThrough = on => { _clickThrough = on; ApplyClickThrough(); UpdateSetting(s => s.ClickThrough = on); },
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
+                McpChanged = () =>
+                {
+                    // 设置窗口与主窗口共用 _settings；立即重算需求，避免停在 None 视图时
+                    // 必须再切一次视图才会开始/停止 MCP 采样。
+                    try { UpdateDemand(); }
+                    catch (Exception ex) { Console.Error.WriteLine($"[mcp] demand update: {ex.Message}"); }
+                },
                 AiQuota = _aiQuota,
                 AiSecrets = _aiSecrets,
                 ApplyAiQuotaConfig = () => { _settings.RequestSave(); ApplyMacAiQuotaConfig(); },

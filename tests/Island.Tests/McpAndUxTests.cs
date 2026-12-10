@@ -12,6 +12,7 @@ internal static class McpAndUxTests
     {
         TestThermalHoldFilter(check);
         TestProcessOrderFreezer(check);
+        TestMcpHardwareMerge(check);
         TestMcpReadOnlyServer(check);
     }
 
@@ -67,6 +68,83 @@ internal static class McpAndUxTests
         var r4 = freezer.Apply(s2, frozen: false, sortKey: "cpu");
         check("ProcessOrderFreezer: 移开指针后恢复最新快照顺序",
             r4[0].Name == "dotnet" && r4[1].Name == "chrome");
+
+        var disappeared = new ProcessOrderFreezer();
+        disappeared.Apply(s1, frozen: false, sortKey: "cpu");
+        var replacement = disappeared.Apply(new[]
+        {
+            new TopProcess { Name = "new-app", CpuPercent = 50, MemoryMB = 100 },
+        }, frozen: true, sortKey: "cpu");
+        check("ProcessOrderFreezer: 冻结时淘汰消失进程并保留新榜单",
+            replacement.Length == 1 && replacement[0].Name == "new-app"
+            && replacement[0].CpuPercent == 50);
+
+        var reordered = disappeared.Apply(new[]
+        {
+            new TopProcess { Name = "other-app", CpuPercent = 60, MemoryMB = 200 },
+            new TopProcess { Name = "new-app", CpuPercent = 55, MemoryMB = 110 },
+        }, frozen: true, sortKey: "cpu");
+        check("ProcessOrderFreezer: 新进入的行后续也保持冻结顺序",
+            reordered.Length == 2 && reordered[0].Name == "new-app"
+            && reordered[1].Name == "other-app" && reordered[0].CpuPercent == 55);
+    }
+
+    private static void TestMcpHardwareMerge(Action<string, bool> check)
+    {
+        var previous = new McpHardwareStatus
+        {
+            CpuUsagePct = 42.5,
+            MemoryUsagePct = 61.5,
+            MemoryUsedGB = 9.75,
+            MemoryTotalGB = 16,
+            GpuUsagePct = 73.5,
+            DownloadBps = 1200,
+            UploadBps = 3400,
+            BatteryPct = 18,
+            BatteryOnExternalPower = false,
+        };
+        var partial = new MonitorSnapshot
+        {
+            Timestamp = new DateTime(2026, 12, 10, 12, 1, 0, DateTimeKind.Utc),
+            // 旧数值字段的默认值模拟“本轮未请求”，不能覆盖 previous。
+            Status = new ReadingStatus(),
+        };
+        var preserved = McpStateStore.MergeHardware(previous, partial);
+        check("MCP 快照合并: 未请求的 CPU/内存/GPU/网络/电池不清零",
+            preserved.CpuUsagePct == 42.5
+            && preserved.MemoryUsagePct == 61.5 && preserved.MemoryUsedGB == 9.75
+            && preserved.MemoryTotalGB == 16 && preserved.GpuUsagePct == 73.5
+            && preserved.DownloadBps == 1200 && preserved.UploadBps == 3400
+            && preserved.BatteryPct == 18 && !preserved.BatteryOnExternalPower);
+
+        var full = new MonitorSnapshot
+        {
+            Timestamp = new DateTime(2026, 12, 10, 12, 2, 0, DateTimeKind.Utc),
+            CpuUsage = 44.4,
+            MemoryUsagePercent = 62.4,
+            MemoryUsedGB = 10.25,
+            MemoryTotalGB = 16,
+            GpuUsage = 74.4,
+            DownloadSpeed = 2200,
+            UploadSpeed = 4400,
+            BatteryPercent = 19,
+            BatteryOnExternalPower = true,
+            Status = new ReadingStatus
+            {
+                Cpu = Reading<double>.Of(44.4),
+                Memory = Reading<double>.Of(62.4),
+                Gpu = Reading<double>.Of(74.4),
+                NetDown = Reading<double>.Of(2200),
+                NetUp = Reading<double>.Of(4400),
+                Battery = Reading<double>.Of(19),
+            },
+        };
+        var updated = McpStateStore.MergeHardware(previous, full);
+        check("MCP 快照合并: Available 读数仍按最新采样更新",
+            updated.CpuUsagePct == 44.4 && updated.MemoryUsagePct == 62.4
+            && updated.MemoryUsedGB == 10.25 && updated.GpuUsagePct == 74.4
+            && updated.DownloadBps == 2200 && updated.UploadBps == 4400
+            && updated.BatteryPct == 19 && updated.BatteryOnExternalPower);
     }
 
     private static void TestMcpReadOnlyServer(Action<string, bool> check)
@@ -145,6 +223,29 @@ internal static class McpAndUxTests
             () => true, () => sampleState);
         check("MCP: 未知或非只读工具名返回 -32602 错误",
             unknownResp is not null && unknownResp.Contains("-32602", StringComparison.Ordinal));
+
+        string? badMethodResp = McpReadOnlyServer.HandleRequestLine(
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":123}",
+            () => true, () => sampleState);
+        check("MCP: 非字符串 method 返回 -32600 而不抛出",
+            badMethodResp is not null && badMethodResp.Contains("-32600", StringComparison.Ordinal));
+
+        string? badNameResp = McpReadOnlyServer.HandleRequestLine(
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":123}}",
+            () => true, () => sampleState);
+        check("MCP: 非字符串工具名返回 -32602 而不抛出",
+            badNameResp is not null && badNameResp.Contains("-32602", StringComparison.Ordinal));
+
+        string? badNotificationResp = McpReadOnlyServer.HandleRequestLine(
+            "{\"jsonrpc\":\"2.0\",\"method\":123}",
+            () => true, () => sampleState);
+        check("MCP: 畸形 notification 仍不返回响应体", badNotificationResp is null);
+
+        string? stateFailureResp = McpReadOnlyServer.HandleRequestLine(
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"get_hardware_status\"}}",
+            () => true, () => throw new InvalidOperationException("test read failure"));
+        check("MCP: 单条状态读取异常返回 -32603 而不终止会话",
+            stateFailureResp is not null && stateFailureResp.Contains("-32603", StringComparison.Ordinal));
 
         string cfgJson = McpReadOnlyServer.BuildClientConfigJson(@"C:\Program Files\BrimPod\Island.App.exe");
         var cfgNode = JsonNode.Parse(cfgJson);

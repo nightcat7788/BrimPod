@@ -244,7 +244,6 @@ public sealed record TopProcess
 public sealed class ProcessOrderFreezer
 {
     private readonly List<string> _frozenKeys = new(8);
-    private readonly Dictionary<string, TopProcess> _lastByKey = new(8, StringComparer.OrdinalIgnoreCase);
     private string _lastSortKey = "";
 
     private static string KeyOf(TopProcess p)
@@ -262,26 +261,19 @@ public sealed class ProcessOrderFreezer
         {
             _lastSortKey = sortKey;
             _frozenKeys.Clear();
-            _lastByKey.Clear();
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in incoming)
-            {
-                string key = KeyOf(p);
-                if (_lastByKey.TryAdd(key, p))
-                    _frozenKeys.Add(key);
-            }
+                if (keys.Add(KeyOf(p))) _frozenKeys.Add(KeyOf(p));
             return incoming;
         }
 
         var freshByKey = new Dictionary<string, TopProcess>(incoming.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var p in incoming)
-        {
-            string key = KeyOf(p);
-            freshByKey[key] = p;
-            _lastByKey[key] = p;
-        }
+            freshByKey[KeyOf(p)] = p;
 
-        var result = new List<TopProcess>(Math.Max(_frozenKeys.Count, incoming.Length));
+        var result = new List<TopProcess>(incoming.Length);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 只保留仍存在于最新快照中的旧行；已退出/掉出榜单的进程不能用旧值补齐。
         foreach (string key in _frozenKeys)
         {
             if (freshByKey.TryGetValue(key, out var updated))
@@ -289,24 +281,19 @@ public sealed class ProcessOrderFreezer
                 result.Add(updated);
                 seen.Add(key);
             }
-            else if (_lastByKey.TryGetValue(key, out var cached))
-            {
-                result.Add(cached);
-                seen.Add(key);
-            }
         }
+        // 新进入榜单的进程追加到尾部，不能被旧缓存挤掉。
         foreach (var p in incoming)
-        {
-            if (result.Count >= incoming.Length) break;
             if (seen.Add(KeyOf(p))) result.Add(p);
-        }
+        // 新行也成为下一轮冻结顺序的一部分；消失的旧行则自然淘汰。
+        _frozenKeys.Clear();
+        foreach (var p in result) _frozenKeys.Add(KeyOf(p));
         return result.ToArray();
     }
 
     public void Reset()
     {
         _frozenKeys.Clear();
-        _lastByKey.Clear();
         _lastSortKey = "";
     }
 }

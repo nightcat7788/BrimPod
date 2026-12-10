@@ -786,13 +786,17 @@ public partial class IslandWindow : Window
         // 按需采样配额（仅在状态变化时下发，避免每帧跨线程锁竞争）
         var demand = IslandScheduling.SelectDemand(_expanded, _open.Value,
             expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex, compactView);
+        // MCP 是独立消费者：不能因当前胶囊/页签不显示 GPU、磁盘等读数，
+        // 就把这些字段以默认值写进共享快照。
+        if (_settings.McpEnabled) demand |= SamplerDemand.Combo;
         if (demand != _lastDemand)
         {
             _lastDemand = demand;
             _monitor.SetDemand(demand);
         }
 
-        bool thermalWanted = (_open.Value > 0.3 && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
+        bool thermalWanted = _settings.McpEnabled
+            || (_open.Value > 0.3 && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
             || (!_expanded && compactView is "dash" or "combo");
         if (_lastThermalWanted != (thermalWanted ? 1 : 0))
         {
@@ -1539,6 +1543,7 @@ public partial class IslandWindow : Window
     private readonly Island.Core.Monitoring.AlertEvaluator _alerts = new();
     private readonly List<Island.Core.Monitoring.McpAlertRecord> _mcpAlerts = new(Island.Core.Monitoring.McpStateStore.MaxAlerts + 2);
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
+    private Island.Core.Monitoring.McpHardwareStatus? _lastMcpHardware;
 
     private void MaybePersistMcpState(MonitorSnapshot? s, bool force)
     {
@@ -1548,7 +1553,9 @@ public partial class IslandWindow : Window
         _lastMcpSaveUtc = nowUtc;
 
         var th = _thermal.Current;
-        var hw = Island.Core.Monitoring.McpStateStore.FromMonitor(s, th?.CpuTemp, th?.GpuTemp, th?.SsdTemp);
+        var hw = Island.Core.Monitoring.McpStateStore.MergeHardware(
+            _lastMcpHardware, s, th?.CpuTemp, th?.GpuTemp, th?.SsdTemp);
+        _lastMcpHardware = hw;
         var ai = Island.Core.Monitoring.McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
         var alertsCopy = new List<Island.Core.Monitoring.McpAlertRecord>(_mcpAlerts);
         _ = Task.Run(() => Island.Core.Monitoring.McpStateStore.Save(new Island.Core.Monitoring.McpStateSnapshot

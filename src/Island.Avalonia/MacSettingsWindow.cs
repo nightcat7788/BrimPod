@@ -38,6 +38,7 @@ public sealed class MacSettingsWindow : Window
         public Action<bool> SetHideFullscreen = _ => { };
         public Action<bool> SetClickThrough = _ => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
+        public Action McpChanged = () => { };
         public AiQuotaEngine? AiQuota;
         public ISecretStore? AiSecrets;
         public Action ApplyAiQuotaConfig = () => { };
@@ -488,7 +489,12 @@ public sealed class MacSettingsWindow : Window
 
         // 本地 AI 访问（只读 MCP，默认关闭）
         var mcpPanel = new StackPanel { Spacing = 8 };
-        mcpPanel.Children.Add(Row("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", Switch(settings.McpEnabled, v => { settings.McpEnabled = v; settings.RequestSave(); })));
+        mcpPanel.Children.Add(Row("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", Switch(settings.McpEnabled, v =>
+        {
+            settings.McpEnabled = v;
+            settings.RequestSave();
+            host.McpChanged();
+        })));
         var mcpBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         string macExePath = Environment.ProcessPath ?? "/Applications/BrimPod.app/Contents/MacOS/Island.Avalonia";
         var copyMcpCfg = new Button { Content = I18n.T("复制 MCP 配置") };
