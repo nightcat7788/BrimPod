@@ -790,7 +790,7 @@ public sealed class SettingsWindow : Window
             + "Ctrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\n"
             + "Ctrl + Alt + S：循环切换展开面板页签\n"
             + "收起胶囊上滚动滚轮 / 单击鼠标中键：快速切换胶囊视图\n"
-            + "右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消\n"
+            + "右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消（悬停展开模式下按住 Alt 再移到胶囊上，不会自动展开）\n"
             + "连续左键三击胶囊：一键进入半透明鼠标穿透专注模式"));
         panel.Children.Add(hotkeys);
         return panel;

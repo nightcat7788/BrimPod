@@ -305,13 +305,15 @@ public sealed class IslandWindow : Window
         {
             var pos = e.GetPosition(_canvas);
             bool over = _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
-            ArmHover(over, pos);
+            ArmHover(over, pos, e.KeyModifiers);
             var pointerProps = e.GetCurrentPoint(_canvas).Properties;
             if (_capsuleDragging && !_expanded && (pointerProps.IsLeftButtonPressed || pointerProps.IsRightButtonPressed))
             {
-                if (TryStartDockMove(pos))
+                // 指针相对窗口的位置（不是相对画布）：整条拖动只用「窗口位置 + 这个」来算
+                var windowPos = e.GetPosition(this);
+                if (TryStartDockMove(pos, windowPos))
                 {
-                    MoveDockTo(pos);
+                    MoveDockTo(windowPos);
                 }
                 else if (!_dockMoveCandidate)
                 {
@@ -347,7 +349,7 @@ public sealed class IslandWindow : Window
             _canvas.EndScreenDrag();
             if (_dockMoving)
             {
-                CompleteDockMove(e.GetPosition(_canvas));
+                CompleteDockMove(e.GetPosition(this));
                 e.Pointer.Capture(null);
                 e.Handled = true;
                 return;
@@ -973,14 +975,21 @@ public sealed class IslandWindow : Window
         catch (Exception ex) { Console.Error.WriteLine($"[mac] resize: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    /// <summary>
+    /// 按设置里的停靠边和沿边比例摆放窗口（透明窗口比本体大，按本体中心算，不能用窗口外框代替）。
+    /// 摆在上次拖动停下的屏幕上，没拖过就是主屏。左右和下方按工作区算，不压到 Dock 下面；
+    /// 顶部保持贴着屏幕最上沿，和原来一样。
+    /// </summary>
     private void PositionTopCenter()
     {
-        var scr = Screens.Primary;
+        var scr = CurrentDockScreen();
         if (scr is null) return;
-        // 透明窗口比本体大，四边吸附必须按本体中心/边缘计算，不能用窗口外框代替。
+        // macOS 上 Window.Position、Screen.Bounds、Screen.WorkingArea 都是「点」，逻辑像素也按点算，可以直接加减。
+        var work = scr.WorkingArea;
         double t = Math.Clamp(_settings.PosAlongEdge, 0.02, 0.98);
-        double left = scr.Bounds.X, top = scr.Bounds.Y;
-        double right = left + scr.Bounds.Width, bottom = top + scr.Bounds.Height;
+        double left = work.X, workTop = work.Y;
+        double right = left + work.Width, bottom = workTop + work.Height;
+        double top = scr.Bounds.Y;
         double bodyW = _bodyW.Target > 0 ? _bodyW.Target : _canvas.BodyRect.Width;
         double bodyH = _bodyH.Target > 0 ? _bodyH.Target : _canvas.BodyRect.Height;
         if (bodyW <= 0) bodyW = 82;
@@ -995,11 +1004,11 @@ public sealed class IslandWindow : Window
             case "bottom": centerY = bottom - bodyH / 2; break;
             case "left":
                 centerX = left + bodyW / 2;
-                centerY = top + (bottom - top) * t;
+                centerY = workTop + (bottom - workTop) * t;
                 break;
             case "right":
                 centerX = right - bodyW / 2;
-                centerY = top + (bottom - top) * t;
+                centerY = workTop + (bottom - workTop) * t;
                 break;
         }
         Position = new PixelPoint(
@@ -1007,29 +1016,50 @@ public sealed class IslandWindow : Window
             (int)Math.Round(centerY - bodyOffsetY - bodyH / 2));
     }
 
+    /// <summary>胶囊该摆的那块屏：上次拖动停下的屏幕（显示器拔掉后作废），否则主屏。</summary>
+    private Screen? CurrentDockScreen()
+    {
+        if (_dockScreen is { } docked)
+            foreach (var s in Screens.All)
+                if (s.Equals(docked)) return s;
+        return Screens.Primary;
+    }
+
+    /// <summary>包含这个屏幕坐标（点）的屏幕；不在任何屏幕上时返回 null。</summary>
+    private Screen? ScreenAt(double x, double y)
+    {
+        var point = new PixelPoint((int)x, (int)y);
+        foreach (var s in Screens.All)
+            if (s.Bounds.Contains(point)) return s;
+        return null;
+    }
+
     private bool _capsuleDragging;
     private bool _capsuleDragged;
     private Point _capsuleDragStart;
     private bool _dockMoveCandidate;
     private bool _dockMoving;
-    private Point _dockGrabOffsetPx;
-    private Point _dockBodyOffsetPx;
+    private Point _dockGrabOffset;            // 指针相对本体中心的偏移（逻辑像素）：松手时本体中心落在指针减去它的地方
+    private PixelPoint _dockStartWindow;      // 起拖那一刻的窗口位置
+    private Point _dockStartWindowPointer;    // 起拖那一刻指针相对窗口的位置
+    private Screen? _dockScreen;              // 上次拖动停下的屏幕；null = 主屏
     private IPointer? _dockPointer;
     private Point _lastHoverPos;
     private long _lastPluginPollMs;
     private int _pluginPolling;
     private int _frameTier = -1;
 
-    private bool TryStartDockMove(Point pos)
+    private bool TryStartDockMove(Point pos, Point windowPos)
     {
         if (!_dockMoveCandidate) return false;
         if (_dockMoving) return true;
         if (!DockDragPolicy.ShouldStart(_capsuleDragStart.X, _capsuleDragStart.Y, pos.X, pos.Y)) return false;
 
-        var pointerScreen = _canvas.PointToScreen(pos);
-        var bodyScreen = _canvas.PointToScreen(_canvas.BodyRect.Center);
-        _dockGrabOffsetPx = new Point(pointerScreen.X - bodyScreen.X, pointerScreen.Y - bodyScreen.Y);
-        _dockBodyOffsetPx = new Point(bodyScreen.X - Position.X, bodyScreen.Y - Position.Y);
+        // 拖动全程只用「窗口位置 + 指针相对窗口的位置」，两边都是逻辑像素（macOS 上 1 逻辑像素 = 1 点）。
+        // 不用 PointToScreen：它交回来的坐标和 Window.Position 不保证是同一种单位，混用会让 Retina 上胶囊跑丢。
+        _dockGrabOffset = pos - _canvas.BodyRect.Center;
+        _dockStartWindow = Position;
+        _dockStartWindowPointer = windowPos;
         _dockMoving = true;
         _capsuleDragged = true;
         _bodyW.To(_bodyW.Target * DockDragPolicy.PickupScale, null, 1.0);
@@ -1039,14 +1069,13 @@ public sealed class IslandWindow : Window
         return true;
     }
 
-    private void MoveDockTo(Point pos)
+    private void MoveDockTo(Point windowPos)
     {
-        var pointerScreen = _canvas.PointToScreen(pos);
-        double centerX = pointerScreen.X - _dockGrabOffsetPx.X;
-        double centerY = pointerScreen.Y - _dockGrabOffsetPx.Y;
+        // 指针在屏幕上的位置 = 当时的窗口位置 + 指针相对窗口的位置。按它相对起拖那一刻的位移挪窗口，
+        // 抓取点就一直留在指针下面。
         Position = new PixelPoint(
-            (int)Math.Round(centerX - _dockBodyOffsetPx.X),
-            (int)Math.Round(centerY - _dockBodyOffsetPx.Y));
+            _dockStartWindow.X + (int)Math.Round(windowPos.X - _dockStartWindowPointer.X),
+            _dockStartWindow.Y + (int)Math.Round(windowPos.Y - _dockStartWindowPointer.Y));
     }
 
     private void ResetCapsuleGesture()
@@ -1056,8 +1085,8 @@ public sealed class IslandWindow : Window
         _capsuleDragged = false;
         _dockMoveCandidate = false;
         _dockMoving = false;
-        _dockGrabOffsetPx = default;
-        _dockBodyOffsetPx = default;
+        _dockGrabOffset = default;
+        _dockStartWindowPointer = default;
         _canvas.DragOffsetX = 0;
         _canvas.MarkDirty();
         if (restoreSize)
@@ -1072,19 +1101,20 @@ public sealed class IslandWindow : Window
         pointer?.Capture(null);
     }
 
-    private void CompleteDockMove(Point pos)
+    private void CompleteDockMove(Point windowPos)
     {
         if (!_dockMoving) { ResetCapsuleGesture(); return; }
-        var scr = Screens.Primary;
+        // 松手时本体中心在屏幕上的落点（点）。落在哪块屏就按哪块屏吸附，拖到副屏就停在副屏。
+        double centerX = Position.X + windowPos.X - _dockGrabOffset.X;
+        double centerY = Position.Y + windowPos.Y - _dockGrabOffset.Y;
+        _dockScreen = ScreenAt(centerX, centerY) ?? _dockScreen;
+        var scr = CurrentDockScreen();
         if (scr is not null)
         {
-            var pointerScreen = _canvas.PointToScreen(pos);
-            double scale = scr.Scaling > 0.1 ? scr.Scaling : 1.0;
-            double centerX = (pointerScreen.X - _dockGrabOffsetPx.X) / scale;
-            double centerY = (pointerScreen.Y - _dockGrabOffsetPx.Y) / scale;
+            var work = scr.WorkingArea;   // 不含菜单栏和 Dock
             var placement = DockDragPolicy.SnapToNearestEdge(
                 centerX, centerY,
-                scr.Bounds.X, scr.Bounds.Y, scr.Bounds.Width, scr.Bounds.Height,
+                work.X, work.Y, work.Width, work.Height,
                 _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
             _settings.Edge = placement.Edge;
             _settings.PosAlongEdge = placement.PosAlongEdge;
@@ -1126,7 +1156,7 @@ public sealed class IslandWindow : Window
     }
 
     // ---------- 悬停展开（开 150ms / 关 350ms 防抖） ----------
-    private void ArmHover(bool open, Point? pos = null)
+    private void ArmHover(bool open, Point? pos = null, KeyModifiers modifiers = KeyModifiers.None)
     {
         if (pos is { } pt) _lastHoverPos = pt;
         // 展开方式分流（设置 › 行为 › 展开方式）：
@@ -1136,6 +1166,14 @@ public sealed class IslandWindow : Window
         if (_expandMode == "always" && !_petHoverOnly) return;
         // never（仅点击展开）：禁止悬停触发自动展开；若开启「长期小形象（悬停展开信息）」则放行悬停展开
         if (_expandMode == "never" && !_petHoverOnly && (open || !_expanded)) return;
+        // 整条拖动期间、以及按住 Option 时，指针停在胶囊上不算悬停（和 Windows 版同一条规则）：
+        // 悬停展开模式下指针一停 150ms 面板就开了，拖到一半会自己弹出来，也来不及按下拖动键。
+        if (open && DockDragPolicy.SuppressHoverOpen(_dockMoveCandidate, _dockMoving, modifiers.HasFlag(KeyModifiers.Alt)))
+        {
+            _hoverOpen = false;
+            _hoverTimer.Stop();
+            return;
+        }
         // 若目标态与当前展开态一致，直接停掉防抖计时器（消除展开后每次 PointerMoved 反复重启计时器）
         if (open == _expanded)
         {

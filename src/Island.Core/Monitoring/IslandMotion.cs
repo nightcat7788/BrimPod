@@ -192,6 +192,14 @@ public static class DockDragPolicy
         => Distance(startX, startY, currentX, currentY) >= StartDistanceDip;
 
     /// <summary>
+    /// 这些情况下指针停在胶囊上不算「悬停」，不自动展开面板（Windows 与 macOS 共用）：
+    /// 正在整条拖动、已经按下拖动键，或者按住 Alt。悬停展开模式下指针一停一百多毫秒面板就开了，
+    /// 来不及按下拖动键；按住 Alt 移过来，才留得起拖的窗口。
+    /// </summary>
+    public static bool SuppressHoverOpen(bool moveCandidate, bool moving, bool altHeld)
+        => moveCandidate || moving || altHeld;
+
+    /// <summary>
     /// 吸附到离本体中心最近的边缘，沿边比例限制在 2%–98%。
     /// marginX / marginY 传本体半宽 / 半高（可加留白）：只用来收紧沿边比例，让停靠后整条胶囊都在屏幕里；
     /// 选哪条边仍按实际松手位置判断。

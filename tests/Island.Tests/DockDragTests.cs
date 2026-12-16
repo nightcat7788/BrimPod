@@ -11,6 +11,11 @@ internal static class DockDragTests
         check("Dock 拖动：小于 4 DIP 仍是点击，达到 4 DIP 才起拖",
             !DockDragPolicy.ShouldStart(10, 10, 13.99, 10)
             && DockDragPolicy.ShouldStart(10, 10, 14, 10));
+        check("Dock 拖动：整条拖动中、已按下拖动键、按住 Alt 这三种情况都不触发悬停展开，其余情况照常",
+            !DockDragPolicy.SuppressHoverOpen(false, false, false)
+            && DockDragPolicy.SuppressHoverOpen(true, false, false)
+            && DockDragPolicy.SuppressHoverOpen(false, true, false)
+            && DockDragPolicy.SuppressHoverOpen(false, false, true));
 
         check("Dock 吸附：上边缘保持水平中心",
             DockDragPolicy.SnapToNearestEdge(500, 10, 0, 0, 1000, 800) is { Edge: "top", PosAlongEdge: 0.5 });

@@ -271,9 +271,9 @@ public partial class IslandWindow : Window
     private IntPtr OnWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         // WM_DPICHANGED / WM_DISPLAYCHANGE(0x007E) 会让显示器矩形与缩放失效 → 清缓存再定位
-        if (msg == WM_DPICHANGED) { _dpiScale = 0; _monitorDip = null; PositionOnEdge(); }
+        if (msg == WM_DPICHANGED) { _dpiScale = 0; _screenDip = null; PositionOnEdge(); }
         else if (msg == 0x0219 && wParam.ToInt32() == 0x0007) Services.DeviceService.NotifyDevicesChanged();   // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED：外设插拔立即重扫
-        else if (msg == 0x007E) { _monitorDip = null; PositionOnEdge(); }   // DPI 变化后重定位（防级联位置残留）
+        else if (msg == 0x007E) { _screenDip = null; PositionOnEdge(); }   // DPI 变化后重定位（防级联位置残留）
         else if (msg == WM_SETTINGCHANGE && _settings.Theme == "Auto") ApplyTheme();   // 壁纸/深浅切换跟随
         else if (msg == WM_HOTKEY)
         {
@@ -976,13 +976,29 @@ public partial class IslandWindow : Window
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         double topPad = !_indicatorMode && (!_settings.DecorNotch || _expanded) ? 6 : 0;
         // ox/oy：副屏在主屏左侧/上方时，虚拟桌面原点不是 (0,0)；不带上就会贴到主屏那一侧
-        return _settings.Edge switch
+        Rect rect = _settings.Edge switch
         {
             "bottom" => RenderKit.SafeRect(ox + sw * t - bodyW / 2, oy + sh - bodyH - topPad, bodyW, bodyH),
             "left"   => RenderKit.SafeRect(ox + topPad, oy + sh * t - bodyH / 2, bodyW, bodyH),
             "right"  => RenderKit.SafeRect(ox + sw - bodyW - topPad, oy + sh * t - bodyH / 2, bodyW, bodyH),
             _        => RenderKit.SafeRect(ox + sw * t - bodyW / 2, oy + topPad, bodyW, bodyH),
         };
+        return KeepOutOfTaskbar(rect, topPad);
+    }
+
+    /// <summary>
+    /// 任务栏在左 / 右 / 下时，把本体挪到任务栏旁边（工作区内）。任务栏在顶部时不往下推：
+    /// 贴顶是既定的刘海观感。任务栏自动隐藏时工作区等于整个屏幕，这里等于什么都不做。
+    /// </summary>
+    private Rect KeepOutOfTaskbar(Rect rect, double pad)
+    {
+        if (_screenDip is not { } screen) return rect;
+        Rect work = screen.Work;
+        double x = rect.X < work.Left ? work.Left + pad
+                 : rect.Right > work.Right ? work.Right - rect.Width - pad
+                 : rect.X;
+        double y = rect.Bottom > work.Bottom ? work.Bottom - rect.Height - pad : rect.Y;
+        return RenderKit.SafeRect(x, y, rect.Width, rect.Height);
     }
 
     /// <summary>
@@ -994,7 +1010,7 @@ public partial class IslandWindow : Window
     {
         try
         {
-            Rect cached = _monitorDip ?? ReadMonitorDip();
+            Rect cached = _screenDip?.Monitor ?? ReadMonitorDip();
             sw = cached.Width; sh = cached.Height;
             ox = cached.X; oy = cached.Y;
             return;
@@ -1021,18 +1037,24 @@ public partial class IslandWindow : Window
                     mi.rcMonitor.Top / scale,
                     (mi.rcMonitor.Right - mi.rcMonitor.Left) / scale,
                     (mi.rcMonitor.Bottom - mi.rcMonitor.Top) / scale);
-                _monitorDip = rect;
+                // 工作区 = 整个屏幕去掉任务栏；任务栏自动隐藏时两者一样大
+                _screenDip = new ScreenDip(rect, RenderKit.SafeRect(
+                    mi.rcWork.Left / scale,
+                    mi.rcWork.Top / scale,
+                    (mi.rcWork.Right - mi.rcWork.Left) / scale,
+                    (mi.rcWork.Bottom - mi.rcWork.Top) / scale));
                 return rect;
             }
         }
         catch { }
         var fallback = RenderKit.SafeRect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
-        _monitorDip = fallback;
+        _screenDip = new ScreenDip(fallback, fallback);
         return fallback;
     }
 
-    // 显示器 DIP 矩形缓存（DPI / 显示器拓扑变化时失效）
-    private Rect? _monitorDip;
+    // 当前显示器的 DIP 矩形缓存（DPI / 显示器拓扑变化时失效）：Monitor 是整个屏幕，Work 是去掉任务栏的工作区
+    private sealed record ScreenDip(Rect Monitor, Rect Work);
+    private ScreenDip? _screenDip;
 
     private Point BodyCenter => new(_bodyRect.X + _bodyRect.Width / 2, _bodyRect.Y + _bodyRect.Height / 2);
 
@@ -1180,7 +1202,9 @@ public partial class IslandWindow : Window
 
         // 右键 / Alt+左键移动整条胶囊时指针一直压在岛体上，同样不算悬停：
         // 否则默认的「悬停展开」模式下拖到一半，面板会自己弹出来。
-        if (over && (_dockMoving || _dockMoveCandidate))
+        // 按住 Alt 也不展开：指针一停 110ms 面板就开了，来不及按下拖动键；按住 Alt 移过来才留得起拖的窗口。
+        bool altHeld = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        if (over && DockDragPolicy.SuppressHoverOpen(_dockMoveCandidate, _dockMoving, altHeld))
         {
             _pointerEnterSince = DateTime.MinValue;
             return;
@@ -1659,7 +1683,7 @@ public partial class IslandWindow : Window
         _thermal.NotifySystemResume();
         Dispatcher.BeginInvoke(() =>
         {
-            _monitorDip = null;
+            _screenDip = null;
             PositionOnEdge();
         });
     }
@@ -2299,7 +2323,7 @@ public partial class IslandWindow : Window
         if (!_dockMoving) { ResetMouseGesture(); return; }
         // 位置缓存必须在跨屏或换边后失效，吸附始终使用当前工作区。
         // 按本体半宽 / 半高留边：拖到屏幕角上松手，整条胶囊也要留在屏幕内。
-        _monitorDip = null;
+        _screenDip = null;
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         var placement = DockDragPolicy.SnapToNearestEdge(
             pointer.X - _dockGrabOffset.X, pointer.Y - _dockGrabOffset.Y,
