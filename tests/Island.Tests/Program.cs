@@ -63,6 +63,7 @@ RunSuite(nameof(I18nTests), () => I18nTests.Run(Check));
 RunSuite(nameof(MacLogicTests), () => MacLogicTests.Run(Check));
 RunSuite(nameof(AlertEvaluatorTests), () => AlertEvaluatorTests.Run(Check));
 RunSuite(nameof(McpAndUxTests), () => McpAndUxTests.Run(Check));
+RunSuite(nameof(RenderModeTests), () => RenderModeTests.Run(Check));
 
 if (failures.Count > 0)
 {

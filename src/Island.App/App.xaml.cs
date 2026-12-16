@@ -177,6 +177,9 @@ public partial class App : Application
             Island.Core.Monitoring.I18n.LanguageChanged += OnAppLanguageChanged;
         });
 
+        // 渲染模式：必须在创建任何窗口之前定下来，所以紧跟在加载设置之后
+        Step("渲染模式", () => Services.RenderModeSetting.Apply(_settings));
+
         // 剪贴板：接上"要排除的来源进程"设置项。
         // 此前 SetExcludedProcesses 全仓没有调用方 ⇒ 排除列表恒为空 ⇒
         // 默认连密码管理器复制的内容一起记录（最长 24 小时）。

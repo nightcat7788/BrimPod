@@ -25,6 +25,8 @@
   <!-- 与主工程"源码合并进单一 exe"思路一致：把被测源文件链接进来（不生成额外 DLL） -->
   <ItemGroup>
     <Compile Include="..\..\src\Island.App\Services\Settings.cs" Link="Merged\App\Settings.cs" />
+    <!-- WPF 渲染模式开关（只是按设置给一个静态属性赋值，依赖 Settings + WPF） -->
+    <Compile Include="..\..\src\Island.App\Services\RenderModeSetting.cs" Link="Merged\App\RenderModeSetting.cs" />
     <!-- 天气代次/取消：注入 HTTP 替身，测试绝不访问网络 -->
     <Compile Include="..\..\src\Island.App\Services\WeatherService.cs" Link="Merged\App\WeatherService.cs" />
     <!-- 热键 UI 调度：注入调度器，不启动 Avalonia 或热键探针 -->

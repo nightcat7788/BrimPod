@@ -519,6 +519,7 @@ public sealed class SettingsWindow : Window
         _settings.DecorLetters = true;
         _settings.ComboNumericHero = true;
         _settings.AlwaysVisible = false;
+        _settings.SoftwareRender = true;   // 渲染模式重启后才生效，这里只写回设置
         _settings.DashItems = "";
         _settings.ComboItems = "clock,dials,disk,cputemp,gputemp,ssdtemp,battery,net";
         _settings.MonitorItems = "";

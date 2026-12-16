@@ -66,7 +66,7 @@ internal static class SettingsTests
             !combo.Contains("cpu") && !combo.Contains("gpu") && !combo.Contains("mem"));
         check("默认设置的开关与阈值是出厂值",
             s.AlwaysOnTop && s.HideFullscreen && s.PetAutoCycle && s.AutoCycleViews && s.IndicatorOnMaximize
-            && !s.AlwaysVisible && !s.ClickThrough && s.TempAlertEnabled
+            && !s.AlwaysVisible && !s.ClickThrough && s.TempAlertEnabled && s.SoftwareRender
             && s.TempAlertThreshold == 90 && s.BatteryAlertEnabled && s.BatteryAlertThreshold == 20
             && s.MonitorIntervalMs == 1000);
     }
@@ -93,6 +93,8 @@ internal static class SettingsTests
             // （小形象款式由上方第 80 行的 PetStyle = "cat" 覆盖验证，别重复写 ——
             //   重复赋值是 CS1912 编译错误，会让整个测试工程跑不起来。）
             AutoCycleViews = false,
+            // 默认软件渲染，这里关掉验证逐字段读取真的生效
+            SoftwareRender = false,
         };
         s.Save();
         check("保存后文件存在且是合法 JSON 对象",
@@ -110,7 +112,8 @@ internal static class SettingsTests
             && loaded.DecorNotch && !loaded.DecorLetters
             && !loaded.ComboNumericHero
             && loaded.ClipboardRetention == "7d"
-            && !loaded.AutoCycleViews);
+            && !loaded.AutoCycleViews
+            && !loaded.SoftwareRender);
     }
 
     private static void UnreadableIsolated(Action<string, bool> check)

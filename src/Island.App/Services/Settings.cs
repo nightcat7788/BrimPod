@@ -37,6 +37,8 @@ public sealed class Settings : IDisposable
     public string ComboItems { get; set; } = "clock,dials,disk,cputemp,gputemp,ssdtemp,battery,net";
     public string MonitorItems { get; set; } = "";
     public bool ClickThrough { get; set; } = false;
+    /// <summary>WPF 用软件渲染（默认开）：收起态 CPU 约省三成、私有内存约省六成，见 PERF.md 2026-12-15。个别机器上展开面板不够流畅时关掉，退回硬件渲染（重启生效）。</summary>
+    public bool SoftwareRender { get; set; } = true;
     public int MonitorIntervalMs { get; set; } = 1000;
     public bool TempAlertEnabled { get; set; } = true;
     public int TempAlertThreshold { get; set; } = 90;
@@ -280,6 +282,7 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(ComboItems), out string comboItems)) ComboItems = comboItems;
         if (TryReadField(root, nameof(MonitorItems), out string monitorItems)) MonitorItems = monitorItems;
         if (TryReadField(root, nameof(ClickThrough), out bool clickThrough)) ClickThrough = clickThrough;
+        if (TryReadField(root, nameof(SoftwareRender), out bool softwareRender)) SoftwareRender = softwareRender;
         if (TryReadField(root, nameof(MonitorIntervalMs), out int interval)) MonitorIntervalMs = interval;
         if (TryReadField(root, nameof(TempAlertEnabled), out bool tempAlert)) TempAlertEnabled = tempAlert;
         if (TryReadField(root, nameof(TempAlertThreshold), out int threshold)) TempAlertThreshold = threshold;
