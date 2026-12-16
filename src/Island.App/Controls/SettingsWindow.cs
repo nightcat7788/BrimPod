@@ -527,10 +527,13 @@ public sealed class SettingsWindow : Window
         _settings.TempAlertThreshold = 90;
         _settings.BatteryAlertEnabled = true;
         _settings.BatteryAlertThreshold = 20;
+        _settings.BatteryAlertTiered = true;
+        _settings.BatteryHistoryEnabled = true;
         _settings.MonitorIntervalMs = 1000;
         _settings.PreferredNetwork = "";
         _settings.ClipboardExcludedProcesses = "";
         ClipboardService.SetExcludedProcesses("");
+        BatteryHistoryService.SetEnabled(true);   // 和设置页的开关走同一个入口
         _settings.Save();
 
         _host.SetTheme("Dark");

@@ -26,5 +26,14 @@ internal static class DockDragTests
             DockDragPolicy.SnapToNearestEdge(-100, -100, 0, 0, 1000, 800).PosAlongEdge == 0.02);
         check("Dock 吸附：非法工作区返回顶部中心而不是 NaN",
             DockDragPolicy.SnapToNearestEdge(double.NaN, 0, 0, 0, 0, 0) is { Edge: "top", PosAlongEdge: 0.5 });
+
+        check("Dock 吸附：按本体半宽留边，拖到屏幕角上整条胶囊仍在屏幕内",
+            DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "top", PosAlongEdge: 0.211 }
+            && DockDragPolicy.SnapToNearestEdge(1080, -80, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "top", PosAlongEdge: 0.789 });
+        check("Dock 吸附：左右停靠按本体半高留边，选边仍按实际松手位置",
+            DockDragPolicy.SnapToNearestEdge(995, 10, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "right", PosAlongEdge: 0.03375 });
+        check("Dock 吸附：留边超过工作区一半时退回中线，非法留边按 0 处理",
+            DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, marginX: 600, marginY: 600).PosAlongEdge == 0.5
+            && DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, double.NaN, double.PositiveInfinity) is { Edge: "top", PosAlongEdge: 0.02 });
     }
 }

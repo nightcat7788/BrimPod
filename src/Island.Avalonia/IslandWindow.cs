@@ -1084,7 +1084,8 @@ public sealed class IslandWindow : Window
             double centerY = (pointerScreen.Y - _dockGrabOffsetPx.Y) / scale;
             var placement = DockDragPolicy.SnapToNearestEdge(
                 centerX, centerY,
-                scr.Bounds.X, scr.Bounds.Y, scr.Bounds.Width, scr.Bounds.Height);
+                scr.Bounds.X, scr.Bounds.Y, scr.Bounds.Width, scr.Bounds.Height,
+                _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
             _settings.Edge = placement.Edge;
             _settings.PosAlongEdge = placement.PosAlongEdge;
             _settings.RequestSave();

@@ -1178,6 +1178,14 @@ public partial class IslandWindow : Window
             return;
         }
 
+        // 右键 / Alt+左键移动整条胶囊时指针一直压在岛体上，同样不算悬停：
+        // 否则默认的「悬停展开」模式下拖到一半，面板会自己弹出来。
+        if (over && (_dockMoving || _dockMoveCandidate))
+        {
+            _pointerEnterSince = DateTime.MinValue;
+            return;
+        }
+
         if (over)
         {
             _pointerLeftSince = DateTime.MinValue;
@@ -2290,11 +2298,13 @@ public partial class IslandWindow : Window
     {
         if (!_dockMoving) { ResetMouseGesture(); return; }
         // 位置缓存必须在跨屏或换边后失效，吸附始终使用当前工作区。
+        // 按本体半宽 / 半高留边：拖到屏幕角上松手，整条胶囊也要留在屏幕内。
         _monitorDip = null;
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         var placement = DockDragPolicy.SnapToNearestEdge(
             pointer.X - _dockGrabOffset.X, pointer.Y - _dockGrabOffset.Y,
-            ox, oy, sw, sh);
+            ox, oy, sw, sh,
+            _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
         _settings.Edge = placement.Edge;
         _settings.PosAlongEdge = placement.PosAlongEdge;
         _settings.RequestSave();

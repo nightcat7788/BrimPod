@@ -191,9 +191,15 @@ public static class DockDragPolicy
     public static bool ShouldStart(double startX, double startY, double currentX, double currentY)
         => Distance(startX, startY, currentX, currentY) >= StartDistanceDip;
 
+    /// <summary>
+    /// 吸附到离本体中心最近的边缘，沿边比例限制在 2%–98%。
+    /// marginX / marginY 传本体半宽 / 半高（可加留白）：只用来收紧沿边比例，让停靠后整条胶囊都在屏幕里；
+    /// 选哪条边仍按实际松手位置判断。
+    /// </summary>
     public static DockSnapPlacement SnapToNearestEdge(
         double centerX, double centerY,
-        double workLeft, double workTop, double workWidth, double workHeight)
+        double workLeft, double workTop, double workWidth, double workHeight,
+        double marginX = 0, double marginY = 0)
     {
         if (!double.IsFinite(centerX) || !double.IsFinite(centerY)
             || !double.IsFinite(workLeft) || !double.IsFinite(workTop)
@@ -212,9 +218,11 @@ public static class DockDragPolicy
         double left = x - workLeft;
         if (left < best) edge = "left";
 
+        double mx = double.IsFinite(marginX) ? Math.Clamp(marginX, 0, workWidth / 2) : 0;
+        double my = double.IsFinite(marginY) ? Math.Clamp(marginY, 0, workHeight / 2) : 0;
         double t = edge is "left" or "right"
-            ? (y - workTop) / workHeight
-            : (x - workLeft) / workWidth;
+            ? (Math.Clamp(y, workTop + my, workTop + workHeight - my) - workTop) / workHeight
+            : (Math.Clamp(x, workLeft + mx, workLeft + workWidth - mx) - workLeft) / workWidth;
         return new DockSnapPlacement(edge, Math.Clamp(t, 0.02, 0.98));
     }
 }
