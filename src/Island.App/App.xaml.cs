@@ -677,7 +677,7 @@ public partial class App : Application
                 Current?.Shutdown();
                 return true;
             }
-            System.Windows.MessageBox.Show("当前以脚本内存加载模式运行：请使用仓库根目录的 start-admin.ps1 以管理员身份启动。", "MyIsland");
+            System.Windows.MessageBox.Show("当前以脚本内存加载模式运行：请使用仓库根目录的 start-admin.ps1 以管理员身份启动。", Island.Core.Monitoring.I18n.BrandName);
             return false;
         }
         catch

@@ -397,7 +397,7 @@ public static class ClipboardService
             string downloads = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "Downloads",
-                $"MyIsland-剪贴板导出-{DateTime.Now:yyyyMMdd-HHmmss}");
+                $"{Island.Core.Monitoring.I18n.BrandName}-剪贴板导出-{DateTime.Now:yyyyMMdd-HHmmss}");
             Directory.CreateDirectory(downloads);
             for (int i = 0; i < snapshot.Count; i++)
             {

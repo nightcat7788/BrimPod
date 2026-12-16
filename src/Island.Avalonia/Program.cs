@@ -184,7 +184,7 @@ internal static class Program
         => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
 
     // ---------- 显示器唤醒 ----------
-    private const string IOPMAssertionName = "MyIsland wake display";
+    private const string IOPMAssertionName = "BrimPod wake display";
     private const int kIOPMUserActiveLocal = 0;
 
     // 原型：IOReturn IOPMAssertionDeclareUserActivity(CFStringRef AssertionName, IOPMUserActiveType userType, IOPMAssertionID *AssertionID)

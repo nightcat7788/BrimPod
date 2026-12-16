@@ -1787,17 +1787,17 @@ public partial class IslandWindow : Window
                 var enabled = Services.ControlService.WlanAdapterEnabled;
                 if (enabled is null)
                 {
-                    Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show("Wi-Fi 状态读取失败，未做改动。", "MyIsland"));
+                    Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show("Wi-Fi 状态读取失败，未做改动。", I18n.BrandName));
                     return;
                 }
                 var (wlanOk, wlanMsg) = Services.ControlService.SetWlan(!enabled.Value);
-                if (!wlanOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(wlanMsg, "MyIsland"));
+                if (!wlanOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(wlanMsg, I18n.BrandName));
                 pd.UpdateControls();
             })),
             new RelayCommand(_ => Task.Run(() =>
             {
                 var (btOk, btMsg) = Services.ControlService.SetBluetooth(!Services.ControlService.BluetoothEnabled);
-                if (!btOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(btMsg, "MyIsland"));
+                if (!btOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(btMsg, I18n.BrandName));
                 pd.UpdateControls();
             })),
             new RelayCommand(_ => Services.ControlService.OpenBluetoothSettings()),

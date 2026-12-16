@@ -1,6 +1,6 @@
 ﻿param([switch]$NoBuild)
 $ErrorActionPreference = 'Continue'
-# MyIsland admin launcher: elevates via UAC, then starts the island host.
+# BrimPod admin launcher: elevates via UAC, then starts the island host.
 # Usage: right-click run with PowerShell, or: powershell -ExecutionPolicy Bypass -File start-admin.ps1
 
 $root = $PSScriptRoot

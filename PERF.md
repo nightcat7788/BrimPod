@@ -5,7 +5,7 @@
 ## 测量方法
 
 ```powershell
-# 先退出正在运行的 MyIsland（单实例互斥），再分别对两个 exe 采样
+# 先退出正在运行的 BrimPod（单实例互斥），再分别对两个 exe 采样
 powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.exe> -Label <名字>
 ```
 

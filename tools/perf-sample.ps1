@@ -1,8 +1,8 @@
-﻿# MyIsland 性能采样脚本：启动指定 exe，预热后按固定窗口多次采样 CPU / 内存 / 线程 / 句柄，输出一行 JSON。
+﻿# BrimPod 性能采样脚本：启动指定 exe，预热后按固定窗口多次采样 CPU / 内存 / 线程 / 句柄，输出一行 JSON。
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.exe 路径> [-Label new] [-Warmup 40] [-Samples 9] [-Window 10]
 # 说明：
-#   · 同一时刻只能跑一个 MyIsland（单实例互斥），脚本会先确认没有正在运行的实例；
+#   · 同一时刻只能跑一个 BrimPod（单实例互斥），脚本会先确认没有正在运行的实例；
 #   · 两次对比必须用同一份 settings.json、同样的收起视图与相同的采样窗口，否则数字没有可比性；
 #   · CpuMsPerSec = 每秒消耗的 CPU 毫秒（单核 1000 = 满载一个核），看均值也要看 min/max 判断噪声。
 param(

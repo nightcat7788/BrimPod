@@ -1,6 +1,6 @@
 ﻿param([switch]$NoBuild)
 $ErrorActionPreference = 'Continue'
-# MyIsland dev loop: stop old island -> run tests -> build & publish -> start new one -> verify heartbeat
+# BrimPod dev loop: stop old island -> run tests -> build & publish -> start new one -> verify heartbeat
 # Usage: powershell -ExecutionPolicy Bypass -File dev.ps1 [-NoBuild]
 
 $root = $PSScriptRoot
@@ -46,7 +46,7 @@ if (Test-Path $runLog) {
                 Stop-Process -Id $oldPid -Force -ErrorAction Stop
                 "[1/5] stopped old island host (pid $oldPid, $($proc.ProcessName))"
             } catch { "[1/5] old host $oldPid could not be stopped" }
-        } else { "[1/5] old pid $oldPid no longer belongs to MyIsland" }
+        } else { "[1/5] old pid $oldPid no longer belongs to BrimPod" }
     }
 } else { "[1/5] no previous island" }
 Start-Sleep -Milliseconds 800
