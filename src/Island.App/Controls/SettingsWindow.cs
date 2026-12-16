@@ -760,7 +760,7 @@ public sealed class SettingsWindow : Window
                 _settings.BatteryHistoryEnabled = v;
                 _settings.RequestSave();
                 BatteryHistoryService.SetEnabled(v);
-            }), last: true);
+            }, last: true));
         panel.Children.Add(monitor);
 
         var mcp = Card("本地 AI 访问（MCP 只读）");
