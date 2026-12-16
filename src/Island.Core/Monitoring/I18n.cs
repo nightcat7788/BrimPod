@@ -719,6 +719,7 @@ public static class I18n
         ["小形象展示时长"] = ("Pet Display Duration", "ペット表示時間", "小形象展示時長"),
         ["信息胶囊展示时长"] = ("Info Capsule Duration", "情報カプセル表示時間", "資訊膠囊展示時長"),
         ["鼠标穿透（只显示不拦截，游戏适用）"] = ("Click-Through Mode (Pass mouse input to games)", "クリックスルー（マウス操作を透過）", "滑鼠穿透（只顯示不攔截，遊戲適用）"),
+        ["软件渲染（更省 CPU 和内存，重启后生效）"] = ("Software Rendering (lower CPU & memory, applies after restart)", "ソフトウェアレンダリング（CPU とメモリを節約、再起動後に適用）", "軟體渲染（更省 CPU 與記憶體，重新啟動後生效）"),
         ["鼠标穿透（游戏防误触）"] = ("Click-Through Mode", "クリックスルー（誤操作防止）", "滑鼠穿透（遊戲防誤觸）"),
         ["常驻置顶"] = ("Always on Top", "常に最前面に表示", "常駐置頂"),
         ["启动时自动关闭内建屏"] = ("Auto Turn Off Built-in Display at Launch", "起動時に内蔵ディスプレイを自動オフ", "啟動時自動關閉內建螢幕"),

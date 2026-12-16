@@ -39,6 +39,18 @@ internal static class I18nTests
                 && I18n.T("5分钟前") == "5分前"
                 && I18n.T("当前版本 v1.4.0") == "現在のバージョン v1.4.0");
 
+            // 设置中心「软件渲染」开关：缺译文时界面会留在简体中文，所以四种语言逐个确认
+            const string swLabel = "软件渲染（更省 CPU 和内存，重启后生效）";
+            I18n.SetLanguage("en");
+            string swEn = I18n.T(swLabel);
+            I18n.SetLanguage("ja");
+            string swJa = I18n.T(swLabel);
+            I18n.SetLanguage("zh-TW");
+            string swTw = I18n.T(swLabel);
+            check("I18n: 设置中心「软件渲染」开关在英/日/繁中下都有译文",
+                swEn != swLabel && swJa != swLabel && swTw != swLabel
+                && swEn.Contains("Software Rendering") && swTw.Contains("軟體渲染"));
+
             I18n.SetLanguage("zh-TW");
             check("I18n: 繁體中文模式下专业计算机术语地道转换且不破坏用户剪贴板原文",
                 I18n.T("内存") == "記憶體"

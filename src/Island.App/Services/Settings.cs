@@ -37,7 +37,7 @@ public sealed class Settings : IDisposable
     public string ComboItems { get; set; } = "clock,dials,disk,cputemp,gputemp,ssdtemp,battery,net";
     public string MonitorItems { get; set; } = "";
     public bool ClickThrough { get; set; } = false;
-    /// <summary>WPF 用软件渲染（默认开）：收起态 CPU 约省三成、私有内存约省六成，见 PERF.md 2026-12-15。个别机器上展开面板不够流畅时关掉，退回硬件渲染（重启生效）。</summary>
+    /// <summary>WPF 用软件渲染（默认开）：收起态 CPU 约省三成、私有内存约省六成，见 PERF.md 2026-12-15。个别机器上展开面板不够流畅时，在设置中心关掉后重启，退回硬件渲染。</summary>
     public bool SoftwareRender { get; set; } = true;
     public int MonitorIntervalMs { get; set; } = 1000;
     public bool TempAlertEnabled { get; set; } = true;

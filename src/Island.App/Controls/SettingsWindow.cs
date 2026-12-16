@@ -722,6 +722,9 @@ public sealed class SettingsWindow : Window
             v => { int sec = int.Parse(v); _settings.InfoPhaseSeconds = sec; _settings.RequestSave(); _host.SetInfoPhaseSeconds(sec); })));
         behavior.Add(ToggleRow("鼠标穿透（只显示不拦截，游戏适用）", _settings.ClickThrough,
             v => { _settings.ClickThrough = v; _settings.RequestSave(); _host.SetClickThrough(v); }));
+        // 渲染模式在创建窗口之前就定了，所以只写设置、重启后才生效
+        behavior.Add(ToggleRow("软件渲染（更省 CPU 和内存，重启后生效）", _settings.SoftwareRender,
+            v => { _settings.SoftwareRender = v; _settings.RequestSave(); }));
         behavior.Add(Row(alwaysVisLabel, alwaysVisToggle, last: true));
         panel.Children.Add(behavior);
 
