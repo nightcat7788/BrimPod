@@ -587,11 +587,12 @@ public sealed partial class IslandCanvas : Control
     private void DrawAlertBadge(DrawingContext dc, Palette pal, Rect r)
     {
         var ev = _alert!;
-        string text = Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value);
-        if (string.IsNullOrEmpty(text)) return;
+        string value = Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value);
+        if (string.IsNullOrEmpty(value)) return;
+        string text = string.IsNullOrWhiteSpace(ev.Label) ? value : $"{ev.Label} · {value}";
 
         double fontSize = 10.5;
-        var ft = RenderKit.Text(text, fontSize, Colors.White, strong: true);
+        var ft = RenderKit.Trimmed(text, fontSize, Colors.White, 220, strong: true);
         double padX = 6, h = fontSize + 8;
         double w = Math.Max(h, ft.Width + padX * 2);
         // 居中挂在胶囊下沿外侧（留 3px 间隙，与胶囊之间有一道「悬浮」感）
@@ -1629,7 +1630,7 @@ public sealed partial class IslandCanvas : Control
         y += 30;
 
         // 每个设备一张 Bento 卡：柔光底晕 + 大电量环 + 图标 + 百分比 + 名称 + 状态胶囊
-        const double cardW = 130, cardH = 162, gap = 10;
+        const double cardW = 130, cardH = 180, gap = 10;
         int perRow = Math.Max(1, (int)((w + gap) / (cardW + gap)));
         int rowCnt = Math.Min(perRow, Devices.Count);
         double rowStartX = x + Math.Max(0, (w - (rowCnt * cardW + (rowCnt - 1) * gap)) / 2);
@@ -1663,6 +1664,16 @@ public sealed partial class IslandCanvas : Control
 
             var nm = RenderKit.Trimmed(dev.Name, 11, pal.Text, cardW - 14, true);
             dc.DrawText(nm, new Point(rx - nm.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 35));
+
+            var history = BatteryHistoryService.Summarize(dev.HistoryKey, TimeSpan.FromHours(24));
+            if (history.Count > 0)
+            {
+                string historyText = history.Count == 1
+                    ? $"24h 记录 {history.LastPercent}%"
+                    : $"24h {history.FirstPercent}→{history.LastPercent}% · 低 {history.LowestPercent}%";
+                var ht = RenderKit.Trimmed(historyText, 8.5, pal.TextTertiary, cardW - 12, false);
+                dc.DrawText(ht, new Point(rx - ht.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 51));
+            }
 
             string state = dev.Charging ? "充电中" : dev.Percent <= 20 ? "电量低" : dev.Percent <= 40 ? "电量偏低" : "电量充足";
             bool hl = dev.Charging || dev.Percent <= 40;
@@ -3223,10 +3234,10 @@ public sealed partial class IslandCanvas : Control
         return h + 22;
     }
 
-    /// <summary>设备页高度：与 DrawDevicesPage 严格一致（顶部汇总胶囊 30 + 每行 Bento 卡 162 + 间距 10）。</summary>
+    /// <summary>设备页高度：与 DrawDevicesPage 严格一致（顶部汇总胶囊 30 + 每行 Bento 卡 180 + 间距 10）。</summary>
     public double MeasureDevicesHeight()
     {
-        const double cardW = 130, cardH = 162, gap = 10;
+        const double cardW = 130, cardH = 180, gap = 10;
         if (Devices.Count == 0) return 144;              // 空状态 Bento 引导卡（24 + 108 + 12）
         double w = 524;                                  // 与 DrawDevicesPage 的 r.Width - 36（560 - 36）一致
         int perRow = Math.Max(1, (int)((w + gap) / (cardW + gap)));

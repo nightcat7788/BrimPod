@@ -79,10 +79,15 @@ public sealed class IslandWindow : Window
         {
             try
             {
+                BatteryHistoryService.Preload();
                 var list = DeviceBattery.Read();
+                var now = DateTimeOffset.UtcNow;
+                foreach (var device in list)
+                    BatteryHistoryService.Record(device.HistoryKey, device.Percent, device.Charging, now);
                 Dispatcher.UIThread.Post(() =>
                 {
                     _canvas.Devices = list;
+                    CheckPeripheralAlerts(list);
                     _canvas.MarkDirty();
                     UpdateExpandHeight();
                 });
@@ -142,6 +147,7 @@ public sealed class IslandWindow : Window
 
     public IslandWindow()
     {
+        BatteryHistoryService.SetEnabled(_settings.BatteryHistoryEnabled);
         SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent, WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Mica };
         Background = Brushes.Transparent;
@@ -223,6 +229,12 @@ public sealed class IslandWindow : Window
         KeyDown += (_, e) =>
         {
             UpdateMonitorPause(e.KeyModifiers);
+            if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate))
+            {
+                CancelDockMove();
+                e.Handled = true;
+                return;
+            }
             if (!_expanded) return;
             if (e.Key == Key.Escape)
             {
@@ -294,14 +306,22 @@ public sealed class IslandWindow : Window
             var pos = e.GetPosition(_canvas);
             bool over = _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             ArmHover(over, pos);
-            if (_capsuleDragging && !_expanded && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
+            var pointerProps = e.GetCurrentPoint(_canvas).Properties;
+            if (_capsuleDragging && !_expanded && (pointerProps.IsLeftButtonPressed || pointerProps.IsRightButtonPressed))
             {
-                double dx = pos.X - _capsuleDragStart.X;
-                if (Math.Abs(dx) >= 6) _capsuleDragged = true;
-                if (_capsuleDragged)
+                if (TryStartDockMove(pos))
                 {
-                    _canvas.DragOffsetX = MotionCoupling.RubberBand(dx, 26, 0.55);
-                    _canvas.MarkDirty();
+                    MoveDockTo(pos);
+                }
+                else if (!_dockMoveCandidate)
+                {
+                    double dx = pos.X - _capsuleDragStart.X;
+                    if (Math.Abs(dx) >= 6) _capsuleDragged = true;
+                    if (_capsuleDragged)
+                    {
+                        _canvas.DragOffsetX = MotionCoupling.RubberBand(dx, 26, 0.55);
+                        _canvas.MarkDirty();
+                    }
                 }
             }
             if (_canvas.DraggingVcp != 0 && e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
@@ -325,6 +345,20 @@ public sealed class IslandWindow : Window
         _canvas.PointerReleased += (_, e) =>
         {
             _canvas.EndScreenDrag();
+            if (_dockMoving)
+            {
+                CompleteDockMove(e.GetPosition(_canvas));
+                e.Pointer.Capture(null);
+                e.Handled = true;
+                return;
+            }
+            if (_dockMoveCandidate)
+            {
+                ResetCapsuleGesture();
+                e.Pointer.Capture(null);
+                e.Handled = true;
+                return;
+            }
             if (_capsuleDragging)
             {
                 var relPos = e.GetPosition(_canvas);
@@ -359,13 +393,18 @@ public sealed class IslandWindow : Window
             ApplyHoverGrow(false);
             _canvas.EndScreenDrag();
             ResetMonitorInteraction();
-            if (_capsuleDragging)
+            if (_capsuleDragging && !_dockMoving)
             {
                 _capsuleDragging = false;
                 _capsuleDragged = false;
                 _canvas.DragOffsetX = 0;
                 _canvas.MarkDirty();
             }
+        };
+        _canvas.PointerCaptureLost += (_, _) =>
+        {
+            if (_dockMoving) CancelDockMove();
+            else if (_capsuleDragging || _dockMoveCandidate) ResetCapsuleGesture();
         };
         _canvas.PointerPressed += (_, e) =>
         {
@@ -383,6 +422,22 @@ public sealed class IslandWindow : Window
                     return;
                 }
                 _canvas.CloseClipMenu();
+                e.Handled = true;
+                return;
+            }
+            // 右键或 Alt+左键 = 移动整条胶囊；普通左键仍用于点击/滑动切视图。
+            bool dockGesture = props.IsRightButtonPressed
+                || (props.IsLeftButtonPressed && e.KeyModifiers.HasFlag(KeyModifiers.Alt));
+            if (dockGesture && !_expanded && _canvas.BodyRect.Contains(pos0))
+            {
+                _capsuleDragging = true;
+                _capsuleDragged = false;
+                _dockMoveCandidate = true;
+                _dockMoving = false;
+                _capsuleDragStart = pos0;
+                _hoverTimer.Stop();
+                _dockPointer = e.Pointer;
+                _dockPointer.Capture(_canvas);
                 e.Handled = true;
                 return;
             }
@@ -406,6 +461,7 @@ public sealed class IslandWindow : Window
                     if (_canvas.View == "pet") _canvas.Pet.React("surprise");
                     _capsuleDragging = true;
                     _capsuleDragged = false;
+                    _dockMoveCandidate = false;
                     _capsuleDragStart = pos0;
                     _hoverTimer.Stop();
                     e.Handled = true;
@@ -921,22 +977,128 @@ public sealed class IslandWindow : Window
     {
         var scr = Screens.Primary;
         if (scr is null) return;
-        // Screen.Bounds 已是逻辑像素，窗口的 Width/Height 也是逻辑像素（Avalonia 负责缩放），
-        // 这里不能再乘 Scaling —— 早期版本乘了导致 Retina 下窗口偏到屏幕左边。
-        double pw = WinW;
-        var pos = new PixelPoint(
-            scr.Bounds.X + (int)((scr.Bounds.Width - pw) / 2),
-            scr.Bounds.Y);
-        Position = pos;
+        // 透明窗口比本体大，四边吸附必须按本体中心/边缘计算，不能用窗口外框代替。
+        double t = Math.Clamp(_settings.PosAlongEdge, 0.02, 0.98);
+        double left = scr.Bounds.X, top = scr.Bounds.Y;
+        double right = left + scr.Bounds.Width, bottom = top + scr.Bounds.Height;
+        double bodyW = _bodyW.Target > 0 ? _bodyW.Target : _canvas.BodyRect.Width;
+        double bodyH = _bodyH.Target > 0 ? _bodyH.Target : _canvas.BodyRect.Height;
+        if (bodyW <= 0) bodyW = 82;
+        if (bodyH <= 0) bodyH = 32;
+        double bodyOffsetX = (WinW - bodyW) / 2;
+        double bodyOffsetY = 0;   // 本体始终位于透明窗口顶部
+
+        double centerX = left + (right - left) * t;
+        double centerY = top + bodyH / 2;
+        switch (_settings.Edge)
+        {
+            case "bottom": centerY = bottom - bodyH / 2; break;
+            case "left":
+                centerX = left + bodyW / 2;
+                centerY = top + (bottom - top) * t;
+                break;
+            case "right":
+                centerX = right - bodyW / 2;
+                centerY = top + (bottom - top) * t;
+                break;
+        }
+        Position = new PixelPoint(
+            (int)Math.Round(centerX - bodyOffsetX - bodyW / 2),
+            (int)Math.Round(centerY - bodyOffsetY - bodyH / 2));
     }
 
     private bool _capsuleDragging;
     private bool _capsuleDragged;
     private Point _capsuleDragStart;
+    private bool _dockMoveCandidate;
+    private bool _dockMoving;
+    private Point _dockGrabOffsetPx;
+    private Point _dockBodyOffsetPx;
+    private IPointer? _dockPointer;
     private Point _lastHoverPos;
     private long _lastPluginPollMs;
     private int _pluginPolling;
     private int _frameTier = -1;
+
+    private bool TryStartDockMove(Point pos)
+    {
+        if (!_dockMoveCandidate) return false;
+        if (_dockMoving) return true;
+        if (!DockDragPolicy.ShouldStart(_capsuleDragStart.X, _capsuleDragStart.Y, pos.X, pos.Y)) return false;
+
+        var pointerScreen = _canvas.PointToScreen(pos);
+        var bodyScreen = _canvas.PointToScreen(_canvas.BodyRect.Center);
+        _dockGrabOffsetPx = new Point(pointerScreen.X - bodyScreen.X, pointerScreen.Y - bodyScreen.Y);
+        _dockBodyOffsetPx = new Point(bodyScreen.X - Position.X, bodyScreen.Y - Position.Y);
+        _dockMoving = true;
+        _capsuleDragged = true;
+        _bodyW.To(_bodyW.Target * DockDragPolicy.PickupScale, null, 1.0);
+        _bodyH.To(_bodyH.Target * DockDragPolicy.PickupScale, null, 1.0);
+        Haptics.Alignment();
+        WakeFrame();
+        return true;
+    }
+
+    private void MoveDockTo(Point pos)
+    {
+        var pointerScreen = _canvas.PointToScreen(pos);
+        double centerX = pointerScreen.X - _dockGrabOffsetPx.X;
+        double centerY = pointerScreen.Y - _dockGrabOffsetPx.Y;
+        Position = new PixelPoint(
+            (int)Math.Round(centerX - _dockBodyOffsetPx.X),
+            (int)Math.Round(centerY - _dockBodyOffsetPx.Y));
+    }
+
+    private void ResetCapsuleGesture()
+    {
+        bool restoreSize = _dockMoving;
+        _capsuleDragging = false;
+        _capsuleDragged = false;
+        _dockMoveCandidate = false;
+        _dockMoving = false;
+        _dockGrabOffsetPx = default;
+        _dockBodyOffsetPx = default;
+        _canvas.DragOffsetX = 0;
+        _canvas.MarkDirty();
+        if (restoreSize)
+        {
+            var s = ViewSize(_canvas.View);
+            _bodyW.To(s.W, null, SpringCloseRatio);
+            _bodyH.To(s.H, null, SpringCloseRatio);
+            WakeFrame();
+        }
+        var pointer = _dockPointer;
+        _dockPointer = null;
+        pointer?.Capture(null);
+    }
+
+    private void CompleteDockMove(Point pos)
+    {
+        if (!_dockMoving) { ResetCapsuleGesture(); return; }
+        var scr = Screens.Primary;
+        if (scr is not null)
+        {
+            var pointerScreen = _canvas.PointToScreen(pos);
+            double scale = scr.Scaling > 0.1 ? scr.Scaling : 1.0;
+            double centerX = (pointerScreen.X - _dockGrabOffsetPx.X) / scale;
+            double centerY = (pointerScreen.Y - _dockGrabOffsetPx.Y) / scale;
+            var placement = DockDragPolicy.SnapToNearestEdge(
+                centerX, centerY,
+                scr.Bounds.X, scr.Bounds.Y, scr.Bounds.Width, scr.Bounds.Height);
+            _settings.Edge = placement.Edge;
+            _settings.PosAlongEdge = placement.PosAlongEdge;
+            _settings.RequestSave();
+        }
+        ResetCapsuleGesture();
+        PositionTopCenter();
+    }
+
+    private void CancelDockMove()
+    {
+        bool restore = _dockMoving;
+        ResetCapsuleGesture();
+        if (restore) PositionTopCenter();
+    }
 
     private void UpdateMonitorPause(KeyModifiers modifiers)
     {
@@ -1306,6 +1468,7 @@ public sealed class IslandWindow : Window
     // ---------- 温度 / 电量告警（2026-12-08 补齐：此前 macOS 版没有告警能力）----------
     /// <summary>判定与防抖在 Core，与 Windows 版共用同一份语义。</summary>
     private readonly AlertEvaluator _alertEvaluator = new();
+    private readonly PeripheralAlertEvaluator _peripheralAlerts = new();
     private readonly List<McpAlertRecord> _mcpAlerts = new(McpStateStore.MaxAlerts + 2);
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
     private McpHardwareStatus? _lastMcpHardware;
@@ -1331,6 +1494,45 @@ public sealed class IslandWindow : Window
     /// <summary>告警展示时长：与 Windows 版浮条一致（4 秒）。到期把 <see cref="IslandCanvas.Alert"/> 置 null。</summary>
     private DispatcherTimer? _alertClearTimer;
 
+    private void CheckPeripheralAlerts(IReadOnlyList<DeviceBattery.Device> devices)
+    {
+        if (!_settings.BatteryAlertEnabled)
+        {
+            _peripheralAlerts.Reset();
+            return;
+        }
+        if (_expanded) return;   // 展开时不提前锁存未展示的外设提醒
+        foreach (var device in devices)
+        {
+            if (device.Kind == "内置") continue;   // 本机电池由 OnSnapshot 的 AlertEvaluator 负责
+            var level = _peripheralAlerts.Evaluate(
+                device.HistoryKey, device.Percent, device.Charging,
+                threshold: _settings.BatteryAlertThreshold,
+                tiered: _settings.BatteryAlertTiered);
+            if (level == PeripheralAlertLevel.None) continue;
+            ShowAlertBadge(new AlertEvent(AlertKind.LowBattery, device.Percent, DateTime.Now, device.Name));
+            Console.Error.WriteLine($"[alert] peripheral {device.Name} = {device.Percent}% ({level})");
+        }
+    }
+
+    private void ShowAlertBadge(AlertEvent ev)
+    {
+        _canvas.Alert = ev;
+        if (_canvas.View == "pet") _canvas.Pet.React("surprise");
+        // 4 秒后清除。独立计时器，不碰 _cycleTimer / View / 弹簧宽度
+        if (_alertClearTimer is null)
+        {
+            _alertClearTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(4) };
+            _alertClearTimer.Tick += (_, _) =>
+            {
+                _alertClearTimer.Stop();
+                _canvas.Alert = null;
+            };
+        }
+        _alertClearTimer.Stop();
+        _alertClearTimer.Start();
+    }
+
     /// <summary>评估本次采样并决定是否弹告警。必须在 OnSnapshot 的早退 return 之前调用。</summary>
     private void CheckAlerts(MonitorSnapshot s)
     {
@@ -1350,27 +1552,12 @@ public sealed class IslandWindow : Window
             now: DateTime.Now);
         if (ev is null) return;
 
-        _canvas.Alert = ev;
         bool isTemp = ev.Kind == AlertKind.HighTemperature;
         _mcpAlerts.Add(McpStateStore.FromAlert(ev, isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold, s.TopProcesses));
         if (_mcpAlerts.Count > McpStateStore.MaxAlerts) _mcpAlerts.RemoveAt(0);
         MaybePersistMcpState(s, force: true);
-        // 小形象做个表情（仅 pet 视图有形象可动，其它视图忽略）
-        if (_canvas.View == "pet") _canvas.Pet.React("surprise");
+        ShowAlertBadge(ev);
         Console.Error.WriteLine($"[alert] {ev.Kind} = {AlertEvaluator.FormatValue(ev.Kind, ev.Value)}（阈值判定命中）");
-
-        // 4 秒后清除。独立计时器，不碰 _cycleTimer / View / 弹簧宽度
-        if (_alertClearTimer is null)
-        {
-            _alertClearTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(4) };
-            _alertClearTimer.Tick += (_, _) =>
-            {
-                _alertClearTimer.Stop();
-                _canvas.Alert = null;
-            };
-        }
-        _alertClearTimer.Stop();
-        _alertClearTimer.Start();
     }
 
     private void OnSnapshot(MonitorSnapshot s)
@@ -1457,7 +1644,7 @@ public sealed class IslandWindow : Window
             if (resized)
             {
                 ResizeCanvas();
-                PositionTopCenter();
+                if (!_dockMoving) PositionTopCenter();
             }
         }
 

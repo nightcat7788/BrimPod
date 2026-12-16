@@ -44,6 +44,10 @@ public sealed class Settings : IDisposable
     public int TempAlertThreshold { get; set; } = 90;
     public bool BatteryAlertEnabled { get; set; } = true;
     public int BatteryAlertThreshold { get; set; } = 20;
+    /// <summary>外设达到阈值后，在 10% 严重低电与 5% 紧急低电各再提醒一次。</summary>
+    public bool BatteryAlertTiered { get; set; } = true;
+    /// <summary>记录本机与外设真实电量历史；仅本地保存，保留 30 天，关闭后停止新增但不清空旧记录。</summary>
+    public bool BatteryHistoryEnabled { get; set; } = true;
     public string City { get; set; } = "";
     public string PreferredNetwork { get; set; } = "";
     public string ClipboardExcludedProcesses { get; set; } = "";
@@ -288,6 +292,8 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(TempAlertThreshold), out int threshold)) TempAlertThreshold = threshold;
         if (TryReadField(root, nameof(BatteryAlertEnabled), out bool battAlert)) BatteryAlertEnabled = battAlert;
         if (TryReadField(root, nameof(BatteryAlertThreshold), out int battThreshold)) BatteryAlertThreshold = battThreshold;
+        if (TryReadField(root, nameof(BatteryAlertTiered), out bool battTiered)) BatteryAlertTiered = battTiered;
+        if (TryReadField(root, nameof(BatteryHistoryEnabled), out bool battHistory)) BatteryHistoryEnabled = battHistory;
         if (TryReadField(root, nameof(City), out string city)) City = city;
         if (TryReadField(root, nameof(PreferredNetwork), out string nic)) PreferredNetwork = nic;
         if (TryReadField(root, nameof(ClipboardExcludedProcesses), out string clip)) ClipboardExcludedProcesses = clip;

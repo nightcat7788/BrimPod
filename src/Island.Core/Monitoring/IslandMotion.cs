@@ -167,3 +167,54 @@ public static class MotionCoupling
         };
     }
 }
+
+
+/// <summary>拖动释放后的停靠结果。</summary>
+public readonly record struct DockSnapPlacement(string Edge, double PosAlongEdge);
+
+/// <summary>
+/// 整条胶囊拖动的共享纯策略：4 DIP 欧氏起拖、最近工作区边缘吸附、沿边位置归一化。
+/// 输入事件、指针捕获与渲染仍由各平台宿主负责。
+/// </summary>
+public static class DockDragPolicy
+{
+    public const double StartDistanceDip = 4.0;
+    public const double PickupScale = 1.04;
+
+    public static double Distance(double startX, double startY, double currentX, double currentY)
+    {
+        double dx = currentX - startX, dy = currentY - startY;
+        if (!double.IsFinite(dx) || !double.IsFinite(dy)) return 0;
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    public static bool ShouldStart(double startX, double startY, double currentX, double currentY)
+        => Distance(startX, startY, currentX, currentY) >= StartDistanceDip;
+
+    public static DockSnapPlacement SnapToNearestEdge(
+        double centerX, double centerY,
+        double workLeft, double workTop, double workWidth, double workHeight)
+    {
+        if (!double.IsFinite(centerX) || !double.IsFinite(centerY)
+            || !double.IsFinite(workLeft) || !double.IsFinite(workTop)
+            || !double.IsFinite(workWidth) || !double.IsFinite(workHeight)
+            || workWidth <= 0 || workHeight <= 0)
+            return new DockSnapPlacement("top", 0.5);
+
+        double x = Math.Clamp(centerX, workLeft, workLeft + workWidth);
+        double y = Math.Clamp(centerY, workTop, workTop + workHeight);
+        string edge = "top";
+        double best = y - workTop;
+        double right = workLeft + workWidth - x;
+        if (right < best) { best = right; edge = "right"; }
+        double bottom = workTop + workHeight - y;
+        if (bottom < best) { best = bottom; edge = "bottom"; }
+        double left = x - workLeft;
+        if (left < best) edge = "left";
+
+        double t = edge is "left" or "right"
+            ? (y - workTop) / workHeight
+            : (x - workLeft) / workWidth;
+        return new DockSnapPlacement(edge, Math.Clamp(t, 0.02, 0.98));
+    }
+}

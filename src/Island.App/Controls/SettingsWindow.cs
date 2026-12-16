@@ -751,7 +751,16 @@ public sealed class SettingsWindow : Window
         monitor.Add(Row("低电告警阈值", Combo(
             new[] { ("15", "15%"), ("20", "20%（默认）"), ("30", "30%"), ("40", "40%") },
             _settings.BatteryAlertThreshold.ToString(),
-            v => { _settings.BatteryAlertThreshold = int.Parse(v); _settings.RequestSave(); }), last: true));
+            v => { _settings.BatteryAlertThreshold = int.Parse(v); _settings.RequestSave(); })));
+        monitor.Add(ToggleRow("外设分级低电提醒（10% 严重 / 5% 紧急）", _settings.BatteryAlertTiered,
+            v => { _settings.BatteryAlertTiered = v; _settings.RequestSave(); }));
+        monitor.Add(ToggleRow("记录电量历史（仅本地，保留 30 天）", _settings.BatteryHistoryEnabled,
+            v =>
+            {
+                _settings.BatteryHistoryEnabled = v;
+                _settings.RequestSave();
+                BatteryHistoryService.SetEnabled(v);
+            }), last: true);
         panel.Children.Add(monitor);
 
         var mcp = Card("本地 AI 访问（MCP 只读）");
@@ -778,6 +787,7 @@ public sealed class SettingsWindow : Window
             + "Ctrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\n"
             + "Ctrl + Alt + S：循环切换展开面板页签\n"
             + "收起胶囊上滚动滚轮 / 单击鼠标中键：快速切换胶囊视图\n"
+            + "右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消\n"
             + "连续左键三击胶囊：一键进入半透明鼠标穿透专注模式"));
         panel.Children.Add(hotkeys);
         return panel;

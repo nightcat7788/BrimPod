@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Island.App.Services;
 using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.App.Controls;
 
@@ -120,6 +121,14 @@ public sealed class DevicesPage : FrameworkElement
         _ => kind,
     };
 
+    private static string HistoryText(DeviceInfo d)
+    {
+        var h = BatteryHistoryService.Summarize(d.HistoryKey, TimeSpan.FromHours(24));
+        if (h.Count == 0) return "";
+        if (h.Count == 1) return $"24h 记录 {h.LastPercent}%";
+        return $"24h {h.FirstPercent}→{h.LastPercent}% · 低 {h.LowestPercent}%";
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         var pal = Palette ?? Palette.Dark;
@@ -173,7 +182,7 @@ public sealed class DevicesPage : FrameworkElement
         // Bento 设备卡片网格（垂直居中、紧凑留白）
         const double gap = 10;
         double availH = Math.Max(160, H - headerH - 12);
-        double cardH = Math.Clamp(availH, 172, 198);
+        double cardH = Math.Clamp(availH, 186, 210);
         double topY = headerH + 6 + Math.Max(0, (availH - cardH) / 2);
         double maxCardW = n <= 2 ? 176 : (n == 3 ? 156 : 132);
         double cardW = Math.Min(maxCardW, (W - 4 - gap * (n - 1)) / n);
@@ -244,13 +253,24 @@ public sealed class DevicesPage : FrameworkElement
             var name = RenderKit.Trimmed(d.Name, 11.5, pal.Text, cardW - 14, true, ppd);
             dc.DrawText(name, new Point(cx - name.Width / 2, y));
 
-            // 6. 底部状态胶囊
+            // 6. 本地 24 小时历史摘要（首末读数 + 最低点；无历史不占布局）
+            string historyText = HistoryText(d);
+            double historyH = 0;
+            if (historyText.Length > 0)
+            {
+                var historyFt = RenderKit.Trimmed(historyText, 8.5, pal.TextTertiary, cardW - 14, false, ppd);
+                double historyY = y + name.Height + 3;
+                dc.DrawText(historyFt, new Point(cx - historyFt.Width / 2, historyY));
+                historyH = 13;
+            }
+
+            // 7. 底部状态胶囊
             string stTxt = StatusText(d);
             bool highlightStatus = d.Charging || d.PluggedIn || (d.Percent >= 0 && d.Percent <= 40);
             var stFt = RenderKit.Trimmed(stTxt, 9.5, highlightStatus ? color : pal.TextDim, cardW - 22, highlightStatus, ppd);
             double pillW = Math.Min(cardW - 14, stFt.WidthIncludingTrailingWhitespace + 14);
             double pillH = 18;
-            double pillY = Math.Min(card.Bottom - pillH - 10, y + name.Height + 6);
+            double pillY = Math.Min(card.Bottom - pillH - 10, y + name.Height + 6 + historyH);
             var stPill = RenderKit.SafeRect(cx - pillW / 2, pillY, pillW, pillH);
             dc.DrawRoundedRectangle(
                 highlightStatus ? RenderKit.Faint(color, pal.IsDark ? 0.16 : 0.12) : RenderKit.Faint(pal.Surface, pal.IsDark ? 0.65 : 0.85),

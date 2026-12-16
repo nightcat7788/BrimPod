@@ -54,6 +54,7 @@ RunSuite(nameof(MonitorModelTests), () => MonitorModelTests.Run(Check));
 RunSuite(nameof(GpuPdhTests), () => GpuPdhTests.Run(Check));
 RunSuite(nameof(ScreenContextTests), () => ScreenContextTests.Run(Check));
 RunSuite(nameof(MotionPhysicsTests), () => MotionPhysicsTests.Run(Check));
+RunSuite(nameof(DockDragTests), () => DockDragTests.Run(Check));
 RunSuite(nameof(LyricsEngineTests), () => LyricsEngineTests.Run(Check));
 RunSuite(nameof(JsonPluginEngineTests), () => JsonPluginEngineTests.Run(Check));
 RunSuite(nameof(AiQuotaTests), () => AiQuotaTests.Run(Check));
@@ -62,6 +63,8 @@ RunSuite(nameof(StartupServiceTests), () => StartupServiceTests.Run(Check));
 RunSuite(nameof(I18nTests), () => I18nTests.Run(Check));
 RunSuite(nameof(MacLogicTests), () => MacLogicTests.Run(Check));
 RunSuite(nameof(AlertEvaluatorTests), () => AlertEvaluatorTests.Run(Check));
+RunSuite(nameof(PeripheralAlertTests), () => PeripheralAlertTests.Run(Check));
+RunSuite(nameof(BatteryHistoryTests), () => BatteryHistoryTests.Run(Check));
 RunSuite(nameof(McpAndUxTests), () => McpAndUxTests.Run(Check));
 RunSuite(nameof(RenderModeTests), () => RenderModeTests.Run(Check));
 

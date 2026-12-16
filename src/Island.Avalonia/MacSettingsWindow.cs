@@ -254,6 +254,21 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("常驻置顶", Switch(settings.AlwaysOnTop, host.SetAlwaysOnTop)));
         behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
+        behavior.Children.Add(Row("低电量告警（拔电且低于阈值时提醒）", Switch(settings.BatteryAlertEnabled,
+            v => { settings.BatteryAlertEnabled = v; settings.RequestSave(); })));
+        behavior.Children.Add(Row("低电告警阈值", Combo(
+            new[] { ("10", "10%"), ("15", "15%"), ("20", "20%（默认）"), ("30", "30%"), ("40", "40%") },
+            settings.BatteryAlertThreshold.ToString(),
+            v => { if (int.TryParse(v, out int level)) { settings.BatteryAlertThreshold = level; settings.RequestSave(); } })));
+        behavior.Children.Add(Row("外设分级低电提醒（10% 严重 / 5% 紧急）", Switch(settings.BatteryAlertTiered,
+            v => { settings.BatteryAlertTiered = v; settings.RequestSave(); })));
+        behavior.Children.Add(Row("记录电量历史（仅本地，保留 30 天）", Switch(settings.BatteryHistoryEnabled,
+            v =>
+            {
+                settings.BatteryHistoryEnabled = v;
+                settings.RequestSave();
+                BatteryHistoryService.SetEnabled(v);
+            })));
         if (OperatingSystem.IsMacOS())
             behavior.Children.Add(Row("启动时自动关闭内建屏", Switch(settings.AutoCloseBuiltin, host.SetAutoCloseBuiltin)));
 
@@ -277,7 +292,7 @@ public sealed class MacSettingsWindow : Window
 
         var hotkeys = new TextBlock
         {
-            Text = I18n.T("⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏"),
+            Text = I18n.T("⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏\n右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消"),
             FontSize = 11.5,
             Foreground = new SolidColorBrush(pal.TextDim),
             TextWrapping = TextWrapping.Wrap,

@@ -18,6 +18,7 @@
                                MouseLeftButtonUp="OnMouseLeftUp"
                                MouseMove="OnMouseMove"
                                MouseRightButtonDown="OnMouseRightDown"
+                               MouseRightButtonUp="OnMouseRightUp"
                                MouseDown="OnMouseMiddleDown"
                                MouseWheel="OnMouseWheel"/>
 

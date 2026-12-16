@@ -5,11 +5,16 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Island.Core.Monitoring;
 
 namespace Island.App.Services;
 
 /// <summary>一台设备的电量读数（本机电池或蓝牙/BLE/无线外设）。</summary>
-public sealed record DeviceInfo(string Name, string Kind, int Percent, bool Charging, string? Subtitle = null, bool PluggedIn = false);
+public sealed record DeviceInfo(string Name, string Kind, int Percent, bool Charging, string? Subtitle = null, bool PluggedIn = false, string? StableKey = null)
+{
+    /// <summary>历史与告警使用的稳定身份；旧调用方未提供时退回类型 + 名称。</summary>
+    public string HistoryKey => $"{Kind}:{(string.IsNullOrWhiteSpace(StableKey) ? Name : StableKey).Trim()}";
+}
 
 /// <summary>
 /// 本机与无线外设电量监控服务（零驱动、免管理员）：
@@ -59,7 +64,11 @@ public static class DeviceService
     public static bool Running { get { lock (_gate) return _timer is not null; } }
 
     /// <summary>启动时立即后台预采一次，确保首次打开面板即有电池与无线外设数据。</summary>
-    public static void PrimeOnce() => Task.Run(Sample);
+    public static void PrimeOnce() => Task.Run(() =>
+    {
+        BatteryHistoryService.Preload();
+        Sample();
+    });
 
     private static long _lastDeviceChangeTick;
 
@@ -198,6 +207,12 @@ public static class DeviceService
                 lock (_gate) list.AddRange(_cachedWireless);
             }
 
+            // 只记录本轮真实读数；服务内部按设备节流并原子落盘，缺测设备不会生成伪样本。
+            var historyNow = DateTimeOffset.UtcNow;
+            foreach (var device in list)
+                BatteryHistoryService.Record(device.HistoryKey, device.Percent,
+                    device.Charging || device.PluggedIn, historyNow);
+
             lock (_gate)
             {
                 changed = !SequenceEqual(_devices, list);
@@ -258,7 +273,7 @@ public static class DeviceService
                     : sps.BatteryLifeTime > 60
                         ? $"剩余 {sps.BatteryLifeTime / 3600}h {(sps.BatteryLifeTime % 3600) / 60:D2}m"
                         : null;
-                return new DeviceInfo("本机电池", "battery", pct, charging, sub, online);
+                return new DeviceInfo("本机电池", "battery", pct, charging, sub, online, StableKey: "builtin");
             }
         }
 
@@ -293,7 +308,7 @@ public static class DeviceService
         }
         if (lowest is null) return null;
         string? wmiSub = anyCharging ? "充电中" : anyOnline ? "已接通电源" : null;
-        return new DeviceInfo("本机电池", "battery", lowest.Value, anyCharging, wmiSub, anyOnline);
+        return new DeviceInfo("本机电池", "battery", lowest.Value, anyCharging, wmiSub, anyOnline, StableKey: "builtin");
     }
 
     // ==================== 2. PnP 统一设备属性：蓝牙 HFP + BLE GATT 0x180F 无线外设 ====================
@@ -414,7 +429,7 @@ public static class DeviceService
                 ? cid.ToString("N")
                 : ExtractId(instanceId) is { Length: > 0 } mac ? mac : displayName;
 
-            var info = new DeviceInfo(displayName, kind, pct.Value, false, "蓝牙连接");
+            var info = new DeviceInfo(displayName, kind, pct.Value, false, "蓝牙连接", StableKey: $"pnp:{dedupKey}");
             if (!byContainer.TryGetValue(dedupKey, out var existing)
                 || (existing.Kind == "battery" && info.Kind != "battery")
                 || (friendly is not null && existing.Name.StartsWith("蓝牙", StringComparison.Ordinal)))
@@ -525,7 +540,7 @@ public static class DeviceService
                     2 => 65,
                     _ => 100,
                 };
-                list.Add(new DeviceInfo(i == 0 ? "无线控制器" : $"无线控制器 #{i + 1}", "gamepad", pct, false, "无线接收器"));
+                list.Add(new DeviceInfo(i == 0 ? "无线控制器" : $"无线控制器 #{i + 1}", "gamepad", pct, false, "无线接收器", StableKey: $"xinput:{i}"));
             }
         }
         catch { /* xinput1_4 缺失或不可用时静默跳过 */ }

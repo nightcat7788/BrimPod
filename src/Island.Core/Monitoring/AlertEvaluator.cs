@@ -13,7 +13,8 @@ public enum AlertKind
 /// <param name="Kind">告警类型。</param>
 /// <param name="Value">触发值：温度为摄氏度，电量为百分比。</param>
 /// <param name="At">判定时刻（本地时间）。</param>
-public sealed record AlertEvent(AlertKind Kind, double Value, DateTime At);
+/// <param name="Label">可选的设备名或告警来源；空值保持原有纯数值徽标。</param>
+public sealed record AlertEvent(AlertKind Kind, double Value, DateTime At, string? Label = null);
 
 /// <summary>
 /// 温度 / 电量告警的判定逻辑（纯函数 + 可防抖状态），Windows 与 macOS 共用。

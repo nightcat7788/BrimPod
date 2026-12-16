@@ -68,6 +68,7 @@ internal static class SettingsTests
             s.AlwaysOnTop && s.HideFullscreen && s.PetAutoCycle && s.AutoCycleViews && s.IndicatorOnMaximize
             && !s.AlwaysVisible && !s.ClickThrough && s.TempAlertEnabled && s.SoftwareRender
             && s.TempAlertThreshold == 90 && s.BatteryAlertEnabled && s.BatteryAlertThreshold == 20
+            && s.BatteryAlertTiered && s.BatteryHistoryEnabled
             && s.MonitorIntervalMs == 1000);
     }
 
@@ -79,6 +80,7 @@ internal static class SettingsTests
             Theme = "Dracula", Edge = "left", PosAlongEdge = 0.25, ExpandMode = "always",
             CompactView = "monitor", PetStyle = "cat", AlwaysOnTop = false, HideFullscreen = false,
             ClickThrough = true, MonitorIntervalMs = 500, TempAlertThreshold = 95,
+            BatteryAlertTiered = false, BatteryHistoryEnabled = false,
             City = "杭州", PreferredNetwork = "nic-42", DashItems = "cores,mem", ComboItems = "rings",
             CompactViewPinned = true, LastPage = "clips", AutoColorByScreen = "UUID-1:1,UUID-2:0",
             // 装饰开关逐字段读取验证：每个字段都取「与默认值相反」的值，
@@ -105,6 +107,7 @@ internal static class SettingsTests
             && loaded.ExpandMode == "always" && loaded.CompactView == "monitor" && loaded.PetStyle == "cat"
             && !loaded.AlwaysOnTop && !loaded.HideFullscreen && loaded.ClickThrough
             && loaded.MonitorIntervalMs == 500 && loaded.TempAlertThreshold == 95
+            && !loaded.BatteryAlertTiered && !loaded.BatteryHistoryEnabled
             && loaded.City == "杭州" && loaded.PreferredNetwork == "nic-42"
             && loaded.DashItems == "cores,mem" && loaded.ComboItems == "rings"
             && loaded.CompactViewPinned && loaded.LastPage == "clips"

@@ -174,6 +174,7 @@ public partial class App : Application
             try { _settings = Settings.Load(); }
             catch (Exception ex) { LogStepFailure("加载设置", ex); _settings = new Settings(); }
             Island.Core.Monitoring.I18n.SetLanguage(_settings.Language);
+            Island.Core.Monitoring.BatteryHistoryService.SetEnabled(_settings.BatteryHistoryEnabled);
             Island.Core.Monitoring.I18n.LanguageChanged += OnAppLanguageChanged;
         });
 

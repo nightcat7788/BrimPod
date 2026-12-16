@@ -51,7 +51,7 @@ public partial class IslandWindow : Window
     private int _fgCheckPending;
     private bool _wasActivityActive;
     private string _lastActivityTrackKey = "";
-    private readonly HashSet<string> _alertedLowPeripherals = new(StringComparer.Ordinal);
+    private readonly PeripheralAlertEvaluator _peripheralAlerts = new();
     private readonly HashSet<string> _alertedQuotaKeys = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _cycleTimer;
     private readonly DispatcherTimer _weatherTimer;
@@ -93,6 +93,9 @@ public partial class IslandWindow : Window
     private int _lastMediaWanted = -1, _lastSpectrumWanted = -1;
     private const double HoverGrowW = 12, HoverGrowH = 3, SpringHoverRatio = 0.68;
     private Point _dragStart;
+    private bool _dockMoveCandidate;
+    private bool _dockMoving;
+    private Point _dockGrabOffset;
     private DateTime _pointerEnterSince = DateTime.MinValue;
     private DateTime _pointerLeftSince = DateTime.MinValue;
     private bool _lockedClosed;  // 双击"长关"：不再自动展开
@@ -592,7 +595,8 @@ public partial class IslandWindow : Window
             if (!_frame.IsEnabled) _frame.Start();
         }
 
-        _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+        // 整条移动期间保留手动屏幕坐标，不能被基于旧设置的自动布局拉回。
+        if (!_dockMoving) _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
 
         // 动态收放分层窗口表面：展开/动画目标超出当前窗口时立扩，收起静止后紧凑包裹胶囊
         // （收起态像素面积可降低 86%–96%，大幅压低 wpfgfx 合成 CPU 与分层位图显存/内存占用）
@@ -1319,31 +1323,38 @@ public partial class IslandWindow : Window
                 islandCanvas.InvalidateVisual();
             }
 
-            // 无线外设首次跌破 20% 电量时弹出 3.5 秒灵动瞬态提示
-            if (!_expanded)
+            // 外设按稳定身份独立锁存：阈值 → 10% 严重 → 5% 紧急；
+            // 展开时不提前锁存未展示的提醒，充电或恢复至阈值 +10 后重新布防。
+            if (!_settings.BatteryAlertEnabled)
+            {
+                _peripheralAlerts.Reset();
+            }
+            else if (!_expanded)
             {
                 foreach (var d in Services.DeviceService.Snapshot)
                 {
                     if (d.Kind == "battery") continue;
-                    if (!d.Charging && d.Percent is >= 0 and <= 20)
+                    var level = _peripheralAlerts.Evaluate(
+                        d.HistoryKey, d.Percent, d.Charging || d.PluggedIn,
+                        threshold: _settings.BatteryAlertThreshold,
+                        tiered: _settings.BatteryAlertTiered);
+                    if (level == PeripheralAlertLevel.None) continue;
+
+                    string severity = level switch
                     {
-                        if (_alertedLowPeripherals.Add(d.Name))
-                        {
-                            ShowLiveActivity(new ActivityView
-                            {
-                                Kind = "battery",
-                                Label = d.Name,
-                                Value = Math.Clamp(d.Percent / 100.0, 0.04, 1.0),
-                                RightText = $"{d.Percent}%",
-                                RequiredWidth = 256,
-                                Until = DateTime.Now.AddSeconds(3.5),
-                            });
-                        }
-                    }
-                    else if (d.Charging || d.Percent > 25)
+                        PeripheralAlertLevel.Critical => "严重低电",
+                        PeripheralAlertLevel.Emergency => "紧急低电",
+                        _ => "电量低",
+                    };
+                    ShowLiveActivity(new ActivityView
                     {
-                        _alertedLowPeripherals.Remove(d.Name);
-                    }
+                        Kind = "battery",
+                        Label = d.Name,
+                        Subtitle = $"{Island.Core.Monitoring.I18n.T(severity)} · {d.Percent}%",
+                        Value = Math.Clamp(d.Percent / 100.0, 0.04, 1.0),
+                        RequiredWidth = 280,
+                        Until = DateTime.Now.AddSeconds(3.5),
+                    });
                 }
             }
         }));
@@ -2167,6 +2178,7 @@ public partial class IslandWindow : Window
 
     private void SyncExpandedWindowBounds()
     {
+        if (_dockMoving) return;
         double maxW = RequiredExpandedWidth();
         double maxH = ExpandH + WindowMargin * 2;
         var expandRect = ComputeBodyRect(ExpandW, ExpandH);
@@ -2200,6 +2212,7 @@ public partial class IslandWindow : Window
     /// </summary>
     private void SyncCompactWindowBounds()
     {
+        if (_dockMoving) return;
         if (_bodyRect.Width <= 0 || _bodyRect.Height <= 0) return;
         double maxW = Math.Max(ExpandW, MaxCollapsedW) + WindowMargin * 2;
         double maxH = ExpandH + WindowMargin * 2;
@@ -2230,32 +2243,96 @@ public partial class IslandWindow : Window
             return;
         }
         _dragStart = CursorDip();
-        _squash.To(0.82, 300, 0.6);
+        _dockMoveCandidate = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        _dockMoving = false;
+        _squash.To(_dockMoveCandidate ? 1.0 : 0.82, 300, 0.6);
         WakeAnimation();
         // 捕获失败就别进拖拽态：否则永远等不到 MouseLeftButtonUp，岛体会一直压着不回弹
         if (!CaptureMouse()) return;
         _dragging = true;
     }
 
+    private bool TryStartDockMove(Point pos)
+    {
+        if (!_dockMoveCandidate) return false;
+        if (_dockMoving) return true;
+        if (!DockDragPolicy.ShouldStart(_dragStart.X, _dragStart.Y, pos.X, pos.Y)) return false;
+
+        var center = BodyCenter;
+        _dockGrabOffset = new Point(pos.X - center.X, pos.Y - center.Y);
+        _dockMoving = true;
+        _squash.To(DockDragPolicy.PickupScale, 220, 0.85);
+        _neckStrength.To(1);
+        WakeAnimation();
+        return true;
+    }
+
+    private void MoveDockTo(Point pointer)
+    {
+        double centerX = pointer.X - _dockGrabOffset.X;
+        double centerY = pointer.Y - _dockGrabOffset.Y;
+        double dx = centerX - BodyCenter.X, dy = centerY - BodyCenter.Y;
+        if (Math.Abs(dx) < 0.01 && Math.Abs(dy) < 0.01) return;
+        SetWindowBoundsDip(Left + dx, Top + dy, Width, Height);
+        _bodyRect.Offset(dx, dy);
+    }
+
+    private void ResetMouseGesture()
+    {
+        _dragging = false;
+        _dockMoveCandidate = false;
+        _dockMoving = false;
+        _dockGrabOffset = default;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+    }
+
+    private void CompleteDockMove(Point pointer)
+    {
+        if (!_dockMoving) { ResetMouseGesture(); return; }
+        // 位置缓存必须在跨屏或换边后失效，吸附始终使用当前工作区。
+        _monitorDip = null;
+        GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
+        var placement = DockDragPolicy.SnapToNearestEdge(
+            pointer.X - _dockGrabOffset.X, pointer.Y - _dockGrabOffset.Y,
+            ox, oy, sw, sh);
+        _settings.Edge = placement.Edge;
+        _settings.PosAlongEdge = placement.PosAlongEdge;
+        _settings.RequestSave();
+        ResetMouseGesture();
+        _squash.To(1, 240, 0.6);
+        _neckStretch.To(0);
+        PositionOnEdge();
+    }
+
+    private void CancelDockMove()
+    {
+        bool restore = _dockMoving;
+        ResetMouseGesture();
+        _squash.To(1, 240, 0.6);
+        _neckStretch.To(0);
+        if (restore) PositionOnEdge();
+    }
+
     /// <summary>
-    /// 鼠标捕获被系统夺走（Esc / Alt-Tab / 弹右键菜单）：此时不会补发 MouseLeftButtonUp，
-    /// _dragging 复位不了 → 岛体永久保持压扁 18%。这里补复位。
+    /// 鼠标捕获被系统夺走（Esc / Alt-Tab / 弹右键菜单）：还原未完成的位置，避免岛体永久压扁。
     /// </summary>
     private void OnLostMouseCapture(object? sender, MouseEventArgs e)
     {
-        if (!_dragging) return;
-        _dragging = false;
+        if (_dockMoving) { CancelDockMove(); return; }
+        if (!_dragging && !_dockMoveCandidate) return;
+        ResetMouseGesture();
         _squash.To(1, 240, 0.6);
+        WakeAnimation();
     }
 
     private void OnMouseLeftUp(object sender, MouseButtonEventArgs e)
     {
-        if (_dragging)
+        if (_dockMoving) CompleteDockMove(CursorDip());
+        else if (_dragging || _dockMoveCandidate)
         {
-            _dragging = false;
+            ResetMouseGesture();
             _squash.To(1, 240, 0.6);
             WakeAnimation();
-            ReleaseMouseCapture();
         }
         if (!_expanded) islandCanvas.Pet.React("surprise");
     }
@@ -2263,9 +2340,16 @@ public partial class IslandWindow : Window
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
         if (!_dragging) return;
-        // 拖拽距离 -> 液桥拉伸 -> 超阈值断开残留水滴（简化版液态交互）
         var pos = CursorDip();
-        double dist = Math.Abs(pos.X - _dragStart.X) + Math.Abs(pos.Y - _dragStart.Y);
+        if (TryStartDockMove(pos))
+        {
+            MoveDockTo(pos);
+            return;
+        }
+        if (_dockMoveCandidate) return;
+
+        // 普通左键保留原液态拉伸；整条移动由右键或 Alt+左键触发。
+        double dist = DockDragPolicy.Distance(_dragStart.X, _dragStart.Y, pos.X, pos.Y);
         _neckStretch.To(Easing.Clamp(dist / 80.0, 0, 1), 200, 0.9);
         if (_neckStretch.Value > 0.95 && _drip.Value <= 0.01)
         {
@@ -2276,6 +2360,12 @@ public partial class IslandWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate))
+        {
+            CancelDockMove();
+            e.Handled = true;
+            return;
+        }
         if (!_expanded) return;
         if (e.Key == Key.Escape)
         {
@@ -2358,7 +2448,30 @@ public partial class IslandWindow : Window
 
     private void OnMouseRightDown(object sender, MouseButtonEventArgs e)
     {
-        if (ContextMenu is not null) ContextMenu.IsOpen = true;
+        if (_expanded)
+        {
+            if (ContextMenu is not null) ContextMenu.IsOpen = true;
+            return;
+        }
+        _dragStart = CursorDip();
+        _dockMoveCandidate = true;
+        _dockMoving = false;
+        if (!CaptureMouse()) { _dockMoveCandidate = false; return; }
+        _dragging = true;
+        e.Handled = true;
+    }
+
+    private void OnMouseRightUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_dockMoving) CompleteDockMove(CursorDip());
+        else
+        {
+            // 右键单击仍打开原菜单；只有达到 4 DIP 才进入移动。
+            bool openMenu = _dockMoveCandidate && ContextMenu is not null;
+            ResetMouseGesture();
+            if (openMenu) ContextMenu!.IsOpen = true;
+        }
+        e.Handled = true;
     }
 
     // ---------- 供 App/托盘调用 ----------

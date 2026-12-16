@@ -12,6 +12,9 @@ public static class DeviceBattery
     /// <summary>一个设备的电量。</summary>
     public sealed record Device(string Kind, string Name, int Percent, bool Charging, string Id)
     {
+        /// <summary>历史与告警使用的稳定设备键。</summary>
+        public string HistoryKey => $"mac:{Kind}:{Id}";
+
         /// <summary>电量档位：正常 / 偏低 / 低（对齐 BrimDeck 的两档阈值）。</summary>
         public string Level => Percent <= 20 ? "low" : Percent <= 40 ? "warn" : "ok";
     }

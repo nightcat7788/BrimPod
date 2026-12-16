@@ -69,7 +69,8 @@ internal static class HidPeripheralBatteryService
                             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : razerModel.DisplayName;
                             results.Add(new DeviceInfo(
                                 name, razerModel.DeviceKind, reading.Percent,
-                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading)));
+                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading),
+                                StableKey: $"razer:{path}"));
                         }
                     }
                     catch (Exception ex)
@@ -103,7 +104,8 @@ internal static class HidPeripheralBatteryService
                             string sub = FormatSubtitle(reading);
                             results.Add(new DeviceInfo(
                                 name, profile.DeviceKind, reading.Percent,
-                                reading.Status == HidBatteryStatus.Charging, sub));
+                                reading.Status == HidBatteryStatus.Charging, sub,
+                                StableKey: $"hid:{path}"));
                         }
                     }
                     catch (Exception ex)
@@ -129,7 +131,8 @@ internal static class HidPeripheralBatteryService
                             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : "Rapoo Wireless";
                             results.Add(new DeviceInfo(
                                 name, InferRapooKind(name), reading.Percent,
-                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading)));
+                                reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading),
+                                StableKey: $"rapoo:{path}"));
                         }
                     }
                     catch (Exception ex)
@@ -506,7 +509,8 @@ internal static class HidPeripheralBatteryService
             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : "Logitech Wireless";
             if (devIdx != 0xFF && list.Count > 0) name = $"{name} #{devIdx}";
             string kind = InferLogitechKind(name);
-            list.Add(new DeviceInfo(name, kind, reading.Percent, reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading)));
+            list.Add(new DeviceInfo(name, kind, reading.Percent, reading.Status == HidBatteryStatus.Charging,
+                FormatSubtitle(reading), StableKey: $"logitech:{path}:{devIdx}"));
 
             // 若直连槽位 0xFF 已命中，避免在同一单设备接收器上重复扫描 1..6
             if (devIdx == 0xFF) break;
