@@ -3,7 +3,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:Island.App.Controls">
     <UserControl.Resources>
-        <SolidColorBrush x:Key="PanelBg" Color="#F21C1C1E"/>
         <SolidColorBrush x:Key="CardBg" Color="#252527"/>
         <SolidColorBrush x:Key="CardBorder" Color="#553A3A3C"/>
         <SolidColorBrush x:Key="SubtleBg" Color="#18FFFFFF"/>

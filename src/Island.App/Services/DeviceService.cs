@@ -61,9 +61,6 @@ public static class DeviceService
     /// <summary>启动时立即后台预采一次，确保首次打开面板即有电池与无线外设数据。</summary>
     public static void PrimeOnce() => Task.Run(Sample);
 
-    /// <summary>立即触发一次后台刷新（用于用户手动刷新或设备热插拔）。</summary>
-    public static void RefreshNow() => Task.Run(() => Sample(forceWirelessScan: true));
-
     private static long _lastDeviceChangeTick;
 
     /// <summary>

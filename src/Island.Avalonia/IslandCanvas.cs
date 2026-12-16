@@ -53,7 +53,7 @@ public sealed partial class IslandCanvas : Control
     /// 不碰采样器。固定容量环形缓冲，CPU / GPU / 内存 / 下行 / 上行 / 磁盘读写各一条。
     /// </summary>
     private readonly HistoryBuffer _history = new(capacity: 90);   // 1s 一个点 ≈ 90 秒
-    public HistoryBuffer History => _history;    private Island.App.Services.WeatherInfo? _weather; public Island.App.Services.WeatherInfo? Weather { get => _weather; set { Dirty = true; _weather = value; } }
+    private Island.App.Services.WeatherInfo? _weather; public Island.App.Services.WeatherInfo? Weather { get => _weather; set { Dirty = true; _weather = value; } }
     private IReadOnlyList<ClipItem> _clips = Array.Empty<ClipItem>();
     /// <summary>
     /// 剪贴板列表。setter 只在**条数变化**时触发 <see cref="ClipsCountChanged"/> ——
@@ -2075,8 +2075,6 @@ public sealed partial class IslandCanvas : Control
 
     /// <summary>右键菜单是否开着（宿主点击时先判它）。</summary>
     public bool ClipMenuVisible => _clipMenuOpen;
-    /// <summary>右键菜单项热区（供点击命中）。</summary>
-    public Dictionary<string, Rect> ClipMenuRects => _clipMenuRects;
     /// <summary>菜单针对的条目显示行号（-1 = 无）。</summary>
     public int ClipMenuTarget => _clipMenuTarget;
 

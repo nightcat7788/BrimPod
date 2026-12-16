@@ -370,62 +370,6 @@ internal static class RenderKit
         catch { return null; }
     }
 
-    // ---------- 高光边缘（缓存：渐变画笔冻结一份，每帧零分配） ----------
-    private static Pen? _rimLightPen;
-
-    /// <summary>顶部 1px 渐隐白边（Liquid Glass 式 rim light），深主题用。</summary>
-    public static Pen RimLightPen
-    {
-        get
-        {
-            if (_rimLightPen is null)
-            {
-                var hl = new LinearGradientBrush(Color.FromArgb(70, 255, 255, 255), Colors.Transparent,
-                    new Point(0, 0), new Point(0, 1));
-                hl.Freeze();
-                _rimLightPen = new Pen(hl, 1.1);
-                _rimLightPen.Freeze();
-            }
-            return _rimLightPen;
-        }
-    }
-
-    // ---------- 缓存：顶部 sheen / 底部内阴影渐变（每帧零分配） ----------
-    private static LinearGradientBrush? _sheenBrush;
-    private static LinearGradientBrush? _shadeBrush;
-
-    /// <summary>顶部高光带渐变（白 12% → 透明，90°）：冻结的静态缓存，每帧零分配。</summary>
-    public static LinearGradientBrush SheenBrush
-    {
-        get
-        {
-            if (_sheenBrush is null)
-            {
-                var b = new LinearGradientBrush(
-                    Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF), Colors.Transparent, 90);
-                b.Freeze();
-                _sheenBrush = b;
-            }
-            return _sheenBrush;
-        }
-    }
-
-    /// <summary>底部内阴影渐变（透明 → 黑 18%，90°）：冻结的静态缓存，每帧零分配。</summary>
-    public static LinearGradientBrush ShadeBrush
-    {
-        get
-        {
-            if (_shadeBrush is null)
-            {
-                var b = new LinearGradientBrush(Colors.Transparent,
-                    Color.FromArgb(0x2E, 0x00, 0x00, 0x00), 90);
-                b.Freeze();
-                _shadeBrush = b;
-            }
-            return _shadeBrush;
-        }
-    }
-
     // ---------- 平滑走势图（Catmull-Rom + 16% 填充，右缘最新） ----------
     public static void DrawSpark(DrawingContext dc, Rect area, double[]? data, Color color, int n = 36)
     {

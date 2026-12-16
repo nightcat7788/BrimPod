@@ -229,12 +229,6 @@ public sealed class ClipboardHistory : IDisposable
         ItemsChanged?.Invoke();
     }
 
-    /// <summary>某条是否已常驻（右键菜单打勾用）。</summary>
-    public bool IsPinned(ClipItem item)
-    {
-        lock (_gate) return _items.Any(it => it.At == item.At && it.Text == item.Text && it.Pinned);
-    }
-
     /// <summary>把一条记录写回剪贴板。记录自己写入的序列号，避免下一轮把它当成新条目重复记录。</summary>
     public async Task PickAsync(TopLevel top, ClipItem item)
     {

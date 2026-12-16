@@ -222,5 +222,3 @@ public sealed record Palette
         return b;
     }
 }
-
-public enum ThemeMode { Dark, Light, Auto }

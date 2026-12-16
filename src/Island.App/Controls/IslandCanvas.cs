@@ -32,7 +32,6 @@ public sealed class IslandCanvas : FrameworkElement
     private const double CompactIconBox = 12 * 0.9;
     private const double CompactIconGap = 4;
     private const double CompactTempGap = 10;
-    private const double TempLabelGap = 3;
     private const double TempValueMinW = 22;
     private const double CompactGroupGap = 11;
 
@@ -70,7 +69,6 @@ public sealed class IslandCanvas : FrameworkElement
     public string Edge { get; set; } = "top";
     public Point LookPoint { get; set; }
     public bool PointerNear { get; set; }
-    public Brush? BackdropBrush { get; set; }
     public bool IsIndicator { get; set; }
 
     /// <summary>收起态贴顶刘海造型（默认 false = 与 macOS 时间胶囊一致的悬浮纯圆角胶囊；true = 贴顶肩角刘海）。</summary>

@@ -109,7 +109,6 @@ public sealed record QuotaWindow
     public double? UsedPercent { get; init; }
     public string ValueText { get; init; } = "";
     public string SuffixText { get; init; } = "";
-    public string Note { get; init; } = "";
     public DateTimeOffset? ResetAt { get; init; }
     public string ResetText { get; init; } = "";
     public bool IsBalance { get; init; }

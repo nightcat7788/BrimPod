@@ -109,8 +109,6 @@ public static class HidPeripheralProtocol
 
     private static readonly HidDeviceProfile[] Profiles = BuildProfiles();
 
-    public static IReadOnlyList<HidDeviceProfile> AllProfiles => Profiles;
-
     private static HidDeviceProfile[] BuildProfiles()
     {
         var list = new List<HidDeviceProfile>();

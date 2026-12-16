@@ -21,7 +21,7 @@ BrimPod/
 │   │   │                          PawnIoDetector(PawnIO 驱动状态检测) MediaService(SMTC媒体控制)
 │   │   │                          WeatherService(Open-Meteo) ControlService(亮度/WLAN/蓝牙)
 │   │   │                          DeviceService(设备电量WMI) ClipboardService FileTrayService
-│   │   │                          VolumeService(音量浮条) GlassBackdrop(毛玻璃) TrayIcon Settings
+│   │   │                          VolumeService(音量浮条) TrayIcon Settings
 │   │   ├── Animation/             Spring(阻尼弹簧) PetFace(小形象: 4款式+情境反应)
 │   │   │                          LiquidGeometry(液桥/水滴)
 │   │   ├── Themes/Theme.cs        Palette 语义色 + 预设主题

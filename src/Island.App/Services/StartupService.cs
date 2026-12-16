@@ -93,14 +93,6 @@ public static class StartupService
 
     public static bool IsEnabled(bool _ = false) => GetMode() != StartupMode.Disabled;
 
-    /// <summary>兼容旧调用入口：管理员环境下开启默认走 AdminTask，普通环境下走 StandardRunKey。</summary>
-    public static string? SetEnabled(bool enabled, bool elevated)
-    {
-        if (!enabled)
-            return SetMode(StartupMode.Disabled, elevated);
-        return SetMode(elevated ? StartupMode.AdminTask : StartupMode.StandardRunKey, elevated);
-    }
-
     /// <summary>切换到指定的自启模式；返回 null 表示成功，否则返回具体失败说明（绝不静默降级欺骗用户）。</summary>
     public static string? SetMode(StartupMode mode, bool elevated)
     {

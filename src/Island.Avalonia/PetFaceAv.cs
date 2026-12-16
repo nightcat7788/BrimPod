@@ -103,13 +103,6 @@ public sealed class PetFaceAv
         ("frog", "青蛙"),
     };
 
-    /// <summary>按 id 取中文名；未知 id 回落到「经典双眼」。</summary>
-    public static string StyleLabel(string id)
-    {
-        foreach (var s in Styles) if (s.Id == id) return s.Label;
-        return Styles[0].Label;
-    }
-
     // 情境（宿主每秒注入）
     public double? CpuTemp { get; set; }
     public double DiskActive { get; set; }

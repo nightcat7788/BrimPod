@@ -198,21 +198,6 @@ public sealed record MonitorSnapshot
         double shown = Math.Min(Math.Round(v, 1), 999.9);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{shown,5:F1}{units[i]}");
     }
-
-    /// <summary>
-    /// 紧凑网速（BrimDeck 刘海同款）：3.4M / 420K / 123B。
-    /// 已废弃：宽度不定（4~6 字符），会让流式/右缘排布的读数抖动；
-    /// 需要紧凑格式请用 <see cref="FormatSpeedFixed"/>（恒 6 字符）。
-    /// </summary>
-    [Obsolete("宽度不定会导致排版抖动，请改用 FormatSpeedFixed")]
-    public static string CompactSpeed(double bytesPerSec)
-    {
-        if (double.IsNaN(bytesPerSec) || double.IsInfinity(bytesPerSec) || bytesPerSec < 1) return "0B";
-        if (bytesPerSec >= 1073741824.0) return $"{bytesPerSec / 1073741824.0:F1}G";
-        if (bytesPerSec >= 1048576.0) return $"{bytesPerSec / 1048576.0:F1}M";
-        if (bytesPerSec >= 1024.0) return $"{bytesPerSec / 1024.0:F0}K";
-        return $"{bytesPerSec:F0}B";
-    }
 }
 
 /// <summary>一块物理盘的读数快照（活动% + 读/写速度 + 空间）。</summary>

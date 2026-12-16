@@ -28,8 +28,6 @@ internal static class RenderKit
     private static readonly Dictionary<(uint Color, int OpacityPct, double Thickness), ImmutablePen> _pens = new();
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color), FormattedText> _texts = new();
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color, int Width), FormattedText> _trimmed = new();
-    // 等宽字体单独一套缓存：键里带 Mono 标志，避免与比例字体的条目串味。
-    private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color), FormattedText> _monoTexts = new();
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color, int Width), FormattedText> _monoTrimmed = new();
     private const int CacheSoftLimit = 4096;
 
@@ -114,21 +112,6 @@ internal static class RenderKit
             strong ? _strong : _regular, size, BrushOf(color))
         { MaxTextWidth = Math.Max(1, width), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
         return _trimmed[k] = t;
-    }
-
-    /// <summary>
-    /// 等宽字体文本（代码条目用）。与 <see cref="Text"/> 分开缓存 —— 键里没有 typeface 维度，
-    /// 混用会导致比例字体的条目被当成等宽取用。
-    /// </summary>
-    public static FormattedText Mono(string s, double size, Color color, bool strong = false)
-    {
-        var k = (s, size, strong, Key(color));
-        if (_monoTexts.TryGetValue(k, out var t)) return t;
-        Trim(_monoTexts);
-        t = new FormattedText(s,
-            System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            strong ? _monoStrong : _mono, size, BrushOf(color));
-        return _monoTexts[k] = t;
     }
 
     /// <summary>等宽 + 单行裁剪（代码条目在窄带里的显示）。</summary>

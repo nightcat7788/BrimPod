@@ -145,20 +145,9 @@ internal static class MacInterop
         }
     }
 
-    /// <summary>取 NSApp（应用对象）。</summary>
-    public static IntPtr NSApp()
-    {
-        if (!OperatingSystem.IsMacOS()) return IntPtr.Zero;
-        IntPtr cls = objc_getClass("NSApplication");
-        if (cls == IntPtr.Zero) return IntPtr.Zero;
-        IntPtr sel = sel_registerName("sharedApplication");
-        return objc_msgSend_IntPtr(cls, sel);
-    }
-
     // ============ 窗口层级（为什么 Avalonia 的 Topmost 不够高）============
     // NSWindowLevel（NSInteger，64 位）
     public const long NsNormalWindowLevel = 0;
-    public const long NsFloatingWindowLevel = 3;
     public const long NsStatusWindowLevel = 25;
 
     // NSWindowCollectionBehavior（NSUInteger，64 位）

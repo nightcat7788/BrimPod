@@ -131,16 +131,6 @@ public sealed class HardwareProbeGuard
             return _blocked.Contains(targetId.Trim());
     }
 
-    /// <summary>获取当前所有已拉黑目标的只读快照。</summary>
-    public IReadOnlyCollection<string> BlockedTargets
-    {
-        get
-        {
-            lock (_sync)
-                return new List<string>(_blocked);
-        }
-    }
-
     /// <summary>
     /// 进入探测前登记（WriteThrough 直写磁盘，防止内核崩溃来不及刷盘）。
     /// 返回 false 表示目标在黑名单内，调用方应跳过探测。
@@ -185,18 +175,6 @@ public sealed class HardwareProbeGuard
                     File.Delete(pendingFile);
             }
             catch { }
-        }
-    }
-
-    /// <summary>显式将异常目标加入永久黑名单。</summary>
-    public void BlockTarget(string targetId)
-    {
-        if (string.IsNullOrWhiteSpace(targetId)) return;
-        string normalized = targetId.Trim();
-        lock (_sync)
-        {
-            if (!_blocked.Add(normalized)) return;
-            PersistBlocklist();
         }
     }
 

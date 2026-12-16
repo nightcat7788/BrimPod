@@ -58,7 +58,6 @@ public static class ClipboardService
     public static string LastPreview { get { lock (_gate) return _items.Count == 0 ? "" : _items[0].Preview; } }
     public static int Count { get { lock (_gate) return _items.Count; } }
     public static List<ClipboardItem> Items { get { lock (_gate) return new List<ClipboardItem>(_items); } }
-    public static string[] ExcludedProcesses { get { lock (_gate) return _excluded.ToArray(); } }
 
     public static event Action? Changed;
 

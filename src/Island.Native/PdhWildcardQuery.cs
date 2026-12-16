@@ -52,36 +52,6 @@ internal sealed class PdhWildcardQuery : IDisposable
     }
 
     /// <summary>
-    /// 采集一轮，把"实例名包含 needle"的数值求和（零分配：直接在宽字符串里找子串）。
-    /// 读不到任何有效值时返回 0（与旧实现"读不到就显示 0"的行为一致）。
-    /// </summary>
-    public double ReadSum(string needle, double cap)
-    {
-        if (!IsOpen) return 0;
-        if (PdhCollectQueryData(_query) != 0) return 0;
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            uint size = _capacity;
-            uint status = PdhGetFormattedCounterArrayW(_counter, FormatDouble | FormatNoCap100, ref size, out uint count, _buffer);
-            if (status == MoreData) { Grow(size + 4096); continue; }
-            if (status != 0) return 0;
-            double sum = 0;
-            for (uint i = 0; i < count; i++)
-            {
-                int at = (int)(i * ItemSize);
-                uint itemStatus = (uint)Marshal.ReadInt32(_buffer, at + StatusOffset);
-                if (itemStatus is not (ValidData or NewData)) continue;
-                double value = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(_buffer, at + ValueOffset));
-                if (!double.IsFinite(value)) continue;
-                if (!NameHas(Marshal.ReadIntPtr(_buffer, at), needle)) continue;
-                sum += value;
-            }
-            return Math.Clamp(sum, 0, cap);
-        }
-        return 0;
-    }
-
-    /// <summary>
     /// 采集一轮，把"实例名包含 needle"的数值按 **(适配器, 引擎号)** 分组，
     /// 组内跨进程**求和**，组间再取 max 返回。
     /// 微软口径（DirectX 博客 "GPUs in the Task Manager"）：任务管理器的 GPU%

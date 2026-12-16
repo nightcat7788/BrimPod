@@ -25,9 +25,6 @@ public static class I18n
 {
     public const string BrandName = "BrimPod";
 
-    public static readonly string[] SupportedSettingValues =
-        { "auto", "zh-CN", "en", "ja", "zh-TW" };
-
     private static AppLanguage _current = ResolveCulture(CultureInfo.CurrentUICulture);
     private static string _settingCode = "auto";
     private static int _version = 1;
@@ -35,7 +32,6 @@ public static class I18n
     private static readonly ConcurrentDictionary<(AppLanguage Lang, string Key, bool UiFallback), string> Memo = new();
 
     public static AppLanguage Current => _current;
-    public static string SettingCode => _settingCode;
     public static int Version => Volatile.Read(ref _version);
 
     public static event Action? LanguageChanged;

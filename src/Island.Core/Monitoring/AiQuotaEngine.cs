@@ -103,11 +103,6 @@ public sealed class AiQuotaEngine : IDisposable
         _ = Task.Run(() => Pricing.TryLoadCacheFile(pricesPath, out _));
     }
 
-    public IReadOnlyList<QuotaColumnConfig> GetColumns()
-    {
-        lock (_gate) return _columns.Select(c => c.Clone()).ToArray();
-    }
-
     public IReadOnlyList<QuotaColumnSnapshot> GetSnapshots()
     {
         lock (_gate)

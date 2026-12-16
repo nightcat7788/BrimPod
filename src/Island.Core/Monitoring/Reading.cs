@@ -47,17 +47,6 @@ public readonly struct Reading<T>
 
     public bool TryGet(out T value) { value = _value; return HasValue; }
 
-    /// <summary>有值给值，否则给类型默认值。仅在"默认值有意义"的场合用（如做算术）。</summary>
-    public T? OrDefault => HasValue ? _value : default;
-
-    /// <summary>有值时映射，没值时保留未请求或原因。</summary>
-    public Reading<TResult> Map<TResult>(Func<T, TResult> map) => _state switch
-    {
-        State.Available => Reading<TResult>.Of(map(_value)),
-        State.Unavailable => Reading<TResult>.Unavailable(Reason),
-        _ => Reading<TResult>.NotRequested,
-    };
-
     /// <summary>有值时给值，否则给调用方准备的兜底值（用于老代码兼容）。</summary>
     public T GetValueOrDefault(T fallback) => HasValue ? _value : fallback;
 

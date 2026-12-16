@@ -57,49 +57,6 @@ public static class LiquidGeometry
         return g;
     }
 
-    /// <summary>
-    /// 液桥：从屏幕边缘连到本体的沙漏形（两侧内凹曲线 = 表面张力圆角）。
-    /// t: 拉伸程度 0(贴合)..1(将断)，strength: 出现/消失过渡 0..1。
-    /// </summary>
-    public static StreamGeometry? Neck(string edge, double line, double c, double length,
-                                       double gap, double t, double strength, double fillet, double corner)
-    {
-        if (strength <= 0.01 || gap <= 0.5) return null;
-        Point M(double u, double v) => EdgeMap(edge, line, u, v);
-        double half = length / 2;
-        double tc = Easing.Clamp(t, 0, 1);
-        double ts = Math.Sqrt(tc);
-        double wz = Easing.Lerp(half, Math.Max(2.5, Math.Min(7.0, length * 0.035)), ts);
-        wz = Easing.Lerp(1.0, wz, strength);
-        double fe = Easing.Lerp(fillet, fillet * 0.75, tc) * strength;
-        double fb = fillet * Easing.Smooth(tc * 3.0) * strength;
-        double e = wz + fe;
-        double b = Math.Min(wz + fb, Math.Max(wz, half - corner * 0.5));
-        double ov = Math.Max(Math.Min(8.0, corner + 3.0), fillet * (1 - tc));
-        double ym = Math.Max(gap * 0.5, fe);
-        double yb = gap + 0.5;
-
-        var g = new StreamGeometry();
-        using (var ctx = g.Open())
-        {
-            ctx.BeginFigure(M(c - e, -1.5), true, true);
-            ctx.LineTo(M(c + e, -1.5), true, false);
-            ctx.LineTo(M(c + e, 0), true, false);
-            // 右侧曲线：边缘 -> 腰 -> 本体
-            ctx.BezierTo(M(c + e - (e - wz) * K, 0), M(c + wz, ym * (1 - K)), M(c + wz, ym), true, false);
-            if (yb > ym + 0.5)
-                ctx.BezierTo(M(c + wz, ym + (yb - ym) * K), M(c + b - (b - wz) * K, yb), M(c + b, yb), true, false);
-            ctx.LineTo(M(c + b, gap + ov), true, false);
-            ctx.LineTo(M(c - b, gap + ov), true, false);
-            // 左侧反向
-            if (yb > ym + 0.5)
-                ctx.BezierTo(M(c - b + (b - wz) * K, yb), M(c - wz, ym + (yb - ym) * K), M(c - wz, ym), true, false);
-            ctx.BezierTo(M(c - wz, ym * (1 - K)), M(c - e + (e - wz) * K, 0), M(c - e, 0), true, false);
-        }
-        g.Freeze();
-        return g;
-    }
-
     /// <summary>断开后残留在边缘、正在缩回的半个小水滴。</summary>
     public static StreamGeometry? Drip(string edge, double line, double c, double r)
     {

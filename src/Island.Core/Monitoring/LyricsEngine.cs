@@ -15,7 +15,6 @@ public sealed record LyricLine(double TimeSec, string Text, string? Translation 
 /// <summary>当前播放时刻命中的歌词快照。</summary>
 public readonly record struct ActiveLyric(string Current, string Translation, string Next, double Progress)
 {
-    public bool HasLyric => !string.IsNullOrWhiteSpace(Current);
     public static readonly ActiveLyric Empty = new("", "", "", 0);
 }
 

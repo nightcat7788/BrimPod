@@ -1236,6 +1236,9 @@ public partial class IslandWindow : Window
         if (expanded)
         {
             _hoverGrow = false;
+            // 指示条态下展开：先退出指示条。否则下一次前台检查（≤2.5s）调 SetIndicator(false) 时会把岛体
+            // 改回收起态尺寸 —— 而面板自己不画背景，全靠 560×420 的岛体当底板，后面的窗口会直接透出来。
+            if (_indicatorMode) SetIndicator(false);
             if (!_windowExpandedBounds) SyncExpandedWindowBounds();
             _bodyW.To(ExpandW); _bodyH.To(ExpandH); _open.To(1);
             _neckStrength.To(0);
@@ -2075,7 +2078,6 @@ public partial class IslandWindow : Window
             return b;
         }
         var res = expandedPanel.Resources;
-        res["PanelBg"] = Frozen(_palette.Surface, 0.96);
         res["CardBg"] = Frozen(_palette.SurfaceAlt);
         res["CardBorder"] = Frozen(_palette.Track, _palette.IsDark ? 0.58 : 0.72);
         res["SubtleBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.06 : 0.045);
@@ -2769,8 +2771,4 @@ public partial class IslandWindow : Window
             Opacity = _focusFade ? 0.35 : 1.0;
         }
     }
-
-    /// <summary>当前本体屏幕矩形（DIP），供毛玻璃等模块定位截屏区域。</summary>
-    public Rect BodyScreenRect => _bodyRect;
-    public double MonitorDpiScale => DpiScale;
 }

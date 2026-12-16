@@ -25,7 +25,11 @@ internal sealed class CounterSampleCache : IDisposable
         try
         {
             var query = new PdhWildcardQuery();
-            if (query.Open(@"\GPU Engine(*)\Utilization Percentage"))
+            // 先只查 3D 引擎：PDH 接受部分通配符，实例数从 540+ 降到约 150，一轮读取约 0.67 ms → 0.36 ms
+            // （2026-12-15 交错对照实测；取值口径不变：非 3D 实例本来就会被过滤掉）。
+            // 系统不接受部分通配符时回落到全量通配符，行为与旧版一致。
+            if (query.Open(@"\GPU Engine(*engtype_3D)\Utilization Percentage")
+                || query.Open(@"\GPU Engine(*)\Utilization Percentage"))
             {
                 _engines = query;
                 _name = GuessGpuName();

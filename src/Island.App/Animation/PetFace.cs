@@ -59,7 +59,6 @@ public sealed class PetFace
     private double _t = Now;
 
     public double Spread { get; set; } // 被按压时两眼额外分开
-    public double Tilt { get; set; }   // 被按压时每只眼倾斜角
 
     /// <summary>款式：classic/mono/cat/robot/pixel/alien/ghost/frog。</summary>
     public string Style { get; set; } = "classic";

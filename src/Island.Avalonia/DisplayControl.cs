@@ -465,15 +465,6 @@ public static class DisplayControl
         }
         catch { return 0; }
     }
-
-    public static int GetBuiltinBrightness()
-    {
-        uint id = FindBuiltinId();
-        if (id == 0) return 0;
-        var r = BuiltinBrightness.Read(id);
-        return r.Ok ? r.Level!.Value.PercentRounded : 0;
-    }
-
     /// <summary>源屏是否可用于自动跟随（对齐参考版 checkSource：内建 + active + 未休眠）。</summary>
     public static bool IsBuiltinUsableAsSource(uint id)
         => id != 0 && CGDisplayIsBuiltin(id) != 0 && CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0;

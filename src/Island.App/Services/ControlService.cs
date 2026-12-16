@@ -605,26 +605,12 @@ public static class ControlService
     /// </summary>
     public static bool? WlanAdapterEnabled => GetWlanState().AdapterEnabled;
 
-    /// <summary>
-    /// 无线连接状态（true=已连接 / false=未连接 / null=读不到）。
-    /// 这是 netsh 的"连接状态"列，不是"管理状态"列：
-    /// Wi-Fi 开着但没连热点时这里是 false（未连接）。
-    /// </summary>
-    public static bool? WlanConnected => GetWlanState().Connected;
-
     /// <summary>一次拿到两个状态（UI 刷新用，省一次 netsh 进程）。</summary>
     public static (bool? AdapterEnabled, bool? Connected) GetWlanState()
     {
         var snap = ReadWlanState();
         return (snap?.AdapterEnabled, snap?.Connected);
     }
-
-    /// <summary>
-    /// 兼容旧调用点：无线适配器开关状态（读不到时按"关闭"处理）。
-    /// 新代码请用 <see cref="WlanAdapterEnabled"/> / <see cref="WlanConnected"/>：
-    /// 那两个是可空值，能区分"关闭"与"读不到"。
-    /// </summary>
-    public static bool WlanEnabled => WlanAdapterEnabled == true;
 
     /// <summary>
     /// 读无线状态（1 秒内复用上一次结果）。
@@ -849,16 +835,6 @@ public static class ControlService
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         { FileName = "ms-settings:bluetooth", UseShellExecute = true });
 
-    // ---------- 静音 ----------
-    [DllImport("user32.dll")]
-    private static extern IntPtr SendMessageW(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
-    private const int WM_APPCOMMAND = 0x0319;
-    private const int APPCOMMAND_VOLUME_MUTE = 0x800;
-    public static void ToggleMute() =>
-        SendMessageW(GetDesktopWindow(), WM_APPCOMMAND, IntPtr.Zero, (IntPtr)(APPCOMMAND_VOLUME_MUTE << 16));
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetDesktopWindow();
-
     // ---------- 锁屏 / 睡眠 ----------
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
     [DllImport("powrprof.dll", SetLastError = true)]
@@ -1073,54 +1049,9 @@ public static class ControlService
 
     // ---------- 内存清理（LiteMonitor 同款：本进程 GC + 尽量清空各进程工作集） ----------
 
-    /// <summary>
-    /// 清理结果"未知"的哨兵值：超时（后台还没跑完）或任务失败时返回它。
-    /// UI 必须把它和 0 区分开：0 = "清完了但内存压力本来就不高"，
-    /// CleanMemoryUnknown = "还在进行/结果未知"，不能报成"已清理（内存压力本就不高）"。
-    /// </summary>
-    public const long CleanMemoryUnknown = long.MinValue;
-
-    /// <summary>
-    /// 立即清理内存（同步兼容版，签名与旧调用点一致）。
-    /// 重的部分（扫全系统进程 + EmptyWorkingSet）搬到后台线程执行，UI 线程最多等 waitMs 毫秒取结果；
-    /// 超时不算失败，后台继续跑完，结果经 onDone 回调回传。
-    /// 返回值：&gt;= 0 = 实际释放的可用内存增量（MB）；<see cref="CleanMemoryUnknown"/> = 结果未知（超时/失败）。
-    /// 建议宿主改调 <see cref="CleanMemoryAsync()"/>（不阻塞 UI）。
-    /// </summary>
-    public static long CleanMemory(Action<long>? onDone = null, int waitMs = 1500)
-    {
-        Task<long> task = CleanMemoryAsync();
-        if (onDone is not null)
-        {
-            // 给了回调就完全不等：结果回来再通知（回调在后台线程，调用方需自行切回 UI 线程）
-            _ = task.ContinueWith(t =>
-            {
-                if (t.Status == TaskStatus.RanToCompletion) onDone(t.Result);
-            }, TaskScheduler.Default);
-            return CleanMemoryUnknown;   // 结果还没出来：未知，不是 0
-        }
-        try
-        {
-            // 超时不再返回 0 冒充"没清到"：后台其实清完了，返回 0 会让界面误报"内存压力本就不高"
-            if (!task.Wait(waitMs)) return CleanMemoryUnknown;
-            return task.Result;
-        }
-        catch { return CleanMemoryUnknown; }
-    }
-
     /// <summary>立即清理内存（async 版，不阻塞 UI）：返回释放的可用内存增量（MB，可能为 0）。
     /// 宿主可改调 async 版本。</summary>
     public static Task<long> CleanMemoryAsync() => Task.Run(RunMemoryCleanup);
-
-    /// <summary>
-    /// 立即清理内存（async + 回调版）：跑完后在完成线程回调实际释放的 MB（不会返回哨兵值）。
-    /// 回调在后台线程，调用方需自行切回 UI 线程再更新界面。
-    /// </summary>
-    public static async Task CleanMemoryAsync(Action<long> onDone)
-    {
-        long freed = await CleanMemoryAsync().ConfigureAwait(false);
-        onDone?.Invoke(freed);
-    }
 
     private static int _cleaning;
 

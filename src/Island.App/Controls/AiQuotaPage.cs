@@ -80,16 +80,6 @@ public sealed class AiQuotaPage : FrameworkElement
         MouseLeave += OnLeave;
     }
 
-    public void ExitDetailView()
-    {
-        if (_detailColumnId is not null)
-        {
-            _detailColumnId = null;
-            _hoverDetailRow = -1;
-            InvalidateVisual();
-        }
-    }
-
     private void OnLeave(object sender, MouseEventArgs e)
     {
         if (_hoverCardId is not null || _hoverBtnId is not null || _hoverDetailRow != -1)

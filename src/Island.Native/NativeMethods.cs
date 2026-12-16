@@ -15,8 +15,6 @@ public static class NativeMethods
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const uint WS_EX_NOACTIVATE = 0x08000000;
     public const uint WS_CAPTION = 0x00C00000;
-    public const int WS_THICKFRAME = 0x00040000;
-    public const int WS_SYSMENU = 0x00080000;
 
     public static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex) =>
         IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
@@ -41,12 +39,7 @@ public static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
-    public static readonly IntPtr HWND_TOPMOST = new(-1);
-    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
-    public const uint SWP_NOMOVE = 0x0002;
-    public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOACTIVATE = 0x0010;
-    public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_NOZORDER = 0x0004;
 
     // ---------- 光标与前台窗口 ----------
@@ -95,8 +88,6 @@ public static class NativeMethods
 
     // ---------- 显示器 / DPI ----------
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
@@ -121,10 +112,6 @@ public static class NativeMethods
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     public static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
 
-    [DllImport("shcore.dll")]
-    public static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
-    public const int MDT_EFFECTIVE_DPI = 0;
-
     // ---------- 全局热键 ----------
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -140,23 +127,6 @@ public static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint RegisterWindowMessage(string lpString);
-
-    [DllImport("user32.dll")]
-    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-    // ---------- 任务栏 ----------
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string? lpszWindow);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
-
-    // ---------- 时钟 ----------
-    [DllImport("kernel32.dll")]
-    public static extern long GetTickCount64();
 
     // ---------- 键盘媒体键与按键状态 ----------
     [DllImport("user32.dll")]
