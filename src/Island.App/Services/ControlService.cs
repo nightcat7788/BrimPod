@@ -450,22 +450,20 @@ public static class ControlService
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int L, T, R, B; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
     private static IntPtr GetPrimaryMonitorHandle()
-    {
-        IntPtr found = IntPtr.Zero;
-        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
-            (IntPtr hMon, IntPtr hdcMon, ref RECT rectMon, IntPtr dataMon) =>
-            {
-                found = hMon;
-                return false;
-            }, IntPtr.Zero);
-        return found;
-    }
+        => MonitorFromPoint(default, 1 /* MONITOR_DEFAULTTOPRIMARY */);
 
     /// <summary>当前亮度 0..100（优先笔记本内建屏 WMI，再退外接屏 DDC/CI；均不支持返回 null）。</summary>
     public static uint? GetBrightness()
     {
         if (TryGetWmiBrightness(out uint wmiPct)) return wmiPct;
+        if (!_ddcGate.Wait(1500)) return null;
         try
         {
             IntPtr mon = GetPrimaryMonitorHandle();
@@ -487,12 +485,14 @@ public static class ControlService
             }
         }
         catch { return null; }
+        finally { _ddcGate.Release(); }
     }
 
     public static bool SetBrightness(uint percent)
     {
         percent = Math.Min(100u, percent);
         if (TrySetWmiBrightness(percent)) return true;
+        if (!_ddcGate.Wait(1500)) return false;
         try
         {
             IntPtr mon = GetPrimaryMonitorHandle();
@@ -515,6 +515,7 @@ public static class ControlService
             }
         }
         catch { return false; }
+        finally { _ddcGate.Release(); }
     }
 
     private static bool TryGetWmiBrightness(out uint percent)
@@ -683,14 +684,15 @@ public static class ControlService
         try
         {
             string? nic = GetWirelessAdapterName();
-            if (string.IsNullOrWhiteSpace(nic))
+            if (string.IsNullOrWhiteSpace(nic) || nic.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0)
                 return (false, "未找到无线适配器，无法开关无线网络");
 
             var psi = new System.Diagnostics.ProcessStartInfo("netsh",
                 $"interface set interface name=\"{nic}\" {(enable ? "enable" : "disable")}")
             { UseShellExecute = true, Verb = "runas", CreateNoWindow = true };   // 需管理员
             using var p = System.Diagnostics.Process.Start(psi);
-            p?.WaitForExit(4000);
+            if (p is null || !p.WaitForExit(4000) || p.ExitCode != 0)
+                return (false, "开关无线网络失败");
             lock (_wlanGate) { _wlanCache = null; _wlanCacheAt = DateTime.MinValue; }
             return (true, enable ? $"已请求开启无线网络（{nic}）" : $"已请求关闭无线网络（{nic}）");
         }
@@ -940,15 +942,36 @@ public static class ControlService
                 Array.Copy(data, 25, updated, 23, data.Length - 25);
             }
 
-            // 递增偏移 10..14 的 CloudStore 版本戳，通知 Shell Experience Host 立即应用
-            for (int i = 10; i < 15; i++)
-            {
-                if (updated[i] != 0xFF) { updated[i]++; break; }
-            }
+            // 递增偏移 10..14 的 CloudStore 7-bit Bond varint 版本戳，绝不翻转末字节的 0x80 续位标志位
+            IncrementCloudStoreVarint(updated.AsSpan(), 10, 5);
             key.SetValue("Data", updated, Microsoft.Win32.RegistryValueKind.Binary);
             return true;
         }
         catch { return false; }
+    }
+
+    internal static void IncrementCloudStoreVarint(Span<byte> buffer, int start = 10, int maxBytes = 5)
+    {
+        int end = Math.Min(buffer.Length, start + maxBytes);
+        for (int i = start; i < end; i++)
+        {
+            byte b = buffer[i];
+            int cont = b & 0x80;
+            int low = b & 0x7F;
+            if (low < 0x7F)
+            {
+                buffer[i] = (byte)(cont | (low + 1));
+                return;
+            }
+            if (cont != 0)
+            {
+                buffer[i] = 0x80;
+                continue;
+            }
+            // 已到达 varint 终止字节（bit 7 == 0）且低 7 位全满：回绕为 1，严禁置位 0x80 吞噬后续字段标签
+            buffer[i] = 0x01;
+            return;
+        }
     }
 
     // ---------- 系统设置快捷链接 ----------
@@ -1036,13 +1059,19 @@ public static class ControlService
 
     public static bool SetPowerPlan(string guid)
     {
+        if (!Guid.TryParse(guid, out var parsed)) return false;
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("powercfg.exe", $"/SETACTIVE {guid}")
+            var psi = new System.Diagnostics.ProcessStartInfo("powercfg.exe", $"/SETACTIVE {parsed:D}")
             { CreateNoWindow = true, UseShellExecute = false };
             using var p = System.Diagnostics.Process.Start(psi);
-            p?.WaitForExit(3000);
-            return p?.ExitCode == 0;
+            if (p is null) return false;
+            if (!p.WaitForExit(3000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return p.ExitCode == 0;
         }
         catch { return false; }
     }
@@ -1069,14 +1098,23 @@ public static class ControlService
             GC.Collect(2, GCCollectionMode.Aggressive, true, true);
             GC.WaitForPendingFinalizers();
             GC.Collect(2, GCCollectionMode.Aggressive, true, true);
-            IntPtr self = System.Diagnostics.Process.GetCurrentProcess().Handle;
+            // 使用当前进程伪句柄 (-1)，避免 Process.GetCurrentProcess().Handle 分配未释放的内核句柄
+            IntPtr self = new IntPtr(-1);
             EmptyWorkingSet(self);
             SetProcessWorkingSetSizeEx(self, new IntPtr(-1), new IntPtr(-1), 0);
         }
         catch { }
     }
 
-    /// <summary>真正的清理动作（跑在后台线程）：并发防重入 + 自瘦身 + 尽量清空各用户进程工作集。</summary>
+    private const uint ProcessSetQuotaAndQueryLimited = 0x0100 | 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>真正的清理动作（跑在后台线程）：并发防重入 + 自瘦身 + 仅以最小权限 (0x1100) 收缩用户进程工作集，严禁 PROCESS_ALL_ACCESS 触发游戏反作弊。</summary>
     private static long RunMemoryCleanup()
     {
         if (System.Threading.Interlocked.CompareExchange(ref _cleaning, 1, 0) != 0)
@@ -1088,14 +1126,17 @@ public static class ControlService
             int selfId = Environment.ProcessId;
             foreach (var p in System.Diagnostics.Process.GetProcesses())
             {
-                try
-                {
-                    // 跳过 System Idle(0) / System(4) 与已清理的本进程，避免无意义的权限异常开销
-                    if (p.Id <= 4 || p.Id == selfId) continue;
-                    EmptyWorkingSet(p.Handle);
-                }
-                catch { /* 系统/受保护进程无权限：跳过 */ }
+                int pid;
+                try { pid = p.Id; }
+                catch { continue; }
                 finally { p.Dispose(); }
+
+                if (pid <= 4 || pid == selfId) continue;
+                IntPtr hProc = OpenProcess(ProcessSetQuotaAndQueryLimited, false, (uint)pid);
+                if (hProc == IntPtr.Zero) continue;
+                try { EmptyWorkingSet(hProc); }
+                catch { }
+                finally { CloseHandle(hProc); }
             }
             return Math.Max(0, AvailableMB() - before);
         }

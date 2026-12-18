@@ -776,17 +776,16 @@ public sealed class AiQuotaEngine : IDisposable
             return new QuotaFetchResult(false, localCred.OrgName, "OpenCode", Array.Empty<QuotaWindow>(),
                 "登录已过期", "OpenCode Console 登录已过期，打开一次 OpenCode 即可自动续期", RequiresAuth: true);
 
-        string token = !string.IsNullOrWhiteSpace(apiKey) ? apiKey : localCred!.AccessToken;
+        bool hasManualApiKey = !string.IsNullOrWhiteSpace(apiKey);
+        string token = hasManualApiKey ? apiKey! : localCred!.AccessToken;
         string planLabel = !string.IsNullOrWhiteSpace(localCred?.OrgName) ? localCred!.OrgName : "OpenCode Go";
 
-        // 优先走 Console OAuth 的 /api/go/status（带 x-org-id）；手动 API Key 走 /zen/go/v1/usage
-        var urls = new List<(string Url, bool SendOrg)>();
-        if (localCred is not null && !string.IsNullOrWhiteSpace(localCred.ServerUrl)
-            && QuotaSecurityGuard.IsAllowedUrl(localCred.ServerUrl))
-        {
-            urls.Add((localCred.ServerUrl.TrimEnd('/') + "/api/go/status", true));
-        }
-        urls.Add(("https://opencode.ai/zen/go/v1/usage", !string.IsNullOrWhiteSpace(localCred?.OrgId)));
+        // 优先走 Console OAuth 的 /api/go/status（带 x-org-id）；手动 API Key 仅发往官方 /zen/go/v1/usage。
+        // 【安全红线】当本机凭据绑定了非 opencode.ai 的自建服务器时，严禁在自建站返回 404/5xx 时回退把内网 Bearer Token 发往公网 opencode.ai。
+        var urls = BuildOpenCodeEndpointList(hasManualApiKey, localCred?.ServerUrl, localCred?.OrgId);
+        if (urls.Count == 0)
+            return new QuotaFetchResult(false, planLabel, "OpenCode", Array.Empty<QuotaWindow>(),
+                "地址不受信任", "OpenCode 服务器地址必须使用 HTTPS 或本机环回地址");
 
         HttpStatusCode lastStatus = 0;
         foreach (var (url, sendOrg) in urls)
@@ -817,6 +816,32 @@ public sealed class AiQuotaEngine : IDisposable
 
         return new QuotaFetchResult(false, planLabel, "OpenCode", Array.Empty<QuotaWindow>(),
             $"HTTP {(int)lastStatus}", $"OpenCode 接口返回 HTTP {(int)lastStatus}");
+    }
+
+    public static List<(string Url, bool SendOrg)> BuildOpenCodeEndpointList(
+        bool hasManualApiKey, string? localServerUrl, string? orgId)
+    {
+        var urls = new List<(string Url, bool SendOrg)>(2);
+        if (hasManualApiKey)
+        {
+            urls.Add(("https://opencode.ai/zen/go/v1/usage", false));
+            return urls;
+        }
+
+        bool hasCustomOrLocalServer = !string.IsNullOrWhiteSpace(localServerUrl);
+        if (hasCustomOrLocalServer)
+        {
+            if (!QuotaSecurityGuard.IsAllowedUrl(localServerUrl))
+                return urls;
+            string normalized = QuotaSecurityGuard.NormalizeBaseUrl(localServerUrl);
+            urls.Add((normalized + "/api/go/status", true));
+            if (QuotaSecurityGuard.IsOfficialOpenCodeHost(localServerUrl))
+                urls.Add(("https://opencode.ai/zen/go/v1/usage", !string.IsNullOrWhiteSpace(orgId)));
+            return urls;
+        }
+
+        urls.Add(("https://opencode.ai/zen/go/v1/usage", !string.IsNullOrWhiteSpace(orgId)));
+        return urls;
     }
 
     private async Task<QuotaFetchResult> FetchAntigravityQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
@@ -1155,9 +1180,11 @@ public sealed class AiQuotaEngine : IDisposable
                                 long tok = ToLong(row, "tokens_used");
                                 if (tok <= 0) continue;
                                 long ts = ToLong(row, "updated_at");
+                                var tsDto = LocalSessionParsers.NormalizeUnixTimestamp(ts) ?? cutoffUtc;
+                                if (tsDto < cutoffUtc) continue;
                                 string model = ToStr(row, "model") ?? "gpt-5-codex";
                                 records.Add(new TokenUsageRecord(
-                                    DateTimeOffset.FromUnixTimeSeconds(ts), model, tok, 0, 0, 0, null, ToStr(row, "id")));
+                                    tsDto, model, tok, 0, 0, 0, null, ToStr(row, "id")));
                             }
                         }
                     }
@@ -1670,7 +1697,7 @@ public sealed class AiQuotaEngine : IDisposable
         if (v.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(v.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
             return dt;
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long n) && n > 0)
-            return n > 1_000_000_000_000L ? DateTimeOffset.FromUnixTimeMilliseconds(n) : DateTimeOffset.FromUnixTimeSeconds(n);
+            return LocalSessionParsers.NormalizeUnixTimestamp(n);
         return null;
     }
 

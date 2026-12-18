@@ -533,11 +533,24 @@ public sealed class SettingsWindow : Window
         _settings.McpEnabled = false;
         _settings.MonitorIntervalMs = 1000;
         _settings.PreferredNetwork = "";
+        _settings.ClipboardRetention = "session";
         _settings.ClipboardExcludedProcesses = "";
+        _settings.CompactViewPinned = false;
+        _settings.AutoCycleViews = false;
+        _settings.AutoCloseBuiltin = false;
+        _settings.AutoColorByScreen = "";
+        _settings.DisplayPreferences = "";
+        _settings.AiQuotaColumnsJson = "";
+        _settings.AiQuotaShowRemaining = false;
+        _settings.AiQuotaNestedRings = true;
+        _settings.AiQuotaRingLetters = true;
+        _settings.AiQuotaCustomPricesJson = "";
         ClipboardService.SetExcludedProcesses("");
+        _host.SetClipboardRetention("session");
         BatteryHistoryService.SetEnabled(true);   // 和设置页的开关走同一个入口
         _settings.Save();
         _host.McpChanged();
+        _host.ApplyAiQuotaConfig();
 
         _host.SetTheme("Dark");
         _host.SetLanguage("auto");
@@ -1098,9 +1111,11 @@ public sealed class SettingsWindow : Window
                     btnBrowser.Click += (_, _) =>
                     {
                         string url = $"https://{desc.OfficialDomain}";
-                        if (BrowserLoginHelper.LaunchIsolatedLogin(url, out _, out string err))
+                        if (BrowserLoginHelper.LaunchIsolatedLogin(url, out string? isolatedProfile, out string err))
                         {
-                            statusTb.Text = $"已以独立临时配置打开 {url}（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。";
+                            statusTb.Text = isolatedProfile is not null
+                                ? $"已以独立临时配置打开 {url}（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。"
+                                : $"未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 {url}。";
                             statusTb.Foreground = BrushOf(_p.Accent);
                         }
                         else

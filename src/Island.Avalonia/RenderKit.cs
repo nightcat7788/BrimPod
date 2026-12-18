@@ -155,6 +155,8 @@ internal static class RenderKit
                 var bmp = new Bitmap(ms);
                 if (_bitmaps.Count >= 256)
                 {
+                    // 先清空引用快查弱表再 Dispose 被淘汰位图，防止 AppIconCache 长生命周期 byte[] 命中已释放的 Bitmap 抛 ObjectDisposedException
+                    _bitmapByRef.Clear();
                     foreach (var oldKey in _bitmaps.Keys.Take(64).ToList())
                     {
                         if (_bitmaps.Remove(oldKey, out var oldBmp))
@@ -175,6 +177,7 @@ internal static class RenderKit
     {
         lock (_bitmapGate)
         {
+            _bitmapByRef.Clear();
             foreach (var bmp in _bitmaps.Values)
             {
                 try { bmp.Dispose(); } catch { }

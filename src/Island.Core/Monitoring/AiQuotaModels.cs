@@ -166,7 +166,6 @@ public sealed class QuotaColumnConfig
     public string[]? RingSlots { get; set; }
     public bool OnlineEnabled { get; set; } = true;
     public bool CliProbeEnabled { get; set; } = false;
-    public string CustomSiteUrl { get; set; } = "";
     public bool Enabled { get; set; } = true;
 
     [JsonIgnore]
@@ -218,7 +217,6 @@ public sealed class QuotaColumnConfig
         RingSlots = RingSlots?.ToArray(),
         OnlineEnabled = OnlineEnabled,
         CliProbeEnabled = CliProbeEnabled,
-        CustomSiteUrl = CustomSiteUrl,
         Enabled = Enabled,
     };
 
@@ -504,13 +502,34 @@ public static class QuotaSecurityGuard
         return false;
     }
 
+    public static bool IsOfficialOpenCodeHost(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        string host = uri.IdnHost.ToLowerInvariant().TrimEnd('.');
+        return host.Equals("opencode.ai", StringComparison.Ordinal)
+            || host.EndsWith(".opencode.ai", StringComparison.Ordinal);
+    }
+
     public static string NormalizeBaseUrl(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
-        string s = raw.Trim().TrimEnd('/');
-        if (s.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
-            s = s[..^3].TrimEnd('/');
-        return s;
+        string trimmed = raw.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+        {
+            string authority = uri.IsDefaultPort ? $"{uri.Scheme}://{uri.IdnHost}" : $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}";
+            string path = uri.AbsolutePath.TrimEnd('/');
+            trimmed = authority + path;
+        }
+        else
+        {
+            trimmed = trimmed.TrimEnd('/');
+        }
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[..^3].TrimEnd('/');
+        return trimmed;
     }
 }
 

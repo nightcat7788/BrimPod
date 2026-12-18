@@ -21,42 +21,6 @@ public static class LiquidGeometry
         _ => new Point(line - v, u), // right
     };
 
-    /// <summary>圆角矩形路径（四角独立半径，顺时针 tl,tr,br,bl）。</summary>
-    public static StreamGeometry RoundedRect(Rect r, double tl, double tr, double br, double bl)
-    {
-        var g = new StreamGeometry();
-        double x = r.X, y = r.Y, w = r.Width, h = r.Height;
-        double m = Math.Max(0, Math.Min(w, h) / 2);
-        tl = Easing.Clamp(tl, 0, m); tr = Easing.Clamp(tr, 0, m);
-        br = Easing.Clamp(br, 0, m); bl = Easing.Clamp(bl, 0, m);
-        using (var c = g.Open())
-        {
-            c.BeginFigure(new Point(x + tl, y), true, true);
-            c.LineTo(new Point(x + w - tr, y), true, false);
-            if (tr > 0)
-                c.BezierTo(new Point(x + w - tr + tr * K, y),
-                                new Point(x + w, y + tr - tr * K),
-                                new Point(x + w, y + tr), true, false);
-            c.LineTo(new Point(x + w, y + h - br), true, false);
-            if (br > 0)
-                c.BezierTo(new Point(x + w, y + h - br + br * K),
-                                new Point(x + w - br + br * K, y + h),
-                                new Point(x + w - br, y + h), true, false);
-            c.LineTo(new Point(x + bl, y + h), true, false);
-            if (bl > 0)
-                c.BezierTo(new Point(x + bl - bl * K, y + h),
-                                new Point(x, y + h - bl + bl * K),
-                                new Point(x, y + h - bl), true, false);
-            c.LineTo(new Point(x, y + tl), true, false);
-            if (tl > 0)
-                c.BezierTo(new Point(x, y + tl - tl * K),
-                                new Point(x + tl - tl * K, y),
-                                new Point(x + tl, y), true, false);
-        }
-        g.Freeze();
-        return g;
-    }
-
     /// <summary>断开后残留在边缘、正在缩回的半个小水滴。</summary>
     public static StreamGeometry? Drip(string edge, double line, double c, double r)
     {

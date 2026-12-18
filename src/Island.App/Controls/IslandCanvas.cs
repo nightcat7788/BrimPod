@@ -1235,18 +1235,21 @@ public sealed class IslandCanvas : FrameworkElement
         public double CapsuleW => ContentW + DashPadX * 2;
     }
 
+    private readonly double[] _dashSpectrumScratch = new double[12];
+    private Rect _cachedMediaCoverBox;
+    private RectangleGeometry? _cachedMediaCoverClip;
+
     private DashLayout LayoutDash(Palette pal, double ppd)
     {
         var snap = Snapshot;
         var l = new DashLayout();
 
-        // ⓪ CPU 频谱柱（对应 cores 开关）
+        // ⓪ CPU 频谱柱（对应 cores 开关，复用固定缓冲避免每帧 new double[n]）
         if (Want("cores") && CpuHistory is { Length: > 0 } hist && CpuHistoryCount > 1)
         {
-            int n = Math.Min(12, Math.Min(CpuHistoryCount, hist.Length));
-            var slice = new double[n];
-            Array.Copy(hist, hist.Length - n, slice, 0, n);
-            l.Spectrum = slice;
+            int n = Math.Min(_dashSpectrumScratch.Length, Math.Min(CpuHistoryCount, hist.Length));
+            Array.Copy(hist, hist.Length - n, _dashSpectrumScratch, 0, n);
+            l.Spectrum = _dashSpectrumScratch;
             l.SpectrumCount = n;
         }
 
@@ -1479,11 +1482,18 @@ public sealed class IslandCanvas : FrameworkElement
         Color accent = m?.AccentColor ?? pal.Accent;
         double x = r.X + 14;
 
-        // 左：28×28 圆角封面或唱片矢量
+        // 左：28×28 圆角封面或唱片矢量（复用冻结裁剪几何，避免 30fps 律动时每帧 new RectangleGeometry）
         var coverBox = RenderKit.SafeRect(x, cy - 14, 28, 28);
         if (m?.Cover is not null)
         {
-            dc.PushClip(new RectangleGeometry(coverBox, 7, 7));
+            if (_cachedMediaCoverClip is null || _cachedMediaCoverBox != coverBox)
+            {
+                var clip = new RectangleGeometry(coverBox, 7, 7);
+                clip.Freeze();
+                _cachedMediaCoverClip = clip;
+                _cachedMediaCoverBox = coverBox;
+            }
+            dc.PushClip(_cachedMediaCoverClip);
             dc.DrawImage(m.Cover, coverBox);
             dc.Pop();
             dc.DrawRoundedRectangle(null, PenOf(pal.Rim, 0.8, 0.5), coverBox, 7, 7);
@@ -1701,7 +1711,7 @@ public sealed class IslandCanvas : FrameworkElement
     private static double DrawIcon(DrawingContext dc, Glyph g, double x, double cy, Color color, double scale = 1.0)
     {
         var geos = _iconGeos.GetOrAdd(g, BuildIcon);
-        dc.PushTransform(new MatrixTransform(scale, 0, 0, scale, x, cy - 6 * scale));
+        dc.PushTransform(RenderKit.MatrixTransformOf(scale, x, cy - 6 * scale));
         try
         {
             if (geos.HasStroke)

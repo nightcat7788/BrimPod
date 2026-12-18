@@ -36,6 +36,7 @@ public static class DeviceService
     private static volatile bool _highFreq;
     private static int _sampleCycle;
     private static int _sampling;
+    private static int _forceWirelessPending;
     private static long _lastSampleTick;
 
     /// <summary>每次后台采样刷新完成后触发（供 UI 立即重绘设备页、监控页与收起胶囊）。</summary>
@@ -87,7 +88,9 @@ public static class DeviceService
         _ = Task.Run(async () =>
         {
             await Task.Delay(2000).ConfigureAwait(false);   // 等驱动把新设备的属性填好
-            Sample(forceWirelessScan: true);
+            bool stillWanted;
+            lock (_gate) stillWanted = _wanted;
+            if (stillWanted) Sample(forceWirelessScan: true);
         });
     }
 
@@ -152,10 +155,12 @@ public static class DeviceService
 
     private static void Sample(bool forceWirelessScan)
     {
+        if (forceWirelessScan) Interlocked.Exchange(ref _forceWirelessPending, 1);
         if (Interlocked.CompareExchange(ref _sampling, 1, 0) != 0) return;
         bool changed = false;
         try
         {
+            bool forced = forceWirelessScan || Interlocked.Exchange(ref _forceWirelessPending, 0) != 0;
             var list = new List<DeviceInfo>();
             DeviceInfo? freshBuiltin = null;
             try
@@ -174,7 +179,7 @@ public static class DeviceService
             int cycle = Interlocked.Increment(ref _sampleCycle);
             bool hasKnownWireless;
             lock (_gate) hasKnownWireless = _cachedWireless.Count > 0;
-            bool scanWireless = forceWirelessScan || _highFreq
+            bool scanWireless = forced || _highFreq
                 || (hasKnownWireless ? cycle % 2 == 1 : cycle % 8 == 1);
 
             if (scanWireless)
@@ -232,6 +237,12 @@ public static class DeviceService
         {
             Volatile.Write(ref _lastSampleTick, Environment.TickCount64);
             Volatile.Write(ref _sampling, 0);
+            if (Interlocked.Exchange(ref _forceWirelessPending, 0) != 0)
+            {
+                bool stillWanted;
+                lock (_gate) stillWanted = _wanted;
+                if (stillWanted) _ = Task.Run(() => Sample(forceWirelessScan: true));
+            }
         }
         if (changed)
         {

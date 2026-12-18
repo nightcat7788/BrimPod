@@ -66,5 +66,37 @@ internal static class LyricsEngineTests
         var cached = client.FetchAsync("TestTrack", "TestArtist", "TestAlbum", 180, CancellationToken.None).GetAwaiter().GetResult();
         check("LyricsClient 解析 LRCLIB JSON 并命中 LRU 缓存",
             fetched is not null && fetched.Lines.Count == 2 && cached is not null && handler.CallCount == 1);
+
+        // 5. 瞬时网络异常不写入负缓存，且 /api/search 中 0 时长条目不会压过精确时长条目
+        bool failFirst = true;
+        var searchHandler = new StubHttpHandler(req =>
+        {
+            if (failFirst)
+            {
+                failFirst = false;
+                throw new HttpRequestException("transient network glitch");
+            }
+            if (req.RequestUri!.AbsolutePath == "/api/get")
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+
+            string arr = """
+            [
+              {"duration":0,"syncedLyrics":"[00:01.00]Wrong zero-duration entry"},
+              {"duration":201,"syncedLyrics":"[00:01.00]Exact duration match"}
+            ]
+            """;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(arr, Encoding.UTF8, "application/json"),
+            };
+        });
+        using var searchClient = new LyricsClient(searchHandler);
+        var transientMiss = searchClient.FetchAsync("RetrySong", "RetryArtist", "", 200, CancellationToken.None).GetAwaiter().GetResult();
+        var retryHit = searchClient.FetchAsync("RetrySong", "RetryArtist", "", 200, CancellationToken.None).GetAwaiter().GetResult();
+        check("LyricsClient 瞬时异常不污染缓存且搜索优先选择真实时长匹配项",
+            transientMiss is { Lines.Count: 0 }
+            && retryHit is not null
+            && retryHit.Lines.Count == 1
+            && retryHit.Lines[0].Text == "Exact duration match");
     }
 }

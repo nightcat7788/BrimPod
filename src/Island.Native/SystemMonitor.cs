@@ -165,6 +165,7 @@ public sealed class SystemMonitor : IDisposable
 
     internal static void AppendRunLog(string line)
     {
+        const long MaxRunLogBytes = 1024 * 1024;
         try
         {
             string dir = System.IO.Path.Combine(
@@ -172,7 +173,15 @@ public sealed class SystemMonitor : IDisposable
             lock (_logLock)
             {
                 System.IO.Directory.CreateDirectory(dir);
-                System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "run.log"), line);
+                string logPath = System.IO.Path.Combine(dir, "run.log");
+                var fi = new System.IO.FileInfo(logPath);
+                if (fi.Exists && fi.Length > MaxRunLogBytes)
+                {
+                    string oldPath = logPath + ".old";
+                    try { System.IO.File.Move(logPath, oldPath, overwrite: true); }
+                    catch { try { System.IO.File.Delete(logPath); } catch { } }
+                }
+                System.IO.File.AppendAllText(logPath, line);
             }
         }
         catch { }
@@ -240,7 +249,7 @@ public sealed class SystemMonitor : IDisposable
 
     private sealed class DiskChannel
     {
-        public string Name = "";
+        public string[] Letters = Array.Empty<string>();
         public PerformanceCounter? Active, Read, Write;
         public void Dispose()
         {
@@ -280,15 +289,21 @@ public sealed class SystemMonitor : IDisposable
             foreach (string inst in cat.GetInstanceNames())
             {
                 if (inst.Equals("_Total", StringComparison.OrdinalIgnoreCase)) continue;
-                string letter = "";
+                var letters = new List<string>(2);
                 for (int i = 0; i + 1 < inst.Length; i++)
+                {
                     if (char.IsLetter(inst[i]) && inst[i + 1] == ':')
-                        letter = char.ToUpperInvariant(inst[i]) + ":";
-                if (letter.Length == 0) continue;
+                    {
+                        string dl = char.ToUpperInvariant(inst[i]) + ":";
+                        if (!letters.Contains(dl, StringComparer.OrdinalIgnoreCase))
+                            letters.Add(dl);
+                    }
+                }
+                if (letters.Count == 0) continue;
                 DiskChannel? ch = null;
                 try
                 {
-                    ch = new DiskChannel { Name = letter };
+                    ch = new DiskChannel { Letters = letters.ToArray() };
                     ch.Active = new PerformanceCounter("PhysicalDisk", "% Disk Time", inst, true);
                     ch.Read = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", inst, true);
                     ch.Write = new PerformanceCounter("PhysicalDisk", "Disk Write Bytes/sec", inst, true);
@@ -362,12 +377,15 @@ public sealed class SystemMonitor : IDisposable
                 if (double.IsFinite(rawW)) wr = Math.Max(0, rawW);
             }
             catch { }
-            _driveSpace.TryGetValue(ch.Name, out var sp);
-            list.Add(new DiskStat
+            foreach (string driveName in ch.Letters)
             {
-                Name = ch.Name, ActivePercent = a, ReadSpeed = rd, WriteSpeed = wr,
-                UsedGB = sp.used, TotalGB = sp.total,
-            });
+                _driveSpace.TryGetValue(driveName, out var sp);
+                list.Add(new DiskStat
+                {
+                    Name = driveName, ActivePercent = a, ReadSpeed = rd, WriteSpeed = wr,
+                    UsedGB = sp.used, TotalGB = sp.total,
+                });
+            }
         }
         return list.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).Take(4).ToArray();
     }
@@ -549,16 +567,19 @@ public sealed class SystemMonitor : IDisposable
         if (Interlocked.CompareExchange(ref _sampling, 1, 0) != 0) return;
         try
         {
+            MonitorSnapshot? snap = null;
             lock (_resourceLock)
             {
                 if (_stopping || _disposed) return;
-                SampleCore();
+                snap = SampleCore();
             }
+            if (snap is not null && !_stopping && !_disposed)
+                Snapshot?.Invoke(snap);
         }
         finally { Volatile.Write(ref _sampling, 0); }
     }
 
-    private void SampleCore()
+    private MonitorSnapshot? SampleCore()
     {
         SamplerDemand demand = CurrentDemand;
         bool wantGpu = (demand & SamplerDemand.Gpu) != 0;
@@ -662,8 +683,7 @@ public sealed class SystemMonitor : IDisposable
             Status = status,
         };
         Volatile.Write(ref _current, snap);
-        if (_stopping || _disposed) return;
-        Snapshot?.Invoke(snap);
+        return (_stopping || _disposed) ? null : snap;
     }
 
     private readonly string _sysRoot = (System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\").TrimEnd('\\');
@@ -760,6 +780,21 @@ public sealed class SystemMonitor : IDisposable
     private long _pingMs = -1;
     private long _lastPingTick;
 
+    private static readonly string[] PingTargets = BuildPingTargets();
+
+    private static string[] BuildPingTargets()
+    {
+        try
+        {
+            bool isCn = string.Equals(System.Globalization.RegionInfo.CurrentRegion.TwoLetterISORegionName, "CN", StringComparison.OrdinalIgnoreCase);
+            return isCn ? new[] { "223.5.5.5", "1.1.1.1" } : new[] { "1.1.1.1", "223.5.5.5" };
+        }
+        catch
+        {
+            return new[] { "1.1.1.1", "223.5.5.5" };
+        }
+    }
+
     private void SamplePing()
     {
         long nowTick = Environment.TickCount64;
@@ -770,9 +805,20 @@ public sealed class SystemMonitor : IDisposable
             try
             {
                 using var p = new Ping();
-                var r = await p.SendPingAsync("223.5.5.5", 1500);
-                long rtt = r.Status == IPStatus.Success ? r.RoundtripTime : -1;
-                Volatile.Write(ref _pingMs, rtt);
+                foreach (string host in PingTargets)
+                {
+                    try
+                    {
+                        var r = await p.SendPingAsync(host, 1200).ConfigureAwait(false);
+                        if (r.Status == IPStatus.Success)
+                        {
+                            Volatile.Write(ref _pingMs, r.RoundtripTime);
+                            return;
+                        }
+                    }
+                    catch { }
+                }
+                Volatile.Write(ref _pingMs, -1);
             }
             catch
             {
@@ -820,7 +866,7 @@ public sealed class SystemMonitor : IDisposable
         _todayDown += deltaIn;
         _todayUp += deltaOut;
 
-        if (_lastTrafficSaveTick == 0 || nowTick - _lastTrafficSaveTick >= 30_000)
+        if (_trafficLoaded && (_lastTrafficSaveTick == 0 || nowTick - _lastTrafficSaveTick >= 30_000))
         {
             _lastTrafficSaveTick = nowTick;
             SaveTraffic();
@@ -834,6 +880,7 @@ public sealed class SystemMonitor : IDisposable
 
     private DateTime _today = DateTime.Now.Date;
     private long _todayDown, _todayUp;
+    private bool _trafficLoaded;
 
     private static string TrafficFile => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "traffic.json");
@@ -843,22 +890,29 @@ public sealed class SystemMonitor : IDisposable
     {
         try
         {
-            if (!System.IO.File.Exists(TrafficFile)) return;
-            var json = System.IO.File.ReadAllText(TrafficFile);
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            string date = root.GetProperty("date").GetString() ?? "";
-            if (date == DateTime.Now.ToString("yyyy-MM-dd"))
+            if (System.IO.File.Exists(TrafficFile))
             {
-                _todayDown = root.GetProperty("down").GetInt64();
-                _todayUp = root.GetProperty("up").GetInt64();
+                var json = System.IO.File.ReadAllText(TrafficFile);
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                string date = root.GetProperty("date").GetString() ?? "";
+                if (date == DateTime.Now.ToString("yyyy-MM-dd"))
+                {
+                    _todayDown += Math.Max(0, root.GetProperty("down").GetInt64());
+                    _todayUp += Math.Max(0, root.GetProperty("up").GetInt64());
+                }
             }
         }
         catch { }
+        finally
+        {
+            _trafficLoaded = true;
+        }
     }
 
     private void SaveTraffic()
     {
+        if (!_trafficLoaded) return;
         try
         {
             var today = DateTime.Now.Date;
@@ -869,9 +923,16 @@ public sealed class SystemMonitor : IDisposable
             }
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(TrafficFile)!);
             string json = $"{{\"date\":\"{_today:yyyy-MM-dd}\",\"down\":{_todayDown},\"up\":{_todayUp}}}";
-            string tmp = TrafficFile + ".tmp";
-            System.IO.File.WriteAllText(tmp, json);
-            System.IO.File.Move(tmp, TrafficFile, true);
+            string tmp = $"{TrafficFile}.tmp.{Environment.ProcessId}";
+            try
+            {
+                System.IO.File.WriteAllText(tmp, json);
+                System.IO.File.Move(tmp, TrafficFile, true);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
+            }
         }
         catch { }
     }

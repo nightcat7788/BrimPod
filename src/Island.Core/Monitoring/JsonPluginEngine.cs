@@ -51,23 +51,73 @@ public static class JsonPluginEngine
     {
         string root = pluginsRoot ?? DefaultPluginsDirectory();
         if (!Directory.Exists(root)) return Array.Empty<ResolvedPluginCard>();
-
-        var result = new List<ResolvedPluginCard>();
         try
         {
+            if ((new DirectoryInfo(root).Attributes & FileAttributes.ReparsePoint) != 0)
+                return Array.Empty<ResolvedPluginCard>();
+        }
+        catch { return Array.Empty<ResolvedPluginCard>(); }
+
+        var result = new List<ResolvedPluginCard>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            string rootPrefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
             string[] dirs = Directory.GetDirectories(root);
             Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
             foreach (string dir in dirs)
             {
                 if (result.Count >= MaxPlugins) break;
-                string manifestPath = Path.Combine(dir, "manifest.json");
+                string fullDir = Path.GetFullPath(dir);
+                if (!fullDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if ((new DirectoryInfo(fullDir).Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                string manifestPath = Path.Combine(fullDir, "manifest.json");
                 if (!File.Exists(manifestPath)) continue;
-                var card = LoadOne(dir);
-                if (card is not null) result.Add(card);
+                var card = LoadOne(fullDir);
+                if (card is not null && seenIds.Add(card.Id))
+                    result.Add(card);
             }
         }
         catch { }
         return result;
+    }
+
+    /// <summary>仅检查一级插件目录（最多 MaxPlugins 个）下的 manifest.json 与 state.json，避免递归扫 node_modules 或循环联接点。</summary>
+    public static long ComputeDirectoryStamp(string? pluginsRoot)
+    {
+        if (string.IsNullOrWhiteSpace(pluginsRoot) || !Directory.Exists(pluginsRoot)) return 0;
+        try
+        {
+            var rootDi = new DirectoryInfo(pluginsRoot);
+            if ((rootDi.Attributes & FileAttributes.ReparsePoint) != 0) return 0;
+            long stamp = rootDi.LastWriteTimeUtc.Ticks;
+            string[] dirs = Directory.GetDirectories(pluginsRoot);
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            int checkedDirs = 0;
+            foreach (string dir in dirs)
+            {
+                if (checkedDirs >= MaxPlugins) break;
+                try
+                {
+                    var di = new DirectoryInfo(dir);
+                    if ((di.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    checkedDirs++;
+                    foreach (string name in new[] { "manifest.json", "state.json" })
+                    {
+                        var fi = new FileInfo(Path.Combine(dir, name));
+                        if (fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0)
+                            stamp = HashCode.Combine(stamp, fi.LastWriteTimeUtc.Ticks, fi.Length);
+                    }
+                }
+                catch { }
+            }
+            return stamp;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     public static ResolvedPluginCard? LoadOne(string pluginFolder)
@@ -78,11 +128,16 @@ public static class JsonPluginEngine
 
         try
         {
+            if ((new DirectoryInfo(pluginFolder).Attributes & FileAttributes.ReparsePoint) != 0)
+                return ErrorCard(fallbackId, fallbackId, "拒绝加载符号链接或目录联接插件");
+
             var mInfo = new FileInfo(manifestPath);
             if (!mInfo.Exists || mInfo.Length > MaxManifestBytes)
                 return ErrorCard(fallbackId, fallbackId, "manifest.json 缺失或超过 64 KiB 限制");
+            if ((mInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                return ErrorCard(fallbackId, fallbackId, "拒绝加载符号链接 manifest.json");
 
-            using var mDoc = JsonDocument.Parse(File.ReadAllText(manifestPath, Encoding.UTF8));
+            using var mDoc = JsonDocument.Parse(ReadSharedUtf8(manifestPath));
             var root = mDoc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return ErrorCard(fallbackId, fallbackId, "manifest.json 根节点必须为对象");
@@ -107,11 +162,13 @@ public static class JsonPluginEngine
                 try
                 {
                     var sInfo = new FileInfo(statePath);
-                    if (sInfo.Length > MaxStateBytes)
+                    if ((sInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                        stateErr = "拒绝读取符号链接 state.json";
+                    else if (sInfo.Length > MaxStateBytes)
                         stateErr = "state.json 超过 128 KiB 限制";
                     else
                     {
-                        sDoc = JsonDocument.Parse(File.ReadAllText(statePath, Encoding.UTF8));
+                        sDoc = JsonDocument.Parse(ReadSharedUtf8(statePath));
                         if (sDoc.RootElement.ValueKind != JsonValueKind.Object)
                         {
                             sDoc.Dispose();
@@ -185,16 +242,15 @@ public static class JsonPluginEngine
             }
 
             string text;
-            if (bound is { } bt)
+            if (item.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                text = ClampText(InterpolateTemplate(tEl.GetString() ?? "", state), 160);
+            else if (bound is { } bt)
                 text = FormatBoundValue(bt);
             else
-            {
-                string rawText = item.TryGetProperty("text", out var tEl) ? (tEl.GetString() ?? "") : "—";
-                text = ClampText(InterpolateTemplate(rawText, state), 160);
-            }
+                text = "—";
 
             if (string.IsNullOrEmpty(text)) text = "—";
-            double metricVal = kind == PluginBlockKind.Metric ? ResolveNumericValue(item, null, state) : 0;
+            double metricVal = kind == PluginBlockKind.Metric ? ResolveNumericValue(item, bound, state) : 0;
             list.Add(new ResolvedPluginBlock(kind.Value, text, label, metricVal));
         }
         return list;
@@ -271,17 +327,36 @@ public static class JsonPluginEngine
         if (string.IsNullOrEmpty(path) || path.Length > 128) return null;
         foreach (char c in path)
         {
-            bool ok = c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '.';
+            bool ok = c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '-' or '.';
             if (!ok) return null;
         }
         var cur = root;
         foreach (string seg in path.Split('.'))
         {
-            if (seg.Length == 0 || cur.ValueKind != JsonValueKind.Object) return null;
-            if (!cur.TryGetProperty(seg, out var next)) return null;
-            cur = next;
+            if (seg.Length == 0) return null;
+            if (cur.ValueKind == JsonValueKind.Object)
+            {
+                if (!cur.TryGetProperty(seg, out var next)) return null;
+                cur = next;
+            }
+            else if (cur.ValueKind == JsonValueKind.Array && int.TryParse(seg, NumberStyles.None, CultureInfo.InvariantCulture, out int arrIdx))
+            {
+                if (arrIdx < 0 || arrIdx >= cur.GetArrayLength()) return null;
+                cur = cur[arrIdx];
+            }
+            else
+            {
+                return null;
+            }
         }
         return cur;
+    }
+
+    private static string ReadSharedUtf8(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        return sr.ReadToEnd();
     }
 
     private static bool TryAsDouble(JsonElement el, out double v)

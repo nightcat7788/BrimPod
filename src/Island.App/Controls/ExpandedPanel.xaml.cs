@@ -80,11 +80,37 @@ public partial class ExpandedPanel : UserControl
 
     private bool _suppressToggle;
 
+    private Window? _activePreviewWindow;
+
+    private void ShowSinglePreviewWindow(Window win)
+    {
+        try
+        {
+            if (_activePreviewWindow is { IsLoaded: true } prev)
+                prev.Close();
+        }
+        catch { }
+        _activePreviewWindow = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_activePreviewWindow, win))
+                _activePreviewWindow = null;
+        };
+        win.Show();
+    }
+
+    public void SyncQuickControlsFromData()
+    {
+        if (DataContext is PanelData pd)
+            btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
+    }
+
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
         if (e.Property == DataContextProperty)
         {
             _suppressToggle = true;
+            SyncQuickControlsFromData();
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _suppressToggle = false));
         }
         base.OnPropertyChanged(e);
@@ -161,6 +187,7 @@ public partial class ExpandedPanel : UserControl
         {
             RefreshDisplayCards();
             RefreshPowerPlans();
+            SyncQuickControlsFromData();
         }
     }
 
@@ -228,8 +255,7 @@ public partial class ExpandedPanel : UserControl
         {
             try
             {
-                var preview = new ImagePreviewWindow(png, row.Preview, CurrentPalette);
-                preview.Show();
+                ShowSinglePreviewWindow(new ImagePreviewWindow(png, row.Preview, CurrentPalette));
                 shelfHint.Text = "已打开图片大图预览（按 Esc 关闭）";
             }
             catch
@@ -267,9 +293,9 @@ public partial class ExpandedPanel : UserControl
             try
             {
                 if (row.IsImage && row.Raw.ImagePng is { Length: > 0 } png)
-                    new ImagePreviewWindow(png, row.Preview, CurrentPalette).Show();
+                    ShowSinglePreviewWindow(new ImagePreviewWindow(png, row.Preview, CurrentPalette));
                 else
-                    new ClipDetailWindow(row.Raw, CurrentPalette).Show();
+                    ShowSinglePreviewWindow(new ClipDetailWindow(row.Raw, CurrentPalette));
             }
             catch { }
         };

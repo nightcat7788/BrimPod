@@ -94,8 +94,6 @@ public static class StartupService
         return StartupMode.Disabled;
     }
 
-    public static bool IsEnabled(bool _ = false) => GetMode() != StartupMode.Disabled;
-
     /// <summary>切换到指定的自启模式；返回 null 表示成功，否则返回具体失败说明（绝不静默降级欺骗用户）。</summary>
     public static string? SetMode(StartupMode mode, bool elevated)
     {
@@ -158,7 +156,7 @@ public static class StartupService
         return false;
     }
 
-    /// <summary>校验目标可执行文件、所在目录及整条祖先路径是否均具备防调包保护（无重解析点、无非管理员写/重命名权限）。</summary>
+    /// <summary>校验目标可执行文件、同目录动态库、所在目录及整条祖先路径是否均具备防调包保护（无重解析点、Owner 与写权限均仅限管理员/系统）。</summary>
     public static bool IsAdminProtectedLocation(string exePath)
     {
         try
@@ -172,6 +170,16 @@ public static class StartupService
             {
                 if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return false;
                 if (!HasAdminOnlyWriteFileAcl(full)) return false;
+            }
+            foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                string ext = Path.GetExtension(f);
+                if (!ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                    && !ext.Equals(".dll", StringComparison.OrdinalIgnoreCase)
+                    && !ext.Equals(".sys", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) return false;
+                if (!HasAdminOnlyWriteFileAcl(f)) return false;
             }
             return true;
         }
@@ -236,14 +244,15 @@ public static class StartupService
         return true;
     }
 
-    /// <summary>检查目录 DACL 是否不存在任何非管理员/非系统的写入权限。</summary>
+    /// <summary>检查目录 Owner 与 DACL 是否均受管理员/系统独占保护（无重解析点、无普通用户写权限或 WRITE_DAC 所有权）。</summary>
     public static bool HasAdminOnlyWriteAcl(string directoryPath)
     {
         try
         {
             var di = new DirectoryInfo(directoryPath);
-            if (!di.Exists) return false;
-            var security = di.GetAccessControl(AccessControlSections.Access);
+            if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var security = di.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            if (!IsTrustedOwnerSid(security.GetOwner(typeof(SecurityIdentifier)))) return false;
             return ValidateSecurityRulesAdminOnlyWrite(
                 security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
         }
@@ -253,13 +262,14 @@ public static class StartupService
         }
     }
 
-    private static bool HasAdminOnlyWriteFileAcl(string filePath)
+    public static bool HasAdminOnlyWriteFileAcl(string filePath)
     {
         try
         {
             var fi = new FileInfo(filePath);
-            if (!fi.Exists) return false;
-            var security = fi.GetAccessControl(AccessControlSections.Access);
+            if (!fi.Exists || (fi.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var security = fi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            if (!IsTrustedOwnerSid(security.GetOwner(typeof(SecurityIdentifier)))) return false;
             return ValidateSecurityRulesAdminOnlyWrite(
                 security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
         }
@@ -267,6 +277,14 @@ public static class StartupService
         {
             return false;
         }
+    }
+
+    private static bool IsTrustedOwnerSid(IdentityReference? owner)
+    {
+        string sid = (owner as SecurityIdentifier)?.Value ?? "";
+        return string.Equals(sid, SystemSid, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sid, BuiltinAdminsSid, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sid, TrustedInstallerSid, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool ValidateSecurityRulesAdminOnlyWrite(AuthorizationRuleCollection rules)
@@ -401,6 +419,11 @@ public static class StartupService
         try
         {
             var di = new DirectoryInfo(directoryPath);
+            if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                error = "程序目录是符号链接或联接点，拒绝加固";
+                return false;
+            }
             var sec = new DirectorySecurity();
             var systemSid = new SecurityIdentifier(SystemSid);
             var adminsSid = new SecurityIdentifier(BuiltinAdminsSid);
@@ -414,13 +437,37 @@ public static class StartupService
             sec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize, inherit, PropagationFlags.None, AccessControlType.Allow));
             di.SetAccessControl(sec);
 
-            // 确保目标可执行文件本身也继承最新受保护 DACL（消除历史显式用户写 ACE）
-            foreach (string exeName in new[] { "BrimPod.exe", "Island.App.exe" })
+            // 递归接管所有子目录与文件（含 BrimPod.exe 及全部 .dll）的 Owner 为 Administrators 并清除显式非管理员 ACE，
+            // 防止原解压普通用户凭文件 Owner 隐式持有的 WRITE_DAC 自行恢复写权限（本地提权）。
+            foreach (string subDir in Directory.EnumerateDirectories(directoryPath, "*", SearchOption.AllDirectories))
             {
-                string exe = Path.Combine(directoryPath, exeName);
-                if (!File.Exists(exe)) continue;
-                var fi = new FileInfo(exe);
-                var fsec = fi.GetAccessControl(AccessControlSections.Access);
+                var sdi = new DirectoryInfo(subDir);
+                if ((sdi.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    error = "程序子目录包含重解析点，拒绝加固";
+                    return false;
+                }
+                var dsec = sdi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                dsec.SetOwner(adminsSid);
+                dsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+                foreach (AuthorizationRule raw in dsec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+                {
+                    if (raw is FileSystemAccessRule explicitRule)
+                        dsec.RemoveAccessRuleSpecific(explicitRule);
+                }
+                sdi.SetAccessControl(dsec);
+            }
+
+            foreach (string file in Directory.EnumerateFiles(directoryPath, "*", SearchOption.AllDirectories))
+            {
+                var fi = new FileInfo(file);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    error = "程序目录内包含符号链接文件，拒绝加固";
+                    return false;
+                }
+                var fsec = fi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                fsec.SetOwner(adminsSid);
                 fsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
                 foreach (AuthorizationRule raw in fsec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
                 {
@@ -529,10 +576,9 @@ public static class StartupService
         try { userSid = WindowsIdentity.GetCurrent().User?.Value; } catch { }
         string xml = BuildTaskXml(exe, userSid);
 
-        string tempDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
-        Directory.CreateDirectory(tempDir);
-        string xmlPath = Path.Combine(tempDir, $"autostart-{Guid.NewGuid():N}.xml");
+        // 临时任务 XML 直接写入已通过 IsAdminProtectedLocation 校验的受保护程序目录内，
+        // 彻底消除写往 %LOCALAPPDATA% 后被普通权限进程 TOCTOU 抢写替换 <Command> 的提权窗口。
+        string xmlPath = Path.Combine(dir, $".autostart-{Guid.NewGuid():N}.xml");
         try
         {
             File.WriteAllText(xmlPath, xml, Encoding.Unicode);
@@ -637,7 +683,7 @@ public static class StartupService
               </Settings>
               <Actions Context="Author">
                 <Exec>
-                  <Command>{escapedExe}</Command>
+                  <Command>"{escapedExe}"</Command>
                   <WorkingDirectory>{escapedDir}</WorkingDirectory>
                 </Exec>
               </Actions>
@@ -807,11 +853,11 @@ public static class StartupService
     {
         try
         {
-            int cp = CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
-            if (cp > 0) return Encoding.GetEncoding(cp);
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            int cp = System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
+            return cp > 0 ? Encoding.GetEncoding(cp) : Encoding.UTF8;
         }
-        catch { }
-        return Encoding.UTF8;
+        catch { return Encoding.UTF8; }
     }
 
     private static (int Code, string Output, string Error) RunSchtasks(string args)

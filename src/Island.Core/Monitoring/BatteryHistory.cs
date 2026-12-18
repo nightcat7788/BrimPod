@@ -129,14 +129,18 @@ public sealed class BatteryHistoryStore
         return store;
     }
 
-    public bool Save(string filePath)
+    public BatterySample[] SnapshotSamples() => _samples.ToArray();
+
+    public bool Save(string filePath) => SaveSamples(_samples, filePath);
+
+    public static bool SaveSamples(IReadOnlyCollection<BatterySample> samples, string filePath)
     {
-        string tmp = filePath + ".tmp." + Environment.ProcessId;
+        string tmp = $"{filePath}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
         try
         {
             string? dir = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_samples, JsonOpts), new UTF8Encoding(false));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(samples, JsonOpts), new UTF8Encoding(false));
             if (!OperatingSystem.IsWindows())
             {
                 try { File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
@@ -146,8 +150,11 @@ public sealed class BatteryHistoryStore
         }
         catch
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             return false;
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
     }
 
@@ -161,8 +168,10 @@ public sealed class BatteryHistoryStore
 public static class BatteryHistoryService
 {
     private static readonly object Gate = new();
+    private static readonly object SaveGate = new();
     private static BatteryHistoryStore? _store;
     private static bool _enabled = true;
+    private static long _snapshotVersion;
 
     public static string DefaultFilePath()
     {
@@ -178,17 +187,37 @@ public static class BatteryHistoryService
 
     public static void Preload()
     {
-        lock (Gate) EnsureLoaded();
+        var loaded = BatteryHistoryStore.Load(DefaultFilePath(), DateTimeOffset.UtcNow);
+        lock (Gate)
+        {
+            _store ??= loaded;
+        }
     }
 
     public static void Record(string deviceKey, int percent, bool charging, DateTimeOffset? timestampUtc = null)
     {
+        BatterySample[]? toSave = null;
+        long ver = 0;
         lock (Gate)
         {
             if (!_enabled) return;
-            EnsureLoaded();
+            EnsureLoadedLocked();
             var sample = new BatterySample(deviceKey, timestampUtc ?? DateTimeOffset.UtcNow, percent, charging);
-            if (_store!.Record(sample)) _store.Save(DefaultFilePath());
+            if (_store!.Record(sample))
+            {
+                ver = ++_snapshotVersion;
+                toSave = _store.SnapshotSamples();
+            }
+        }
+
+        // JSON 序列化与磁盘写入全部放在内存锁 Gate 之外，避免磁盘/杀软抖动阻塞 UI 渲染线程 Summarize
+        if (toSave is not null)
+        {
+            lock (SaveGate)
+            {
+                if (ver >= Interlocked.Read(ref _snapshotVersion))
+                    BatteryHistoryStore.SaveSamples(toSave, DefaultFilePath());
+            }
         }
     }
 
@@ -202,6 +231,6 @@ public static class BatteryHistoryService
         }
     }
 
-    private static void EnsureLoaded()
+    private static void EnsureLoadedLocked()
         => _store ??= BatteryHistoryStore.Load(DefaultFilePath(), DateTimeOffset.UtcNow);
 }

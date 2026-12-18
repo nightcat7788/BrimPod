@@ -49,5 +49,12 @@ internal static class PeripheralAlertTests
             && directEmergency.Evaluate("headset-1", 4, charging: false) == PeripheralAlertLevel.None);
         check("外设告警：空设备键不会生成提醒或状态",
             directEmergency.Evaluate("", 5, charging: false) == PeripheralAlertLevel.None);
+
+        var partialRecharge = new PeripheralAlertEvaluator();
+        check("外设告警：未插线状态短充至 18%（未超过阈值+10%）后再次跌落仍能重新触发严重与紧急提醒",
+            partialRecharge.Evaluate("pad-1", 5, charging: false, threshold: 20) == PeripheralAlertLevel.Emergency
+            && partialRecharge.Evaluate("pad-1", 18, charging: false, threshold: 20) == PeripheralAlertLevel.None
+            && partialRecharge.Evaluate("pad-1", 10, charging: false, threshold: 20) == PeripheralAlertLevel.Critical
+            && partialRecharge.Evaluate("pad-1", 5, charging: false, threshold: 20) == PeripheralAlertLevel.Emergency);
     }
 }

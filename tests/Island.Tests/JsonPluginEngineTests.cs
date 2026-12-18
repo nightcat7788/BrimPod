@@ -67,6 +67,45 @@ internal static class JsonPluginEngineTests
 
             var bad = cards.FirstOrDefault(c => !string.IsNullOrEmpty(c.Error));
             check("JsonPluginEngine 对不支持 apiVersion 输出安全错误卡片", bad is not null && bad.Error!.Contains("99"));
+
+            string bindDir = Path.Combine(root, "kebab-bind");
+            Directory.CreateDirectory(bindDir);
+            File.WriteAllText(Path.Combine(bindDir, "manifest.json"), """
+            {
+              "apiVersion": 1,
+              "id": "demo.kebab-bind",
+              "name": "绑定与路径测试",
+              "views": {
+                "island": [
+                  { "kind": "metric", "label": "负载", "text": "{items.0.name}", "bind": "cpu-load" }
+                ]
+              }
+            }
+            """, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(bindDir, "state.json"), """
+            {
+              "cpu-load": 0.42,
+              "items": [ { "name": "Node-A" } ]
+            }
+            """, Encoding.UTF8);
+
+            // 重复 ID 目录应被去重，不能产生同 ID 双卡片
+            string dupDir = Path.Combine(root, "z-duplicate");
+            Directory.CreateDirectory(dupDir);
+            File.WriteAllText(Path.Combine(dupDir, "manifest.json"), """
+            { "apiVersion": 1, "id": "demo.kebab-bind", "name": "Duplicate" }
+            """, Encoding.UTF8);
+
+            long stamp1 = JsonPluginEngine.ComputeDirectoryStamp(root);
+            var cards2 = JsonPluginEngine.LoadAll(root);
+            var boundCard = cards2.FirstOrDefault(c => c.Id == "demo.kebab-bind");
+            check("JsonPluginEngine 支持 metric bind、kebab-case/数组索引路径解析及重复 ID 去重",
+                cards2.Count == 3
+                && stamp1 != 0
+                && boundCard is not null
+                && boundCard.IslandBlocks.Count == 1
+                && boundCard.IslandBlocks[0].Text == "Node-A"
+                && Math.Abs(boundCard.IslandBlocks[0].Value - 0.42) < 1e-6);
         }
         finally
         {

@@ -100,5 +100,12 @@ internal static class AlertEvaluatorTests
         check("显示文本：温度带 ° 电量带 %",
             AlertEvaluator.FormatValue(AlertKind.HighTemperature, 94.6) == "95°"
             && AlertEvaluator.FormatValue(AlertKind.LowBattery, 18.2) == "18%");
+
+        var evClockBack = new AlertEvaluator();
+        var atFirst = evClockBack.Evaluate(95, null, 100, false, true, 90, true, 20, t0);
+        var afterJumpBack = evClockBack.Evaluate(96, null, 100, false, true, 90, true, 20, t0.AddHours(-2));
+        check("防抖：系统时钟向后回跳不会导致高温告警永久静默且返回传入时间戳",
+            atFirst is { At: var firstAt } && firstAt == t0
+            && afterJumpBack is { Kind: AlertKind.HighTemperature, At: var jumpAt } && jumpAt == t0.AddHours(-2));
     }
 }

@@ -259,18 +259,52 @@ internal static class AiQuotaTests
         {
             Directory.CreateDirectory(tempScanDir);
             string f1 = Path.Combine(tempScanDir, "transcript.jsonl");
-            File.WriteAllText(f1, agyTranscript1);
+            File.WriteAllText(f1, agyTranscript1 + "\n");
             var cache = new SessionFileCache();
             var r1 = cache.ScanDirectory(tempScanDir, "transcript.jsonl", LocalSessionParsers.ParseAntigravityTranscriptJsonl, now.AddDays(-7));
+            File.AppendAllText(f1, agyTranscript2 + "\n");
+            var rAppended = cache.ScanDirectory(tempScanDir, "transcript.jsonl", LocalSessionParsers.ParseAntigravityTranscriptJsonl, now.AddDays(-7));
             File.Delete(f1);
             var r2 = cache.ScanDirectory(tempScanDir, "transcript.jsonl", LocalSessionParsers.ParseAntigravityTranscriptJsonl, now.AddDays(-7));
-            check("AiQuota: SessionFileCache 扫描并在文件删除后自动清空旧记录",
-                r1.Count == 1 && r2.Count == 0);
+            check("AiQuota: SessionFileCache 支持追加字节增量解析并在文件删除后自动清空旧记录",
+                r1.Count == 1 && rAppended.Count == 2 && r2.Count == 0);
         }
         finally
         {
             try { if (Directory.Exists(tempScanDir)) Directory.Delete(tempScanDir, recursive: true); } catch { }
         }
+
+        // Claude Code 多内容块流式日志同 message.id 保留最大累计 output_tokens（防首行 message_start 吞掉 99% 输出）
+        string claudeStart = """{"type":"assistant","timestamp":"__TS__","message":{"id":"msg_stream_1","model":"claude-sonnet-4-5","usage":{"input_tokens":500,"output_tokens":3}}}"""
+            .Replace("__TS__", nowIso);
+        string claudeFinal = """{"type":"assistant","timestamp":"__TS__","message":{"id":"msg_stream_1","model":"claude-sonnet-4-5","usage":{"input_tokens":500,"output_tokens":1850}}}"""
+            .Replace("__TS__", nowIso);
+        var streamRecs = LocalSessionParsers.ParseClaudeOrQoderJsonl(new[] { claudeStart, claudeFinal }, now);
+        var streamSum = LocalSessionParsers.SummarizeRecords(streamRecs, DateTime.Now, new ModelPricingCatalog());
+        check("AiQuota: Claude 流式同 message.id 多块日志保留完整累计 output_tokens",
+            streamSum.TodayTotalTokens == 2350);
+
+        // Codex 重复 token_count 行（total_token_usage 未前进）不翻倍累加 + 微秒/毫秒时间戳归一化
+        string codexDup1 = """{"type":"event_msg","timestamp":"__TS__","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":300},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":300}}}}"""
+            .Replace("__TS__", nowIso);
+        var codexDupRecs = LocalSessionParsers.ParseCodexJsonl(new[] { codexDup1, codexDup1 }, now);
+        check("AiQuota: Codex total_token_usage 未前进的重复 token_count 事件不重复累加",
+            codexDupRecs.Count == 1 && codexDupRecs[0].InputTokens == 800 && codexDupRecs[0].OutputTokens == 300);
+
+        check("AiQuota: Unix 时间戳秒/毫秒/微秒安全归一化且越界返回 null 不抛异常",
+            LocalSessionParsers.NormalizeUnixTimestamp(1_765_000_000L) is not null
+            && LocalSessionParsers.NormalizeUnixTimestamp(1_765_000_000_000L) is not null
+            && LocalSessionParsers.NormalizeUnixTimestamp(1_765_000_000_000_000L) is not null
+            && LocalSessionParsers.NormalizeUnixTimestamp(-5) is null);
+
+        // OpenCode 自建服务器凭据严禁回退泄露给公网 opencode.ai
+        var corpUrls = AiQuotaEngine.BuildOpenCodeEndpointList(false, "https://opencode.corp.example.com/console?foo=1", "org_1");
+        var officialUrls = AiQuotaEngine.BuildOpenCodeEndpointList(false, "https://opencode.ai/console", "org_1");
+        var manualKeyUrls = AiQuotaEngine.BuildOpenCodeEndpointList(true, "https://opencode.corp.example.com", "org_1");
+        check("AiQuota: OpenCode 自建服务器不回退公网 opencode.ai，手动 Key 仅发往官方端点",
+            corpUrls.Count == 1 && corpUrls[0].Url == "https://opencode.corp.example.com/console/api/go/status"
+            && officialUrls.Count == 2
+            && manualKeyUrls.Count == 1 && manualKeyUrls[0].Url == "https://opencode.ai/zen/go/v1/usage");
     }
 
     private static void TestDeduplicator(Action<string, bool> check)

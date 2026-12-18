@@ -21,6 +21,8 @@ public sealed class MacSettingsWindow : Window
     {
         public Action<string> SetTheme = _ => { };
         public Action<string> SetLanguage = _ => { };
+        public Action<string> SetEdge = _ => { };
+        public Action<int> SetMonitorInterval = _ => { };
         public Action<string> SetView = _ => { };
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetPetStyle = _ => { };
@@ -39,11 +41,22 @@ public sealed class MacSettingsWindow : Window
         public Action<bool> SetClickThrough = _ => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
         public Action McpChanged = () => { };
+        public Action ResetAll = () => { };
         public AiQuotaEngine? AiQuota;
         public ISecretStore? AiSecrets;
         public Action ApplyAiQuotaConfig = () => { };
         public Action ApplyAiQuotaDisplayOnly = () => { };
     }
+
+    private static readonly (string Id, string Label)[] Edges =
+    {
+        ("top", "屏幕顶部"), ("bottom", "屏幕底部"), ("left", "屏幕左侧"), ("right", "屏幕右侧"),
+    };
+
+    private static readonly (string Id, string Label)[] MonitorIntervals =
+    {
+        ("500", "0.5 秒（高频）"), ("1000", "1 秒（默认）"), ("2000", "2 秒（省电）"), ("5000", "5 秒（极简）"),
+    };
 
     private static readonly (string Id, string Label)[] Themes =
     {
@@ -175,6 +188,7 @@ public sealed class MacSettingsWindow : Window
         var appear = new StackPanel { Spacing = 10 };
         appear.Children.Add(Row("界面语言", Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(settings.Language), host.SetLanguage)));
         appear.Children.Add(Row("面板主题", Combo(Themes, settings.Theme, host.SetTheme)));
+        appear.Children.Add(Row("停靠屏幕边缘", Combo(Edges, settings.Edge, host.SetEdge)));
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
         appear.Children.Add(Row("小形象配色", Combo(PetFaceAv.ColorThemes, settings.PetColor, host.SetPetColor)));
@@ -254,6 +268,14 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("常驻置顶", Switch(settings.AlwaysOnTop, host.SetAlwaysOnTop)));
         behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
+        behavior.Children.Add(Row("监控刷新间隔", Combo(MonitorIntervals, settings.MonitorIntervalMs.ToString(),
+            v => { if (int.TryParse(v, out int ms)) host.SetMonitorInterval(ms); })));
+        behavior.Children.Add(Row("高温告警（CPU/GPU 超阈值时提醒）", Switch(settings.TempAlertEnabled,
+            v => { settings.TempAlertEnabled = v; settings.RequestSave(); })));
+        behavior.Children.Add(Row("高温告警阈值", Combo(
+            new[] { ("80", "80°C"), ("85", "85°C"), ("90", "90°C（默认）"), ("95", "95°C"), ("100", "100°C") },
+            settings.TempAlertThreshold.ToString(),
+            v => { if (int.TryParse(v, out int deg)) { settings.TempAlertThreshold = deg; settings.RequestSave(); } })));
         behavior.Children.Add(Row("低电量告警（拔电且低于阈值时提醒）", Switch(settings.BatteryAlertEnabled,
             v => { settings.BatteryAlertEnabled = v; settings.RequestSave(); })));
         behavior.Children.Add(Row("低电告警阈值", Combo(
@@ -591,19 +613,34 @@ public sealed class MacSettingsWindow : Window
         updPanel.Children.Add(updRow);
         stack.Children.Add(Section("版本与更新", updPanel));
 
+        var resetBtn = new Button
+        {
+            Content = I18n.T("全部重置"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        resetBtn.Click += (_, _) =>
+        {
+            host.ResetAll();
+            Close();
+        };
+
         var closeBtn = new Button
         {
             Content = I18n.T("完成"),
             Width = 90,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(18, 0, 18, 14),
         };
         closeBtn.Click += (_, _) => Close();
 
+        var bottomBar = new DockPanel { Margin = new Thickness(18, 6, 18, 14) };
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        bottomBar.Children.Add(closeBtn);
+        bottomBar.Children.Add(resetBtn);
+
         _scroller = new ScrollViewer { Content = stack };
         var root = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(closeBtn, Dock.Bottom);
-        root.Children.Add(closeBtn);
+        DockPanel.SetDock(bottomBar, Dock.Bottom);
+        root.Children.Add(bottomBar);
         root.Children.Add(_scroller);
         Content = root;
 

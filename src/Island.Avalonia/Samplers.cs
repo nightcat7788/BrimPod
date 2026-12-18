@@ -12,6 +12,9 @@ public interface ISampler : IDisposable
 
     /// <summary>告诉采样器 UI 当前需要哪些读数（按需采样）；不要求的项不读。</summary>
     void SetDemand(SamplerDemand demand) { }
+
+    /// <summary>动态调整后台采样周期（毫秒）。</summary>
+    void SetInterval(int intervalMs) { }
 }
 
 public static class Samplers
@@ -53,8 +56,13 @@ public sealed class MacSampler : ISampler
 
     public MacSampler(int intervalMs)
     {
-        _timer = new System.Timers.Timer(intervalMs);
+        _timer = new System.Timers.Timer(Math.Clamp(intervalMs, 250, 10000));
         _timer.Elapsed += (_, _) => Sample();
+    }
+
+    public void SetInterval(int intervalMs)
+    {
+        if (!_disposed) _timer.Interval = Math.Clamp(intervalMs, 250, 10000);
     }
 
     public void Start()
@@ -132,6 +140,7 @@ public sealed class MacSampler : ISampler
         TopProcessesByMem = d.HasFlag(SamplerDemand.Processes) ? _topProcessesByMem : null,
             DownloadSpeed = down.GetValueOrDefault(0),
             UploadSpeed = up.GetValueOrDefault(0),
+            UptimeHours = Environment.TickCount64 / 3_600_000.0,
             Status = new ReadingStatus
             {
                 Cpu = cpu, Memory = memPct, Disk = disk, NetDown = down, NetUp = up,
@@ -397,6 +406,8 @@ public sealed class MacSampler : ISampler
 
     private TopProcess[] _topProcessesByMem = Array.Empty<TopProcess>();
 
+    private readonly HashSet<int> _inaccessiblePids = new();
+
     private void SampleTopProcesses()
     {
         var now = DateTime.Now;
@@ -414,35 +425,43 @@ public sealed class MacSampler : ISampler
 
         try
         {
+            if (_inaccessiblePids.Count > 2048) _inaccessiblePids.Clear();
             foreach (var proc in System.Diagnostics.Process.GetProcesses())
             {
-                pidMap[proc.Id] = proc;
+                int pid = proc.Id;
+                pidMap[pid] = proc;
+                if (_inaccessiblePids.Contains(pid)) continue;
                 try
                 {
                     string name = proc.ProcessName;
                     if (name is "Idle" or "System" or "kernel_task" or "launchd") continue;
+                    long ws;
+                    try { ws = proc.WorkingSet64; }
+                    catch
+                    {
+                        _inaccessiblePids.Add(pid);
+                        continue;
+                    }
                     DateTime start = DateTime.MinValue;
                     try { start = proc.StartTime; } catch { }
-                    long ws = 0;
-                    try { ws = proc.WorkingSet64; } catch { }
                     double pct = 0;
                     try
                     {
                         var cpu = proc.TotalProcessorTime;
-                        next[proc.Id] = (name, cpu, start);
-                        if (wall > 0.5 && prev.TryGetValue(proc.Id, out var old) && IsSameProcess(old, name, start))
+                        next[pid] = (name, cpu, start);
+                        if (wall > 0.5 && prev.TryGetValue(pid, out var old) && IsSameProcess(old, name, start))
                         {
                             pct = Math.Clamp((cpu - old.Cpu).TotalSeconds / wall / coresN * 100, 0, 100);
                             if (pct >= 0.01)
                             {
-                                tops.Add((new TopProcess { Name = name, CpuPercent = pct, MemoryMB = ws / 1048576.0 }, proc.Id));
+                                tops.Add((new TopProcess { Name = name, CpuPercent = pct, MemoryMB = ws / 1048576.0 }, pid));
                             }
                         }
                     }
                     catch { /* 无权限读 CPU 时间：仍允许参与内存榜 */ }
 
                     if (ws > 0)
-                        byMem.Add((new TopProcess { Name = name, CpuPercent = pct, MemoryMB = ws / 1048576.0 }, proc.Id));
+                        byMem.Add((new TopProcess { Name = name, CpuPercent = pct, MemoryMB = ws / 1048576.0 }, pid));
                 }
                 catch { /* 进程已退出 */ }
             }
@@ -664,9 +683,10 @@ public sealed class MacSampler : ISampler
             int kr = host_statistics64(HostPort, 4, (IntPtr)buf, ref count);
             if (kr != 0) return (Reading<double>.Unavailable($"host_statistics64 失败（kr={kr}）"), 0, 0);
             uint pageSize = CachedPageSize;
-            ulong active = buf[1]; // offset 4
-            ulong wire = buf[3];   // offset 12
-            double usedGb = (active + wire) * (double)pageSize / 1073741824.0;
+            ulong active = buf[1];      // active_count (offset 4)
+            ulong wire = buf[3];        // wire_count (offset 12)
+            ulong compressed = buf[32]; // compressor_page_count (offset 128，对齐活动监视器压缩内存口径)
+            double usedGb = (active + wire + compressed) * (double)pageSize / 1073741824.0;
 
             ulong memsize = CachedMemSize;
             double totalGb = memsize / 1073741824.0;

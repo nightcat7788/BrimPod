@@ -56,13 +56,18 @@ public sealed class IslandWindow : Window
     private long _lastDevicesReadMs;
 
     /// <summary>读设备电量（后台线程；探针要起子进程，不能在 UI 线程等）。</summary>
-    private void RefreshDevices(bool expandedDevicesPage = false)
+    private void RefreshDevices(bool expandedDevicesPage = false, int backgroundSeconds = 30)
     {
-        var interval = TimeSpan.FromSeconds(expandedDevicesPage ? 5 : 30);
+        var interval = TimeSpan.FromSeconds(expandedDevicesPage ? 5 : Math.Max(15, backgroundSeconds));
         if (_deviceTimer is null)
         {
             _deviceTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = interval };
-            _deviceTimer.Tick += (_, _) => RefreshDevices(_expanded && _canvas.Page == "devices");
+            _deviceTimer.Tick += (_, _) =>
+            {
+                bool onDev = _expanded && _canvas.Page == "devices";
+                bool inCompactDash = !_expanded && _canvas.View is "dash" or "combo";
+                RefreshDevices(onDev, inCompactDash ? 30 : 60);
+            };
         }
         else if (_deviceTimer.Interval != interval)
         {
@@ -216,7 +221,7 @@ public sealed class IslandWindow : Window
 
         _canvas.AppIcons = _appIcons;   // 应用榜的图标来源
 
-        _sampler = Samplers.Create(1000);
+        _sampler = Samplers.Create(Math.Clamp(_settings.MonitorIntervalMs, 250, 10000));
         _sampler.Snapshot += OnSnapshot;
         _sampler.Start();
 
@@ -851,20 +856,14 @@ public sealed class IslandWindow : Window
             });
         }
 
-        // 天气：Open-Meteo（30 分钟刷新，内部缓存节流；城市随 settings.json 热更新）
+        // 天气：Open-Meteo（30 分钟刷新，内部缓存节流；不再周期性重读磁盘覆盖内存防抖中的设置改动）
         _weather.Settings = _settings;
         _canvas.Weather = _weather.Get();   // 立即拉一次（内部后台线程）
         _weatherTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMinutes(5) };
-        _weatherTimer.Tick += async (_, _) =>
+        _weatherTimer.Tick += (_, _) =>
         {
             try
             {
-                var s = await System.Threading.Tasks.Task.Run(() => Island.App.Services.Settings.Load());
-                if (s.City != _weather.Settings.City)
-                {
-                    _settings.City = s.City;
-                    _weather.Invalidate();
-                }
                 _canvas.Weather = _weather.Get();
             }
             catch (Exception ex) { Console.Error.WriteLine($"[weather] refresh: {ex.Message}"); }
@@ -956,20 +955,19 @@ public sealed class IslandWindow : Window
     {
         Width = WinW;
         Height = WinH;
-        // Avalonia 的 Width 对**已显示**的窗口不生效 → 胶囊宽过窗口时两端被裁平。
-        // 直接走 AppKit 改 NSWindow 的 frame，注意 AppKit 原点在左下角（y = 屏幕高 - WinH），
-        // 避免传 top-left Y=0 导致窗口每改一次尺寸先闪跳到屏幕底边再拉回顶部。
+        // 直接走 AppKit 改 NSWindow 的 frame：以当前停靠屏与目标锚点换算 AppKit 全局左下角 Y 坐标，
+        // 避免写死 Screens.Primary 或 Math.Max(0, ...) 导致副屏/底边停靠时闪跳回主屏顶边。
         try
         {
             if (TryGetNativeWindowHandle(this, out var h))
             {
-                var scr = Screens.Primary;
+                var scr = CurrentDockScreen() ?? Screens.Primary;
                 if (scr is not null)
                 {
-                    double px = scr.Bounds.X + (scr.Bounds.Width - WinW) / 2;
-                    double appKitY = Math.Max(0, scr.Bounds.Height - WinH);
-                    MacInterop.SetWindowSize(h, px, appKitY, WinW, WinH);
-                    // 改 frame 后再确认一次层级：AppKit 偶尔会重置 collectionBehavior
+                    var pos = _dockMoving ? Position : ComputeAnchoredPosition(_bodyW.Value, _bodyH.Value, scr);
+                    var primary = Screens.Primary ?? scr;
+                    double appKitY = primary.Bounds.Height - pos.Y - WinH;
+                    MacInterop.SetWindowSize(h, pos.X, appKitY, WinW, WinH);
                     if (_alwaysOnTop)
                         MacInterop.SetWindowLevel(h, MacInterop.NsStatusWindowLevel,
                             _hideFullscreen ? MacInterop.CollectionHideInFullscreen : MacInterop.CollectionAlwaysOnTop);
@@ -979,23 +977,17 @@ public sealed class IslandWindow : Window
         catch (Exception ex) { Console.Error.WriteLine($"[mac] resize: {ex.GetType().Name}: {ex.Message}"); }
     }
 
-    /// <summary>
-    /// 按设置里的停靠边和沿边比例摆放窗口（透明窗口比本体大，按本体中心算，不能用窗口外框代替）。
-    /// 摆在上次拖动停下的屏幕上，没拖过就是主屏。左右和下方按工作区算，不压到 Dock 下面；
-    /// 顶部保持贴着屏幕最上沿，和原来一样。
-    /// </summary>
-    private void PositionTopCenter()
+    private PixelPoint ComputeAnchoredPosition(double rawBodyW, double rawBodyH, Screen? scrOverride = null)
     {
-        var scr = CurrentDockScreen();
-        if (scr is null) return;
-        // macOS 上 Window.Position、Screen.Bounds、Screen.WorkingArea 都是「点」，逻辑像素也按点算，可以直接加减。
+        var scr = scrOverride ?? CurrentDockScreen();
+        if (scr is null) return Position;
         var work = scr.WorkingArea;
         double t = Math.Clamp(_settings.PosAlongEdge, 0.02, 0.98);
         double left = work.X, workTop = work.Y;
         double right = left + work.Width, bottom = workTop + work.Height;
         double top = scr.Bounds.Y;
-        double bodyW = _bodyW.Target > 0 ? _bodyW.Target : _canvas.BodyRect.Width;
-        double bodyH = _bodyH.Target > 0 ? _bodyH.Target : _canvas.BodyRect.Height;
+        double bodyW = rawBodyW > 0 ? rawBodyW : (_bodyW.Target > 0 ? _bodyW.Target : _canvas.BodyRect.Width);
+        double bodyH = rawBodyH > 0 ? rawBodyH : (_bodyH.Target > 0 ? _bodyH.Target : _canvas.BodyRect.Height);
         if (bodyW <= 0) bodyW = 82;
         if (bodyH <= 0) bodyH = 32;
         double bodyOffsetX = (WinW - bodyW) / 2;
@@ -1015,9 +1007,23 @@ public sealed class IslandWindow : Window
                 centerY = workTop + (bottom - workTop) * t;
                 break;
         }
-        Position = new PixelPoint(
+        return new PixelPoint(
             (int)Math.Round(centerX - bodyOffsetX - bodyW / 2),
             (int)Math.Round(centerY - bodyOffsetY - bodyH / 2));
+    }
+
+    /// <summary>
+    /// 按设置里的停靠边和沿边比例摆放窗口（透明窗口比本体大，按本体中心算，不能用窗口外框代替）。
+    /// 支持传入实时弹簧尺寸使底边/左右边在展开动画中平滑贴边，不会让展开面板伸出屏幕外。
+    /// </summary>
+    private void PositionTopCenter(double? liveBodyW = null, double? liveBodyH = null)
+    {
+        var scr = CurrentDockScreen();
+        if (scr is null) return;
+        double bw = liveBodyW ?? (_bodyW.Value > 0 ? _bodyW.Value : _bodyW.Target);
+        double bh = liveBodyH ?? (_bodyH.Value > 0 ? _bodyH.Value : _bodyH.Target);
+        var next = ComputeAnchoredPosition(bw, bh, scr);
+        if (Position != next) Position = next;
     }
 
     /// <summary>胶囊该摆的那块屏：上次拖动停下的屏幕（显示器拔掉后作废），否则主屏。</summary>
@@ -1347,11 +1353,14 @@ public sealed class IslandWindow : Window
         }
         else _appIconTimer?.Stop();
 
-        // 设备电量：设备页可见时 5 秒一刷；收起态 dash/combo 降至 30 秒一刷，大幅减少子进程启动。
+        // 设备电量：设备页可见 5s；收起态 dash/combo 30s；开启低电告警或电量历史时在 clock/pet/ai/media 下保持 60s 低频后台巡检
         bool onDevicesPage = expanded && page == "devices";
-        bool wantDevices = onDevicesPage || (!expanded && view is "dash" or "combo");
-        if (wantDevices) RefreshDevices(onDevicesPage);
-        else _deviceTimer?.Stop();
+        bool inCompactDash = !expanded && view is "dash" or "combo";
+        bool wantBgAlertsOrHistory = _settings.BatteryAlertEnabled || _settings.BatteryHistoryEnabled;
+        if (onDevicesPage || inCompactDash || wantBgAlertsOrHistory)
+            RefreshDevices(onDevicesPage, inCompactDash ? 30 : 60);
+        else
+            _deviceTimer?.Stop();
 
         // 剪贴板：**全程监听**。之前只在 clips 页 / dash 视图可见时轮询——
         // 结果在 clock/pet/combo 视图下复制的东西全部丢失（历史不完整，等切回来只剩最后一条）。
@@ -1515,10 +1524,12 @@ public sealed class IslandWindow : Window
     private readonly List<McpAlertRecord> _mcpAlerts = new(McpStateStore.MaxAlerts + 2);
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
     private McpHardwareStatus? _lastMcpHardware;
+    private MonitorSnapshot? _lastMonitorSnapshot;
+    private long _mcpSaveSeq;
 
-    private void MaybePersistMcpState(MonitorSnapshot s, bool force)
+    private void MaybePersistMcpState(MonitorSnapshot? s, bool force)
     {
-        if (!_settings.McpEnabled) return;
+        if (!_settings.McpEnabled || s is null) return;
         var nowUtc = DateTime.UtcNow;
         if (!force && (nowUtc - _lastMcpSaveUtc).TotalSeconds < 5) return;
         _lastMcpSaveUtc = nowUtc;
@@ -1527,13 +1538,30 @@ public sealed class IslandWindow : Window
         _lastMcpHardware = hw;
         var ai = McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
         var alertsCopy = new List<McpAlertRecord>(_mcpAlerts);
+        long seq = System.Threading.Interlocked.Increment(ref _mcpSaveSeq);
         _ = Task.Run(() => McpStateStore.Save(new McpStateSnapshot
         {
             Hardware = hw,
             AiQuotas = ai,
             RecentAlerts = alertsCopy,
-        }));
+        }, sequence: seq));
     }
+
+    private void RecordMcpAlert(McpAlertRecord rec, MonitorSnapshot? snap)
+    {
+        if (_mcpAlerts.Count > 0 && string.Equals(_mcpAlerts[^1].Kind, rec.Kind, StringComparison.Ordinal)
+            && (rec.TimestampUtc - _mcpAlerts[^1].TimestampUtc).TotalMinutes < 10)
+        {
+            _mcpAlerts[^1] = rec;
+        }
+        else
+        {
+            _mcpAlerts.Add(rec);
+            if (_mcpAlerts.Count > McpStateStore.MaxAlerts) _mcpAlerts.RemoveAt(0);
+        }
+        MaybePersistMcpState(snap ?? _lastMonitorSnapshot, force: true);
+    }
+
     /// <summary>告警展示时长：与 Windows 版浮条一致（4 秒）。到期把 <see cref="IslandCanvas.Alert"/> 置 null。</summary>
     private DispatcherTimer? _alertClearTimer;
 
@@ -1544,7 +1572,6 @@ public sealed class IslandWindow : Window
             _peripheralAlerts.Reset();
             return;
         }
-        if (_expanded) return;   // 展开时不提前锁存未展示的外设提醒
         foreach (var device in devices)
         {
             if (device.Kind == "内置") continue;   // 本机电池由 OnSnapshot 的 AlertEvaluator 负责
@@ -1553,7 +1580,9 @@ public sealed class IslandWindow : Window
                 threshold: _settings.BatteryAlertThreshold,
                 tiered: _settings.BatteryAlertTiered);
             if (level == PeripheralAlertLevel.None) continue;
-            ShowAlertBadge(new AlertEvent(AlertKind.LowBattery, device.Percent, DateTime.Now, device.Name));
+            var alertEv = new AlertEvent(AlertKind.LowBattery, device.Percent, DateTime.UtcNow, device.Name);
+            RecordMcpAlert(McpStateStore.FromAlert(alertEv, _settings.BatteryAlertThreshold, _lastMonitorSnapshot?.TopProcesses), _lastMonitorSnapshot);
+            if (!_expanded) ShowAlertBadge(alertEv);
             Console.Error.WriteLine($"[alert] peripheral {device.Name} = {device.Percent}% ({level})");
         }
     }
@@ -1579,26 +1608,22 @@ public sealed class IslandWindow : Window
     /// <summary>评估本次采样并决定是否弹告警。必须在 OnSnapshot 的早退 return 之前调用。</summary>
     private void CheckAlerts(MonitorSnapshot s)
     {
-        // 展开态不弹（面板本身就在显示这些数据，且徽标只画在收起胶囊下方）
-        if (_expanded) return;
-
+        _lastMonitorSnapshot = s;
         var ev = _alertEvaluator.Evaluate(
             cpuTemp: s.CpuTemp,
             gpuTemp: s.GpuTemp,
             batteryPercent: s.BatteryPercent,
-            // 用「是否接外部电源」而非 BatteryCharging：见 MonitorSnapshot.BatteryOnExternalPower 的说明
             batteryOnExternalPower: s.BatteryOnExternalPower,
             tempEnabled: _settings.TempAlertEnabled,
             tempThreshold: _settings.TempAlertThreshold,
             batteryEnabled: _settings.BatteryAlertEnabled,
             batteryThreshold: _settings.BatteryAlertThreshold,
-            now: DateTime.Now);
+            now: DateTime.UtcNow);
         if (ev is null) return;
 
         bool isTemp = ev.Kind == AlertKind.HighTemperature;
-        _mcpAlerts.Add(McpStateStore.FromAlert(ev, isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold, s.TopProcesses));
-        if (_mcpAlerts.Count > McpStateStore.MaxAlerts) _mcpAlerts.RemoveAt(0);
-        MaybePersistMcpState(s, force: true);
+        RecordMcpAlert(McpStateStore.FromAlert(ev, isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold, s.TopProcesses), s);
+        if (_expanded) return;
         ShowAlertBadge(ev);
         Console.Error.WriteLine($"[alert] {ev.Kind} = {AlertEvaluator.FormatValue(ev.Kind, ev.Value)}（阈值判定命中）");
     }
@@ -1684,10 +1709,16 @@ public sealed class IslandWindow : Window
                 resized = true;
             }
 
+            bool springSizeMoving = !_bodyW.AtRest || !_bodyH.AtRest;
             if (resized)
             {
                 ResizeCanvas();
-                if (!_dockMoving) PositionTopCenter();
+                if (!_dockMoving) PositionTopCenter(_bodyW.Value, _bodyH.Value);
+            }
+            else if (!_dockMoving && springSizeMoving && _settings.Edge != "top")
+            {
+                // 底边 / 左边 / 右边停靠展开或收起时，按实时弹簧尺寸同步锚点，防止面板伸出屏幕边缘外
+                PositionTopCenter(_bodyW.Value, _bodyH.Value);
             }
         }
 
@@ -1831,8 +1862,6 @@ public sealed class IslandWindow : Window
     private bool _clickThrough = false;
     /// <summary>全屏时自动隐藏。</summary>
     private bool _hideFullscreen = true;
-    /// <summary>前台窗口最大化时缩成指示条。</summary>
-    private bool _indicatorOnMaximize = true;
 
     private readonly HotKeyClient _hotKeys = new(action => Dispatcher.UIThread.Post(action));
 
@@ -1920,7 +1949,6 @@ public sealed class IslandWindow : Window
             _alwaysOnTop = st.AlwaysOnTop;
             _clickThrough = st.ClickThrough;
             _hideFullscreen = st.HideFullscreen;
-            _indicatorOnMaximize = st.IndicatorOnMaximize;
             _canvas.DecorNotch = st.DecorNotch;
             _canvas.DecorLetters = st.DecorLetters;
             _canvas.ComboNumericHero = st.ComboNumericHero;
@@ -2880,6 +2908,18 @@ public sealed class IslandWindow : Window
             {
                 SetTheme = SetTheme,
                 SetLanguage = SetMacLanguage,
+                SetEdge = edge =>
+                {
+                    UpdateSetting(s => s.Edge = edge);
+                    PositionTopCenter();
+                    _canvas.MarkDirty();
+                },
+                SetMonitorInterval = ms =>
+                {
+                    int clamped = Math.Clamp(ms, 250, 10000);
+                    UpdateSetting(s => s.MonitorIntervalMs = clamped);
+                    _sampler.SetInterval(clamped);
+                },
                 SetView = UserPickedView,
                 SetExpandMode = m => { _expandMode = m; ApplyExpandMode(); UpdateSetting(s => s.ExpandMode = m); },
                 SetPetStyle = st => { _canvas.Pet.Style = st; _canvas.MarkDirty(); UpdateSetting(s => s.PetStyle = st); },
@@ -2930,10 +2970,68 @@ public sealed class IslandWindow : Window
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
                 McpChanged = () =>
                 {
-                    // 设置窗口与主窗口共用 _settings；立即重算需求，避免停在 None 视图时
-                    // 必须再切一次视图才会开始/停止 MCP 采样。
-                    try { UpdateDemand(); }
+                    try
+                    {
+                        UpdateDemand();
+                        if (_settings.McpEnabled && _lastMonitorSnapshot is not null)
+                            MaybePersistMcpState(_lastMonitorSnapshot, force: true);
+                        else if (!_settings.McpEnabled)
+                            McpStateStore.DeleteStateFile();
+                    }
                     catch (Exception ex) { Console.Error.WriteLine($"[mcp] demand update: {ex.Message}"); }
+                },
+                ResetAll = () =>
+                {
+                    _settings.Theme = "Dark";
+                    _settings.Language = "auto";
+                    _settings.Edge = "top";
+                    _settings.PosAlongEdge = 0.5;
+                    _settings.AlwaysOnTop = true;
+                    _settings.ExpandMode = "hover";
+                    _settings.CompactView = "combo";
+                    _settings.CompactViewPinned = false;
+                    _settings.AutoCycleViews = false;
+                    _settings.PetStyle = "classic";
+                    _settings.PetColor = "vivid";
+                    _settings.City = "";
+                    _settings.ClickThrough = false;
+                    _settings.HideFullscreen = true;
+                    _settings.PetAutoCycle = true;
+                    _settings.PetHoverOnly = false;
+                    _settings.PetPhaseSeconds = 10;
+                    _settings.InfoPhaseSeconds = 30;
+                    _settings.DecorNotch = false;
+                    _settings.DecorLetters = true;
+                    _settings.ComboNumericHero = true;
+                    _settings.AutoCloseBuiltin = false;
+                    _settings.TempAlertEnabled = true;
+                    _settings.TempAlertThreshold = 90;
+                    _settings.BatteryAlertEnabled = true;
+                    _settings.BatteryAlertThreshold = 20;
+                    _settings.BatteryAlertTiered = true;
+                    _settings.BatteryHistoryEnabled = true;
+                    _settings.McpEnabled = false;
+                    _settings.MonitorIntervalMs = 1000;
+                    _settings.ClipboardRetention = "session";
+                    _settings.AiQuotaColumnsJson = "";
+                    _settings.AiQuotaShowRemaining = false;
+                    _settings.AiQuotaNestedRings = true;
+                    _settings.AiQuotaRingLetters = true;
+                    _settings.AiQuotaCustomPricesJson = "";
+                    BatteryHistoryService.SetEnabled(true);
+                    McpStateStore.DeleteStateFile();
+                    _settings.Save();
+                    SetTheme("Dark");
+                    SetMacLanguage("auto");
+                    LoadAndApplySettings();
+                    _sampler.SetInterval(1000);
+                    _weather.Settings = _settings;
+                    _weather.Invalidate();
+                    _canvas.Weather = _weather.Get();
+                    ApplyMacAiQuotaConfig();
+                    PositionTopCenter();
+                    UpdateDemand();
+                    _canvas.MarkDirty();
                 },
                 AiQuota = _aiQuota,
                 AiSecrets = _aiSecrets,
@@ -3347,7 +3445,7 @@ public sealed class IslandWindow : Window
 
     /// <summary>显示器插拔/分辨率变化时重新居中贴顶（P3-4：具名处理器，便于 OnClosed 成对退订）。</summary>
     private void OnScreensChanged(object? sender, EventArgs e)
-        => Dispatcher.UIThread.Post(PositionTopCenter);
+        => Dispatcher.UIThread.Post(() => PositionTopCenter());
 
     /// <summary>
     /// 托盘「退出」的入口：先让渲染彻底停下来，再关窗口。

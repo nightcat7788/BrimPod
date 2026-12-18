@@ -94,26 +94,47 @@ public static class McpStateStore
         return Path.Combine(local, "MyIsland", "mcp-state.json");
     }
 
+    private static readonly Dictionary<string, long> LastSavedSequenceByPath = new(StringComparer.OrdinalIgnoreCase);
+
     public static McpStateSnapshot? Load(string? filePath = null)
     {
         string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
-        try
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (!File.Exists(path)) return null;
-            string json = File.ReadAllText(path, Encoding.UTF8);
-            return JsonSerializer.Deserialize<McpStateSnapshot>(json, JsonOpts);
+            try
+            {
+                if (!File.Exists(path)) return null;
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                string json = sr.ReadToEnd();
+                return JsonSerializer.Deserialize<McpStateSnapshot>(json, JsonOpts);
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                System.Threading.Thread.Sleep(20);
+            }
+            catch
+            {
+                return null;
+            }
         }
-        catch
-        {
-            return null;
-        }
+        return null;
     }
 
-    public static void Save(McpStateSnapshot state, string? filePath = null)
+    public static void Save(McpStateSnapshot state, string? filePath = null, long sequence = 0)
     {
         string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
         lock (Gate)
         {
+            if (sequence > 0)
+            {
+                string key = Path.GetFullPath(path);
+                if (LastSavedSequenceByPath.TryGetValue(key, out long prevSeq) && sequence < prevSeq)
+                    return;
+                LastSavedSequenceByPath[key] = sequence;
+            }
+
+            string tmp = $"{path}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
             try
             {
                 if (state.RecentAlerts.Count > MaxAlerts)
@@ -121,7 +142,6 @@ public static class McpStateStore
 
                 string? dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                string tmp = path + ".tmp." + Environment.ProcessId;
                 string json = JsonSerializer.Serialize(state, JsonOpts);
                 File.WriteAllText(tmp, json, new UTF8Encoding(false));
                 if (!OperatingSystem.IsWindows())
@@ -131,6 +151,20 @@ public static class McpStateStore
                 File.Move(tmp, path, overwrite: true);
             }
             catch { }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+    }
+
+    public static void DeleteStateFile(string? filePath = null)
+    {
+        string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+        lock (Gate)
+        {
+            LastSavedSequenceByPath.Remove(Path.GetFullPath(path));
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
     }
 
@@ -259,6 +293,8 @@ public static class McpReadOnlyServer
         WriteIndented = false,
     };
 
+    private const int MaxStdioRequestChars = 1024 * 1024;
+
     public static int RunStdioLoop(Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)
     {
         try
@@ -268,18 +304,145 @@ public static class McpReadOnlyServer
         }
         catch { }
 
-        string? line;
-        while ((line = Console.In.ReadLine()) is not null)
+        while (TryReadNextMessage(Console.In, MaxStdioRequestChars, out string? msg, out bool useContentLength, out bool tooLarge))
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            string? response = HandleRequestLine(line, isEnabled, loadState);
-            if (response is not null)
+            if (tooLarge)
             {
-                Console.Out.WriteLine(response);
-                Console.Out.Flush();
+                WriteStdioResponse(ErrorJson(null, -32600, "Request payload exceeds 1 MiB limit"), useContentLength);
+                continue;
             }
+            if (string.IsNullOrWhiteSpace(msg)) continue;
+            string? response = HandleRequestLine(msg, isEnabled, loadState);
+            if (response is not null)
+                WriteStdioResponse(response, useContentLength);
         }
         return 0;
+    }
+
+    private static void WriteStdioResponse(string json, bool useContentLength)
+    {
+        if (useContentLength)
+        {
+            int byteLen = Encoding.UTF8.GetByteCount(json);
+            Console.Out.Write($"Content-Length: {byteLen}\r\n\r\n{json}");
+        }
+        else
+        {
+            Console.Out.WriteLine(json);
+        }
+        Console.Out.Flush();
+    }
+
+    /// <summary>兼容标准换行分隔 JSON-RPC 与 LSP Content-Length 帧格式，且严格限制单帧上限防无换行输入撑爆内存。</summary>
+    public static bool TryReadNextMessage(TextReader reader, int maxChars, out string? message, out bool isContentLengthFramed, out bool tooLarge)
+    {
+        message = null;
+        isContentLengthFramed = false;
+        tooLarge = false;
+
+        var sb = new StringBuilder();
+        while (true)
+        {
+            int ch = reader.Read();
+            if (ch < 0)
+            {
+                if (sb.Length == 0) return false;
+                message = sb.ToString();
+                return true;
+            }
+            if (ch == '\n')
+            {
+                string line = sb.ToString().TrimEnd('\r');
+                sb.Clear();
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                {
+                    isContentLengthFramed = true;
+                    string numPart = line["Content-Length:".Length..].Trim();
+                    if (!int.TryParse(numPart, out int contentLen) || contentLen < 0)
+                        return false;
+
+                    // 跳过剩余头部直至空行
+                    while (true)
+                    {
+                        string? hdr = ReadBoundedLine(reader, 4096, out _);
+                        if (hdr is null) return false;
+                        if (hdr.Length == 0) break;
+                    }
+
+                    if (contentLen > maxChars)
+                    {
+                        DrainUtf8Bytes(reader, contentLen);
+                        tooLarge = true;
+                        return true;
+                    }
+
+                    var bodySb = new StringBuilder(Math.Min(contentLen, 4096));
+                    int utf8Bytes = 0;
+                    while (utf8Bytes < contentLen)
+                    {
+                        int bch = reader.Read();
+                        if (bch < 0) break;
+                        char c = (char)bch;
+                        bodySb.Append(c);
+                        if (char.IsHighSurrogate(c) && utf8Bytes + 4 <= contentLen)
+                        {
+                            int low = reader.Read();
+                            if (low >= 0) { bodySb.Append((char)low); utf8Bytes += 4; continue; }
+                        }
+                        utf8Bytes += c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3);
+                    }
+                    message = bodySb.ToString();
+                    return bodySb.Length > 0;
+                }
+
+                message = line;
+                return true;
+            }
+
+            if (sb.Length < maxChars)
+                sb.Append((char)ch);
+            else
+                tooLarge = true;
+
+            if (tooLarge)
+            {
+                while ((ch = reader.Read()) >= 0 && ch != '\n') { }
+                return true;
+            }
+        }
+    }
+
+    private static string? ReadBoundedLine(TextReader reader, int maxChars, out bool overflow)
+    {
+        overflow = false;
+        var sb = new StringBuilder();
+        int ch;
+        while ((ch = reader.Read()) >= 0)
+        {
+            if (ch == '\n') return sb.ToString().TrimEnd('\r');
+            if (sb.Length < maxChars) sb.Append((char)ch);
+            else overflow = true;
+        }
+        return sb.Length > 0 ? sb.ToString().TrimEnd('\r') : null;
+    }
+
+    private static void DrainUtf8Bytes(TextReader reader, int byteCount)
+    {
+        int utf8Bytes = 0;
+        while (utf8Bytes < byteCount)
+        {
+            int bch = reader.Read();
+            if (bch < 0) break;
+            char c = (char)bch;
+            if (char.IsHighSurrogate(c))
+            {
+                int low = reader.Read();
+                if (low >= 0) { utf8Bytes += 4; continue; }
+            }
+            utf8Bytes += c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3);
+        }
     }
 
     public static string? HandleRequestLine(string line, Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)

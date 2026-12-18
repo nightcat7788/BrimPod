@@ -19,10 +19,13 @@ while let line = readLine(strippingNewline: true) {
         // 只给 .app 包出图标：NSWorkspace.icon(forFile:) 对普通可执行文件（如 /bin/zsh）会
         // 回退到默认应用图标——那会造成"所有命令行工具都显示同一个图标"的假象。
         // 非 .app 路径输出空，.NET 侧用首字母兜底。
+        // 一直向上回溯到根目录并保留最外层 .app 包：
+        // 既能找到 5+ 层深度的 JetBrains Runtime (/Applications/PyCharm.app/Contents/jbr/Contents/Home/bin/java)，
+        // 也能穿透内嵌 Electron Helper (.../Code.app/Contents/Frameworks/Code Helper.app) 拿到宿主应用真实图标。
         var appURL: URL? = nil
         var probe = URL(fileURLWithPath: path).deletingLastPathComponent()
-        for _ in 0..<4 {
-            if probe.pathExtension == "app" { appURL = probe; break }
+        while true {
+            if probe.pathExtension == "app" { appURL = probe }
             let parent = probe.deletingLastPathComponent()
             if parent.path == probe.path { break }
             probe = parent

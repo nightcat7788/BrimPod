@@ -139,5 +139,11 @@ internal static class HidPeripheralProtocolTests
         dsUsb[0] = 0x01; dsUsb[53] = 0x17; // state=1 (charging), level=7 => 75%
         var rDs = HidPeripheralProtocol.ParsePlayStationBattery(0x0CE6, dsUsb, bluetooth: false);
         check("PlayStation DualSense USB 报告解析 75% 充电中", rDs.IsValid && rDs.Percent == 75 && rDs.Status == HidBatteryStatus.Charging);
+
+        byte[] atk64 = HidPeripheralProtocol.BuildAtkBytechRequest(0x08, 64);
+        byte[] atk65 = HidPeripheralProtocol.BuildAtkBytechRequest(0x08, 65);
+        check("ATK Bytech 64/65 字节帧校验和落在末尾有效字节",
+            atk64.Length == 64 && atk64[63] != 0
+            && atk65.Length == 65 && atk65[63] == 0 && atk65[64] == atk64[63]);
     }
 }

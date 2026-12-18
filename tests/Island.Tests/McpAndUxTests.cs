@@ -284,11 +284,29 @@ internal static class McpAndUxTests
         {
             for (int i = 0; i < 25; i++)
                 sampleState.RecentAlerts.Add(new McpAlertRecord { Kind = "HighTemperature", Value = 90 + i, Threshold = 90 });
-            McpStateStore.Save(sampleState, tmpPath);
+            McpStateStore.Save(sampleState, tmpPath, sequence: 10);
+            var staleState = new McpStateSnapshot
+            {
+                Hardware = new McpHardwareStatus { CpuUsagePct = 1.0 },
+            };
+            McpStateStore.Save(staleState, tmpPath, sequence: 9);
             var reloaded = McpStateStore.Load(tmpPath);
-            check("McpStateStore: 原子落盘往返成功且告警环形缓冲上限为 20 条",
+            check("McpStateStore: 原子落盘往返成功、乱序旧序号被拦截且告警环形缓冲上限为 20 条",
                 reloaded?.Hardware?.CpuUsagePct == 32.5
                 && reloaded.RecentAlerts.Count == McpStateStore.MaxAlerts);
+
+            McpStateStore.DeleteStateFile(tmpPath);
+            check("McpStateStore: DeleteStateFile 彻底清理磁盘快照", !File.Exists(tmpPath));
+
+            string unicodeBody = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\",\"params\":{\"note\":\"中文帧\"}}";
+            int utf8Len = System.Text.Encoding.UTF8.GetByteCount(unicodeBody);
+            string framedStream = $"Content-Length: {utf8Len}\r\n\r\n{unicodeBody}1234567890\n";
+            using var sr = new StringReader(framedStream);
+            bool ok1 = McpReadOnlyServer.TryReadNextMessage(sr, 1024, out string? msg1, out bool isCl1, out bool over1);
+            bool ok2 = McpReadOnlyServer.TryReadNextMessage(sr, 5, out string? msg2, out bool isCl2, out bool over2);
+            check("MCP: TryReadNextMessage 支持含中文 UTF-8 Content-Length 帧与超限单行拦截",
+                ok1 && isCl1 && !over1 && msg1 == unicodeBody
+                && ok2 && !isCl2 && over2);
         }
         finally
         {

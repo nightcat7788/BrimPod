@@ -40,14 +40,18 @@ public sealed record ClipboardItem(DateTime At, string Kind, string Preview, str
 public static class ClipboardService
 {
     private static readonly object _gate = new();
+    private static readonly object _saveGate = new();
     private static readonly List<ClipboardItem> _items = new();
     private static HwndSourceHook? _hook;
     private static IntPtr _hwnd;
     private const int WM_CLIPBOARDUPDATE = 0x031D;
 
     private const int Max = 50;
+    private const int MaxSingleTextChars = 256 * 1024;
     private const long MaxTotalBytes = 4 * 1024 * 1024;
     private static string _retention = "session";
+    private static bool _initialLoadPending;
+    private static long _saveVersion;
 
     private static readonly string[] BuiltinExcluded =
     {
@@ -73,6 +77,41 @@ public static class ClipboardService
 
     public static void Attach(IntPtr hwnd, string retention = "session")
     {
+        string norm = RetentionDays(retention) > 0 ? retention : "session";
+        lock (_gate)
+        {
+            // 【关键修复】必须在注册系统剪贴板监听前同步写入 _retention 并排入历史加载任务：
+            // 否则启动瞬间收到的 WM_CLIPBOARDUPDATE 看到默认 "session" 会在 SaveIfNeeded 中误执行 File.Delete 永久清空历史。
+            _retention = norm;
+            _initialLoadPending = RetentionDays(norm) > 0 && _items.Count == 0;
+        }
+        EnsureReader();
+        if (_initialLoadPending)
+        {
+            try
+            {
+                _queue?.Add(() =>
+                {
+                    bool changed = false;
+                    lock (_gate)
+                    {
+                        if (_initialLoadPending)
+                        {
+                            _initialLoadPending = false;
+                            if (RetentionDays(_retention) > 0 && _items.Count == 0)
+                            {
+                                LoadLocked();
+                                TrimLocked();
+                                changed = _items.Count > 0;
+                            }
+                        }
+                    }
+                    if (changed) Changed?.Invoke();
+                });
+            }
+            catch { }
+        }
+
         if (_source is null)
         {
             _hwnd = hwnd;
@@ -88,8 +127,8 @@ public static class ClipboardService
                 }
             }
         }
-        // 历史恢复与旧文件清理放后台线程，避免启动期 OnLoaded 在 UI 线程同步读/解析 clipboard-history.json
-        _ = System.Threading.Tasks.Task.Run(() => SetRetention(retention, loadIfPersisted: true));
+        if (RetentionDays(norm) <= 0)
+            _ = System.Threading.Tasks.Task.Run(SaveIfNeeded);
     }
 
     public static void Detach()
@@ -122,6 +161,7 @@ public static class ClipboardService
         lock (_gate)
         {
             _retention = norm;
+            _initialLoadPending = false;
             if (loadIfPersisted && RetentionDays(norm) > 0 && _items.Count == 0)
                 LoadLocked();
             TrimLocked();
@@ -179,11 +219,13 @@ public static class ClipboardService
             if (data.GetDataPresent("CanIncludeInClipboardHistory", false))
             {
                 object? val = data.GetData("CanIncludeInClipboardHistory", false);
-                if (val is MemoryStream ms && ms.Length >= 4)
+                if (val is MemoryStream ms && ms.Length >= 1)
                 {
-                    var buf = new byte[4];
-                    int n = ms.Read(buf, 0, 4);
-                    if (n == 4 && BitConverter.ToInt32(buf, 0) == 0) return true;
+                    var buf = new byte[Math.Min(4, (int)ms.Length)];
+                    int n = ms.Read(buf, 0, buf.Length);
+                    bool allZero = n > 0;
+                    for (int k = 0; k < n; k++) if (buf[k] != 0) { allZero = false; break; }
+                    if (allZero) return true;
                 }
                 else if (val is int i && i == 0) return true;
                 else if (val is bool b && !b) return true;
@@ -258,9 +300,10 @@ public static class ClipboardService
                     ?? (data.GetData(DataFormats.Text, true) as string)
                     ?? "";
                 if (string.IsNullOrWhiteSpace(full)) return;
+                if (full.Length > MaxSingleTextChars)
+                    full = full[..MaxSingleTextChars];
                 var (cat, lines, hex) = ClassifyText(full);
-                string firstLine = full.Replace("\r", "").Split('\n')
-                    .Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0) ?? full.Trim();
+                string firstLine = ExtractFirstNonEmptyLine(full);
                 string preview = firstLine.Length > 56 ? firstLine[..56] + "…" : firstLine;
                 item = new ClipboardItem(DateTime.Now, "text", preview, full)
                 {
@@ -438,36 +481,65 @@ public static class ClipboardService
     /// 现改为：常驻项**不参与**条数上限淘汰，上限只约束非 Pinned 项；
     /// 全是常驻项时不再删任何一条（用户明确标记要留的，就尊重用户选择）。
     /// </remarks>
+    private static string ExtractFirstNonEmptyLine(string text)
+    {
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int nl = text.IndexOfAny(new[] { '\r', '\n' }, pos);
+            ReadOnlySpan<char> slice = (nl < 0 ? text.AsSpan(pos) : text.AsSpan(pos, nl - pos)).Trim();
+            if (!slice.IsEmpty) return slice.ToString();
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        return text.Trim();
+    }
+
     internal static void TrimList(List<ClipboardItem> list, int maxCount, TimeSpan maxAge, long maxBytes)
     {
         DateTime now = DateTime.Now;
-        for (int i = list.Count - 1; i >= 0; i--)
+        for (int i = list.Count - 1; i >= 1; i--)
         {
             if (!list[i].Pinned && now - list[i].At > maxAge)
                 list.RemoveAt(i);
         }
+        if (list.Count == 1 && !list[0].Pinned && now - list[0].At > maxAge)
+            list.RemoveAt(0);
 
-        // 条数上限只作用于非 Pinned 项；全是常驻项时保留全部，不再回退删末尾
-        while (list.Count > maxCount)
+        int pinnedCount = 0;
+        long pinnedBytes = 0;
+        foreach (var it in list)
         {
-            int victim = FindLastUnpinned(list);
+            if (it.Pinned)
+            {
+                pinnedCount++;
+                pinnedBytes += ItemBytes(it);
+            }
+        }
+
+        // 当常驻条目已满或接近 maxCount / maxBytes 时，仍为非常驻新条目保留独立滑动窗口，且绝不删刚复制的 index 0
+        int effectiveMaxCount = Math.Max(maxCount, pinnedCount + Math.Max(1, Math.Min(10, maxCount / 2)));
+        while (list.Count > effectiveMaxCount)
+        {
+            int victim = FindLastUnpinned(list, minIndex: 1);
             if (victim < 0) break;
             list.RemoveAt(victim);
         }
 
+        long effectiveMaxBytes = Math.Max(maxBytes, pinnedBytes + Math.Max(1, maxBytes / 2));
         long total = EstimateBytes(list);
-        while (total > maxBytes && list.Count > 1)
+        while (total > effectiveMaxBytes && list.Count > 1)
         {
-            int victim = FindLastUnpinned(list);
+            int victim = FindLastUnpinned(list, minIndex: 1);
             if (victim < 0) break;
             total -= ItemBytes(list[victim]);
             list.RemoveAt(victim);
         }
     }
 
-    private static int FindLastUnpinned(List<ClipboardItem> list)
+    private static int FindLastUnpinned(List<ClipboardItem> list, int minIndex = 0)
     {
-        for (int i = list.Count - 1; i >= 0; i--)
+        for (int i = list.Count - 1; i >= minIndex; i--)
             if (!list[i].Pinned) return i;
         return -1;
     }
@@ -535,9 +607,12 @@ public static class ClipboardService
         {
             string path = HistoryFilePath;
             int days;
+            long version;
             List<PersistedDto>? dtos = null;
             lock (_gate)
             {
+                if (_initialLoadPending) return;
+                version = ++_saveVersion;
                 days = RetentionDays(_retention);
                 if (days > 0)
                 {
@@ -556,17 +631,28 @@ public static class ClipboardService
                 }
             }
 
-            if (days <= 0)
+            lock (_saveGate)
             {
-                if (File.Exists(path)) File.Delete(path);
-                return;
-            }
+                if (version < Interlocked.Read(ref _saveVersion)) return;
+                if (days <= 0)
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                    return;
+                }
 
-            string dir = Path.GetDirectoryName(path)!;
-            Directory.CreateDirectory(dir);
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(dtos));
-            File.Move(tmp, path, overwrite: true);
+                string dir = Path.GetDirectoryName(path)!;
+                Directory.CreateDirectory(dir);
+                string tmp = $"{path}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
+                try
+                {
+                    File.WriteAllText(tmp, JsonSerializer.Serialize(dtos));
+                    File.Move(tmp, path, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
         }
         catch { }
     }

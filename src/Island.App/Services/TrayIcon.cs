@@ -62,7 +62,9 @@ public sealed class TrayIcon : IDisposable
             hIcon = _iconHandle,
             szTip = _toolTip,
         };
-        _added = Shell_NotifyIcon(NIM_ADD, ref data);
+        // 多显示器插拔也会触发 TaskbarCreated 广播，此时原托盘图标可能仍在注册表中导致 NIM_ADD 返回 false；
+        // 回退 NIM_MODIFY 保持 _added = true，防止悬浮提示停更与退出残留幽灵图标。
+        _added = Shell_NotifyIcon(NIM_ADD, ref data) || Shell_NotifyIcon(NIM_MODIFY, ref data);
     }
 
     private static IntPtr? LoadBrandIcon()
@@ -168,6 +170,14 @@ public sealed class TrayIcon : IDisposable
         public int uCallbackMessage;
         public IntPtr hIcon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
+        public int dwState;
+        public int dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szInfoTitle;
+        public int dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

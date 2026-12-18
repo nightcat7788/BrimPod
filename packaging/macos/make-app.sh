@@ -12,7 +12,7 @@ if [[ ! -f "$SRC/Island.Avalonia" ]]; then
     exit 1
 fi
 
-VERSION=$(grep -oE '<Version>[^<]+' "$ROOT/Directory.Build.props" | head -n1 | sed 's/<Version>//')
+VERSION="${APP_VERSION:-$(grep -oE '<Version>[^<]+' "$ROOT/Directory.Build.props" | head -n1 | sed 's/<Version>//')}"
 [[ -n "$VERSION" ]] || VERSION="1.2.0"
 
 # 构建号自动递增（确认主程序存在后再写，避免失败构建污染状态）

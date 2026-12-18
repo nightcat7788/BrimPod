@@ -41,5 +41,15 @@ internal static class ClipboardTests
         check("超限与超时淘汰时保留常驻 Pinned 条目并优先淘汰非常驻旧条目",
             list.Count == 2 && list.Any(x => x.Pinned && x.Full == "pinned-ancient")
             && list.Any(x => x.Full == "newest"));
+
+        var fullPinned = new List<ClipboardItem>
+        {
+            new(DateTime.Now, "text", "fresh-copy", "fresh-copy") { Sequence = 99, Pinned = false },
+            new(DateTime.Now.AddMinutes(-1), "text", "pin1", "pin1") { Sequence = 1, Pinned = true },
+            new(DateTime.Now.AddMinutes(-2), "text", "pin2", "pin2") { Sequence = 2, Pinned = true },
+        };
+        ClipboardService.TrimList(fullPinned, maxCount: 2, maxAge: TimeSpan.FromDays(1), maxBytes: 8);
+        check("常驻项已达条数与字节上限时，刚复制的 index 0 新条目绝不被当场误删",
+            fullPinned.Count == 3 && fullPinned[0].Full == "fresh-copy");
     }
 }

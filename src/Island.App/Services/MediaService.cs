@@ -199,11 +199,25 @@ public sealed class MediaService : IDisposable
                         var doc = await _lyrics.FetchAsync(title, artist, album, dur, token).ConfigureAwait(false);
                         if (doc is not null && !token.IsCancellationRequested)
                         {
+                            MediaSnapshot? republished = null;
                             lock (_gate)
                             {
                                 if (!_disposed && _lyricTrackKey == fetchKey)
+                                {
                                     _lyricDoc = doc;
+                                    if (_wanted && doc.Lines.Count > 0 && !string.IsNullOrEmpty(_current.Title))
+                                    {
+                                        var active = doc.ActiveAt(_current.PositionSec);
+                                        republished = _current with
+                                        {
+                                            LyricCurrent = active.Current,
+                                            LyricTrans = active.Translation,
+                                            LyricNext = active.Next,
+                                        };
+                                    }
+                                }
                             }
+                            if (republished is not null) Publish(republished);
                         }
                     }
                     catch { }
@@ -279,7 +293,7 @@ public sealed class MediaService : IDisposable
         bool changed;
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed || !_wanted) return;
             changed = _current.Title != next.Title
                    || _current.Artist != next.Artist
                    || _current.IsPlaying != next.IsPlaying
@@ -358,7 +372,7 @@ public sealed class MediaService : IDisposable
     // ---------- WASAPI Loopback 频谱提取 ----------
     private void SyncLoopbackLocked()
     {
-        bool shouldRun = !_disposed && _spectrumWanted && _current.IsPlaying;
+        bool shouldRun = !_disposed && _wanted && _spectrumWanted && _current.IsPlaying;
         if (shouldRun && _loopback is null)
         {
             try
@@ -399,11 +413,16 @@ public sealed class MediaService : IDisposable
         if (e.BytesRecorded < 64 || sender is not WasapiLoopbackCapture cap) return;
         try
         {
-            int bytesPerSample = cap.WaveFormat.BitsPerSample / 8;
-            if (bytesPerSample != 4 && bytesPerSample != 2) return;
+            var wf = cap.WaveFormat;
+            int bytesPerSample = wf.BitsPerSample / 8;
+            if (bytesPerSample is not (2 or 3 or 4)) return;
+            bool isFloat = wf.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat
+                || (wf is NAudio.Wave.WaveFormatExtensible ext
+                    && ext.SubFormat == NAudio.Dmo.AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT);
             int totalSamples = e.BytesRecorded / bytesPerSample;
             int bands = _bars.Length;
             int perBand = Math.Max(1, totalSamples / bands);
+            int step = Math.Max(1, wf.Channels);
 
             Span<double> next = stackalloc double[16];
             for (int b = 0; b < bands; b++)
@@ -412,13 +431,19 @@ public sealed class MediaService : IDisposable
                 int end = Math.Min(totalSamples, start + perBand);
                 double sumSq = 0;
                 int count = 0;
-                for (int i = start; i < end; i += Math.Max(1, cap.WaveFormat.Channels))
+                for (int i = start; i < end; i += step)
                 {
-                    double sample = bytesPerSample == 4
-                        ? BitConverter.ToSingle(e.Buffer, i * 4)
-                        : BitConverter.ToInt16(e.Buffer, i * 2) / 32768.0;
+                    int off = i * bytesPerSample;
+                    double sample = bytesPerSample switch
+                    {
+                        4 when isFloat => BitConverter.ToSingle(e.Buffer, off),
+                        4 => BitConverter.ToInt32(e.Buffer, off) / 2147483648.0,
+                        3 => ((e.Buffer[off] | (e.Buffer[off + 1] << 8) | ((sbyte)e.Buffer[off + 2] << 16))) / 8388608.0,
+                        _ => BitConverter.ToInt16(e.Buffer, off) / 32768.0,
+                    };
                     if (double.IsFinite(sample))
                     {
+                        sample = Math.Clamp(sample, -1.0, 1.0);
                         sumSq += sample * sample;
                         count++;
                     }

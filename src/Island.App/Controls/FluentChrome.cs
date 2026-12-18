@@ -186,12 +186,20 @@ internal static class FluentChrome
         </Setter>
     </Style>
 </ResourceDictionary>";
-        var dict = (ResourceDictionary)XamlReader.Parse(xaml);
+        string cacheKey = $"{surf}|{border}|{fg}|{fgDim}|{hover}|{accent}|{sep}";
+        if (!CachedContextMenuThemes.TryGetValue(cacheKey, out var dict))
+        {
+            if (CachedContextMenuThemes.Count > 16) CachedContextMenuThemes.Clear();
+            dict = (ResourceDictionary)XamlReader.Parse(xaml);
+            CachedContextMenuThemes[cacheKey] = dict;
+        }
         menu.Resources = dict;
         if (dict[typeof(ContextMenu)] is Style cmStyle)
             menu.Style = cmStyle;
         LocalizeTree(menu);
     }
+
+    private static readonly Dictionary<string, ResourceDictionary> CachedContextMenuThemes = new(StringComparer.Ordinal);
 
     /// <summary>统一胶囊按钮（主操作实心主题色 / 次操作描边微底 + 悬停反馈）。</summary>
     public static Button PillButton(string text, Palette p, bool primary = false, Color? customTint = null)

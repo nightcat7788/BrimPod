@@ -48,26 +48,33 @@ for className in ["AppleDeviceManagementHIDEventService", "IOBluetoothHIDDevice"
     while true {
         let svc = IOIteratorNext(it)
         if svc == 0 { break }
-        var name = cleanField(propStr(svc, "Product"))
+        let product = cleanField(propStr(svc, "Product"))
         let addr = cleanField(propStr(svc, "DeviceAddress"))
+        let isBluetooth = className == "IOBluetoothHIDDevice" || !addr.isEmpty
+        var entryId: UInt64 = 0
+        IORegistryEntryGetRegistryEntryID(svc, &entryId)
+        var name = product
         if name.isEmpty { name = addr }
-        if name.isEmpty { name = "蓝牙设备" }
+        if name.isEmpty { name = isBluetooth ? "蓝牙设备" : "HID 设备" }
         var pct = propInt(svc, "BatteryPercent")
         if pct == nil || pct! < 0 {
             pct = propInt(svc, "BatteryLevel")
         }
         let charging = (propInt(svc, "BatteryIsCharging") ?? 0) == 1
-        let devId = addr.isEmpty ? name : addr
+        let devId = !addr.isEmpty ? addr : (!product.isEmpty ? product : "hid-\(entryId)")
         if let p = pct, p >= 0 {
             let clamped = min(100, max(0, p))
-            let dedupKey = (addr.isEmpty ? name : addr).lowercased()
-            let candidate = Device(kind: className == "IOBluetoothHIDDevice" ? "蓝牙" : "HID",
+            let dedupKey = devId.lowercased()
+            let candidate = Device(kind: isBluetooth ? "蓝牙" : "HID",
                                    name: name, percent: clamped, charging: charging, id: devId)
             if let existingIdx = seenKeys[dedupKey] {
-                // 同一蓝牙设备在 HID 与 Bluetooth 服务树同时出现时去重，优先保留“蓝牙”分类与有意义名称
-                if devices[existingIdx].kind != "蓝牙" && candidate.kind == "蓝牙" {
-                    devices[existingIdx] = candidate
-                }
+                // 同一蓝牙设备在 HID 与 Bluetooth 服务树同时出现时去重：升级为“蓝牙”分类，但绝不用裸 MAC 地址覆盖已识别的产品名
+                var merged = devices[existingIdx]
+                if candidate.kind == "蓝牙" { merged.kind = "蓝牙" }
+                if !product.isEmpty { merged.name = product }
+                merged.percent = candidate.percent
+                merged.charging = candidate.charging
+                devices[existingIdx] = merged
             } else {
                 seenKeys[dedupKey] = devices.count
                 devices.append(candidate)

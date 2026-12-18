@@ -35,11 +35,21 @@ public sealed record MacMediaSnapshot
 /// </summary>
 public sealed class MacMediaService : IDisposable
 {
-    private static readonly HttpClient ArtworkHttp = new() { Timeout = TimeSpan.FromSeconds(2.5) };
+    private static readonly HttpClient ArtworkHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        MaxAutomaticRedirections = 3,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(2.5),
+        MaxResponseContentBufferSize = 4 * 1024 * 1024,
+    };
     private readonly object _gate = new();
     private MacMediaSnapshot _current = new();
     private string _activePlayer = "";
     private string _artworkTrackKey = "";
+    private int _artworkMissCount;
     private byte[]? _artworkCache;
     private readonly LyricsClient _lyrics = new();
     private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
@@ -177,8 +187,8 @@ public sealed class MacMediaService : IDisposable
             System.Globalization.CultureInfo.InvariantCulture, out var pv) ? pv : 0;
         double dur = parts.Length >= 5 && double.TryParse(parts[4], System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0;
-        // Spotify duration is in milliseconds
-        if (appId == "Spotify" && dur > 36000) dur /= 1000.0;
+        // Spotify AppleScript track duration 恒为毫秒（此前 dur > 36000 守卫会让 <=36 秒短曲目被当成 30000 秒显示为 8 小时）
+        if (appId == "Spotify") dur /= 1000.0;
 
         lock (_gate) _activePlayer = appId;
         string title = parts[1].Trim();
@@ -306,8 +316,22 @@ public sealed class MacMediaService : IDisposable
 
         lock (_gate)
         {
-            _artworkTrackKey = key;
-            _artworkCache = bytes;
+            if (bytes is not null)
+            {
+                _artworkTrackKey = key;
+                _artworkCache = bytes;
+                _artworkMissCount = 0;
+            }
+            else
+            {
+                // 切歌首拍播放器封面可能尚未就绪：允许再重试 2 轮，之后再锁存空结果避免每拍重复请求
+                _artworkMissCount++;
+                if (_artworkMissCount >= 3)
+                {
+                    _artworkTrackKey = key;
+                    _artworkCache = null;
+                }
+            }
         }
         return bytes;
     }

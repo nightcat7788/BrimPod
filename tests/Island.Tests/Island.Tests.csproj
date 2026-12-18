@@ -58,6 +58,8 @@
     <Compile Include="..\..\src\Island.Avalonia\ClipLogic.cs" Link="Merged\Avalonia\ClipLogic.cs" />
     <!-- PanicWatch 纯解析函数（TryParseFileNameUtc / ExtractSignature，零依赖） -->
     <Compile Include="..\..\src\Island.Avalonia\PanicWatch.cs" Link="Merged\Avalonia\PanicWatch.cs" />
+    <!-- MacSecretStore 纯命令行批处理转义与文件回退加密单测（零 Avalonia 依赖） -->
+    <Compile Include="..\..\src\Island.Avalonia\MacSecretStore.cs" Link="Merged\Avalonia\MacSecretStore.cs" />
   </ItemGroup>
 
 </Project>

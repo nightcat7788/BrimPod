@@ -60,6 +60,10 @@ public sealed class PeripheralAlertEvaluator
             return PeripheralAlertLevel.None;
         }
 
+        // 分段局部恢复（例如从 5% 补电或换电池到 25% 虽未超过 threshold+10，也应重新布防 10% 与 5% 严重/紧急档位）
+        if (percent > 10) state.Emergency = false;
+        if (percent > Math.Min(threshold, 15)) state.Critical = false;
+
         if (tiered && percent <= 5 && !state.Emergency)
         {
             state.Low = state.Critical = state.Emergency = true;

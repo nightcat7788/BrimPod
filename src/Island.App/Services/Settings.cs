@@ -198,7 +198,7 @@ public sealed class Settings : IDisposable
             string json;
             try
             {
-                json = File.ReadAllText(filePath);
+                json = ReadAllTextSharedWithRetry(filePath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -384,9 +384,16 @@ public sealed class Settings : IDisposable
                     if (!own.ContainsKey(pair.Key))
                         own[pair.Key] = pair.Value?.DeepClone();
                 string json = own.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-                string tmp = filePath + ".tmp";
-                File.WriteAllText(tmp, json);
-                File.Move(tmp, filePath, true);
+                string tmp = $"{filePath}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
+                try
+                {
+                    File.WriteAllText(tmp, json);
+                    File.Move(tmp, filePath, true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
             }
             LastSaveError = null;
             Interlocked.Increment(ref SaveWriteCount);
@@ -405,6 +412,23 @@ public sealed class Settings : IDisposable
             if (_disposed) return;
             _saveTimer ??= new Timer(_ => Save(), null, Timeout.Infinite, Timeout.Infinite);
             _saveTimer.Change(SaveDebounce, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private static string ReadAllTextSharedWithRetry(string filePath)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, System.Text.Encoding.UTF8);
+                return sr.ReadToEnd();
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(20);
+            }
         }
     }
 

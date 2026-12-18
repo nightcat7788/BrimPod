@@ -44,12 +44,12 @@ public sealed class LyricDocument
             for (int i = 0; i < primary.Count; i++)
             {
                 double t = primary[i].TimeSec;
-                while (sIdx + 1 < secondary.Count && secondary[sIdx + 1].TimeSec <= t + 0.15)
+                while (sIdx + 1 < secondary.Count && secondary[sIdx + 1].TimeSec <= t)
                     sIdx++;
 
                 int best = -1;
                 double bestDiff = 1.5;
-                for (int k = Math.Max(0, sIdx - 1); k <= Math.Min(secondary.Count - 1, sIdx + 1); k++)
+                for (int k = Math.Max(0, sIdx - 2); k <= Math.Min(secondary.Count - 1, sIdx + 2); k++)
                 {
                     double diff = Math.Abs(secondary[k].TimeSec - t);
                     if (diff <= bestDiff)
@@ -222,7 +222,16 @@ public sealed class LyricsClient : IDisposable
         }
         else
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            var sockets = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            };
+            _http = new HttpClient(sockets, disposeHandler: true)
+            {
+                Timeout = TimeSpan.FromSeconds(4),
+                MaxResponseContentBufferSize = 2 * 1024 * 1024,
+            };
             // UA 用当前产品名、动态程序集版本与仓库地址
             _http.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{AiQuotaEngine.CoreVersionString} (https://github.com/nightcat7788/BrimPod)");
             _ownsHttp = true;
@@ -239,6 +248,7 @@ public sealed class LyricsClient : IDisposable
         }
 
         LyricDocument? doc = null;
+        bool definitiveResponse = false;
         try
         {
             string url = $"https://lrclib.net/api/get?track_name={Uri.EscapeDataString(title.Trim())}&artist_name={Uri.EscapeDataString(artist.Trim())}";
@@ -250,6 +260,7 @@ public sealed class LyricsClient : IDisposable
             using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
+                definitiveResponse = true;
                 string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 doc = ParseLrclibItem(json);
             }
@@ -261,8 +272,13 @@ public sealed class LyricsClient : IDisposable
                 using var sResp = await _http.GetAsync(searchUrl, ct).ConfigureAwait(false);
                 if (sResp.IsSuccessStatusCode)
                 {
+                    definitiveResponse = true;
                     string sJson = await sResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     doc = ParseLrclibSearch(sJson, durationSec);
+                }
+                else if (sResp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    definitiveResponse = true;
                 }
             }
         }
@@ -270,14 +286,18 @@ public sealed class LyricsClient : IDisposable
         catch { }
 
         doc ??= new LyricDocument(Array.Empty<LyricLine>());
-        lock (_cacheGate)
+        // 仅在真正拿到歌词或服务端明确返回无匹配时才缓存；瞬时断网/超时不写入空歌词永久负缓存
+        if (doc.Lines.Count > 0 || definitiveResponse)
         {
-            if (!_cache.ContainsKey(key))
+            lock (_cacheGate)
             {
-                _cache[key] = doc;
-                _order.Enqueue(key);
-                while (_order.Count > MaxCachedTracks && _order.TryDequeue(out var old))
-                    _cache.Remove(old);
+                if (!_cache.ContainsKey(key))
+                {
+                    _cache[key] = doc;
+                    _order.Enqueue(key);
+                    while (_order.Count > MaxCachedTracks && _order.TryDequeue(out var old))
+                        _cache.Remove(old);
+                }
             }
         }
         return doc;
@@ -310,7 +330,23 @@ public sealed class LyricsClient : IDisposable
                 if (string.IsNullOrWhiteSpace(synced)) continue;
                 double d = item.TryGetProperty("duration", out var dur) && dur.ValueKind == JsonValueKind.Number
                     ? dur.GetDouble() : 0;
-                double diff = durationSec > 5 && d > 5 ? Math.Abs(d - durationSec) : 0;
+                double diff;
+                if (durationSec > 5)
+                {
+                    if (d <= 5)
+                    {
+                        diff = 600.0; // 无时长条目降为低优兜底，绝不能以 diff=0 抢占后面时长精确匹配的真曲目
+                    }
+                    else
+                    {
+                        diff = Math.Abs(d - durationSec);
+                        if (diff > 25.0) continue; // 时长偏差超 25 秒（如 DJ 串烧 / Live 长版）跳过
+                    }
+                }
+                else
+                {
+                    diff = 0;
+                }
                 if (diff < bestDiff)
                 {
                     bestDiff = diff;

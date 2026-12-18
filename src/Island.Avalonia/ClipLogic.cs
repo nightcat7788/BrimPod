@@ -116,17 +116,34 @@ public static class ClipRetention
     /// <param name="maxBytes">总内存字节预算（0 或负数表示不限字节）。</param>
     public static void TrimExcess(List<ClipItem> items, int maxCount, long maxBytes = DefaultMaxTotalBytes)
     {
-        // 从最旧的非 Pinned 项开始删，删到不超条数上限为止
-        for (int idx = items.Count - 1; idx >= 0 && items.Count > maxCount; idx--)
+        int pinnedCount = 0;
+        long pinnedBytes = 0;
+        long total = 0;
+        for (int i = 0; i < items.Count; i++)
         {
-            if (!items[idx].Pinned) items.RemoveAt(idx);
+            long b = ItemBytes(items[i]);
+            total += b;
+            if (items[i].Pinned)
+            {
+                pinnedCount++;
+                pinnedBytes += b;
+            }
+        }
+
+        // 当常驻条目已满或接近上限时，仍为非常驻新复制保留滑动缓冲窗口，且绝不误删 index 0（最新复制项）
+        int effectiveMaxCount = Math.Max(maxCount, pinnedCount + Math.Max(1, Math.Min(10, maxCount / 2)));
+        for (int idx = items.Count - 1; idx >= 1 && items.Count > effectiveMaxCount; idx--)
+        {
+            if (!items[idx].Pinned)
+            {
+                total -= ItemBytes(items[idx]);
+                items.RemoveAt(idx);
+            }
         }
 
         if (maxBytes <= 0 || items.Count <= 1) return;
-        long total = 0;
-        for (int i = 0; i < items.Count; i++) total += ItemBytes(items[i]);
-
-        for (int idx = items.Count - 1; idx >= 1 && total > maxBytes; idx--)
+        long effectiveMaxBytes = Math.Max(maxBytes, pinnedBytes + Math.Max(1, maxBytes / 2));
+        for (int idx = items.Count - 1; idx >= 1 && total > effectiveMaxBytes; idx--)
         {
             if (items[idx].Pinned) continue;
             total -= ItemBytes(items[idx]);

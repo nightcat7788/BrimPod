@@ -2,6 +2,23 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.8]
+
+### 全仓深度代码审查 20 项修复与双端稳定性加固（Windows & macOS）
+- **提权自启、安装器、CI 与凭据安全加固**：
+  - `StartupService` 对自启目录与可执行文件/依赖库递归校验重解析点（拒绝符号链接/目录联接）及受信任管理员 `Owner` SID；便携目录加固时递归夺回子项所有权并把临时计划任务 XML 改写至受保护应用目录内。
+  - Windows 安装器不再于提权态执行 `%LOCALAPPDATA%` 下的旧卸载程序（改为校验真实目录后直接清理文件与注册表项），补充 `*.sys` 过滤，并兼容普通账户提权（Over-the-Shoulder UAC）下的语言写入与非提权启动。
+  - `.github/workflows/release.yml` 消除 `inputs.tag` 模板脚本注入并增加语义化版本标签校验；`MacSecretStore` 改经 `security -i` 标准输入写入钥匙串（不再暴露于进程命令行）；OpenCode 自建服务器地址不再回退公网 `opencode.ai`；Windows DPAPI 明文缓冲用毕即清零；双端隔离登录浏览器统一使用 `ArgumentList` + `"--"` 参数隔离并清理超期临时目录。
+- **CoreAudio 死锁消除、启动期数据保护与系统控制修复**：
+  - `VolumeService` 将全部 CoreAudio COM 调用收敛至单一后台 MTA 线程，退订通知与释放端点移出状态锁外，根除 `AudioSes.dll` 跨线程死锁与 `E_NOINTERFACE` 崩溃。
+  - `ClipboardService` 在注册系统剪贴板监听前同步设定保留策略并先行排队加载历史，防止启动瞬间剪贴板变动清空 `clipboard-history.json`；双端常驻（`Pinned`）条目达上限时仍保证保留刚复制的最新项。
+  - `SystemMonitor` 在 `traffic.json` 完成加载前退出不回写 `0/0`，拆分 `"0 C: D:"` 多分区磁盘实例并限制 `run.log` 体积；`ControlService` 修正夜间模式 7-bit Varint 字节进位、最小化内存清理进程句柄权限并为 DDC 亮度读写加互斥门控；修复 65 字节 ATK Bytech HID 校验位偏移与多接口电量去重时机。
+- **Windows 混合 DPI 多屏定位与 macOS 贴边/位图/DDC 修复**：
+  - Windows `IslandWindow` 基于物理像素与目标显示器 DPI 维护胶囊位置与拖拽位移，修复不同缩放比副屏上悬停展开、换边吸附及跨屏拖拽的坐标跳变，并补全「全部重置」遗漏设置项。
+  - macOS 修复底/左/右边缘停靠在弹簧伸缩时的重锚定偏移与副屏 AppKit Y 坐标换算；修复 `RenderKit` 位图缓存满 256 张淘汰时的 `ObjectDisposedException`；外接屏 DDC 探测改为单次超时 + 失败退避并向亮度调节操作主动让锁；修正 Spotify `<=36s` 曲目时长缩放、内存采样计入 `compressor_page_count`；`.github/workflows/ci.yml` 新增 macOS 编译与 `ddc-helper --self-test` 门禁。
+- **会话增量解析、MCP、插件、告警与精简清理**：
+  - 修复 Claude Code 流式同 `message.id` 多内容块日志漏计 `output_tokens` 的问题；`SessionFileCache` 支持按文件末尾偏移增量扫描追加日志；`McpReadOnlyServer` 支持多字节 UTF-8 `Content-Length` 帧与快照落盘序号防乱序；`ThermalService` 防抖窗口上调至 `6.5s` 以覆盖收起态 `5s` 轮询；修复时钟回拨与外设分段短充后的告警重布防；清理无引用死代码并新增回归单测（全量 **430 条**断言全部通过）。
+
 ## [1.5.7]
 
 ### 全仓代码审计修复与双端体验精修（Windows & macOS）

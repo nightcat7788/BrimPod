@@ -1,118 +1,135 @@
 using System;
+using System.Collections.Concurrent;
+using System.Threading;
 using NAudio.CoreAudioApi;
 
 namespace Island.App.Services;
 
 /// <summary>
 /// 音量监听：系统音量/静音变化（含默认播放设备热插拔切换）时触发事件。
-/// 所有 NAudio COM 对象访问统一加锁，避免 UI 线程与轮询线程并发重入或热插拔后失效。
+/// 所有 CoreAudio 本地 COM 接口（IMMDeviceEnumerator / IAudioEndpointVolume）均绑定在单一后台 MTA 线程访问，
+/// 彻底消除 WPF STA 线程跨套间调用抛 E_NOINTERFACE 以及锁内退订 OnVolumeNotification 与 AudioSes.dll 回调互锁死锁。
 /// </summary>
 public sealed class VolumeService : IDisposable
 {
-    private readonly object _gate = new();
+    private readonly object _stateGate = new();
     private MMDeviceEnumerator? _enumerator;
     private MMDevice? _device;
     private AudioEndpointVolume? _endpointVolume;
     private string? _deviceId;
-    private System.Threading.Timer? _timer;
+    private Timer? _timer;
+    private BlockingCollection<Action>? _workQueue;
+    private Thread? _worker;
     private (float vol, bool mute)? _last;
+    private volatile int _micMutedState = -1; // -1: unknown/null, 0: unmuted, 1: muted
     private volatile bool _micInUse;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _pollQueued;
 
-    private MMDeviceEnumerator EnsureEnumeratorLocked() => _enumerator ??= new MMDeviceEnumerator();
+    private MMDeviceEnumerator EnsureEnumeratorOnWorker() => _enumerator ??= new MMDeviceEnumerator();
 
     public void SetVolume(float v)
     {
-        lock (_gate)
+        if (_disposed) return;
+        float clamped = Math.Clamp(v, 0f, 1f);
+        lock (_stateGate)
         {
-            if (_disposed) return;
+            if (_last is { } prev) _last = (clamped, prev.mute);
+        }
+        EnqueueWork(() =>
+        {
             try
             {
-                var d = EnsureRenderDeviceLocked();
+                var d = EnsureRenderDeviceOnWorker();
                 if (d is not null)
-                    d.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(v, 0, 1);
+                    d.AudioEndpointVolume.MasterVolumeLevelScalar = clamped;
             }
-            catch { ResetDeviceLocked(); }
-        }
+            catch { ResetDeviceOnWorker(); }
+        });
     }
 
     public void SetMute(bool mute)
     {
-        lock (_gate)
+        if (_disposed) return;
+        lock (_stateGate)
         {
-            if (_disposed) return;
+            if (_last is { } prev) _last = (prev.vol, mute);
+        }
+        EnqueueWork(() =>
+        {
             try
             {
-                var d = EnsureRenderDeviceLocked();
+                var d = EnsureRenderDeviceOnWorker();
                 if (d is not null)
                     d.AudioEndpointVolume.Mute = mute;
             }
-            catch { ResetDeviceLocked(); }
-        }
+            catch { ResetDeviceOnWorker(); }
+        });
     }
 
-    public (float vol, bool mute)? Current { get { lock (_gate) return _last; } }
+    public (float vol, bool mute)? Current { get { lock (_stateGate) return _last; } }
     public bool IsMutedNow => Current?.mute ?? false;
 
-    public bool? MicMuted
+    public bool? MicMuted => _micMutedState switch
     {
-        get
-        {
-            lock (_gate)
-            {
-                if (_disposed) return null;
-                try
-                {
-                    using var ep = GetDefaultCaptureLocked();
-                    return ep?.AudioEndpointVolume.Mute;
-                }
-                catch { return null; }
-            }
-        }
-    }
+        0 => false,
+        1 => true,
+        _ => null,
+    };
 
     public bool ToggleMicMute()
     {
-        lock (_gate)
+        if (_disposed) return false;
+        bool next = _micMutedState != 1;
+        _micMutedState = next ? 1 : 0;
+        EnqueueWork(() =>
         {
-            if (_disposed) return false;
             try
             {
-                using var ep = GetDefaultCaptureLocked();
-                if (ep is null) return false;
-                bool next = !ep.AudioEndpointVolume.Mute;
+                using var ep = GetDefaultCaptureOnWorker();
+                if (ep is null) { _micMutedState = -1; return; }
                 ep.AudioEndpointVolume.Mute = next;
-                return next;
+                _micMutedState = ep.AudioEndpointVolume.Mute ? 1 : 0;
             }
-            catch { return false; }
-        }
+            catch { _micMutedState = -1; }
+        });
+        return next;
     }
 
     /// <summary>麦克风是否正在被占用（由后台周期刷新缓存，UI 线程读取零 COM 开销、零锁竞争）。</summary>
     public bool MicInUse => _micInUse;
 
-    private bool ReadMicInUseLocked()
+    private void RefreshMicStateOnWorker()
     {
-        if (_disposed) return false;
+        if (_disposed) return;
+        bool inUse = false;
+        int mutedState = -1;
         try
         {
-            using var ep = GetDefaultCaptureLocked();
-            if (ep is null) return false;
-            var sessions = ep.AudioSessionManager.Sessions;
-            for (int i = 0; i < sessions.Count; i++)
+            using var ep = GetDefaultCaptureOnWorker();
+            if (ep is not null)
             {
-                using var s = sessions[i];
-                if (s.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive)
-                    return true;
+                try { mutedState = ep.AudioEndpointVolume.Mute ? 1 : 0; } catch { }
+                var sessions = ep.AudioSessionManager.Sessions;
+                for (int i = 0; i < sessions.Count; i++)
+                {
+                    using var s = sessions[i];
+                    if (s.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive)
+                    {
+                        inUse = true;
+                        break;
+                    }
+                }
             }
         }
         catch { }
-        return false;
+        _micInUse = inUse;
+        _micMutedState = mutedState;
     }
 
-    private MMDevice? GetDefaultCaptureLocked()
+    private MMDevice? GetDefaultCaptureOnWorker()
     {
-        var enumerator = EnsureEnumeratorLocked();
+        var enumerator = EnsureEnumeratorOnWorker();
         try { return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia); }
         catch
         {
@@ -121,15 +138,15 @@ public sealed class VolumeService : IDisposable
         }
     }
 
-    private MMDevice? EnsureRenderDeviceLocked()
+    private MMDevice? EnsureRenderDeviceOnWorker()
     {
         try
         {
-            var enumerator = EnsureEnumeratorLocked();
+            var enumerator = EnsureEnumeratorOnWorker();
             using var currentDefault = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
             if (_device is null || !string.Equals(_deviceId, currentDefault.ID, StringComparison.Ordinal))
             {
-                ResetDeviceLocked();
+                ResetDeviceOnWorker();
                 _device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                 _deviceId = _device.ID;
                 _endpointVolume = _device.AudioEndpointVolume;
@@ -139,15 +156,16 @@ public sealed class VolumeService : IDisposable
         }
         catch
         {
-            ResetDeviceLocked();
+            ResetDeviceOnWorker();
             return null;
         }
     }
 
     private void OnEndpointVolumeNotification(AudioVolumeNotificationData data)
     {
+        if (_disposed) return;
         (float vol, bool mute)? notify = null;
-        lock (_gate)
+        lock (_stateGate)
         {
             if (_disposed) return;
             var cur = (data.MasterVolume, data.Muted);
@@ -158,69 +176,123 @@ public sealed class VolumeService : IDisposable
         if (notify is { } n) Changed?.Invoke(n.vol, n.mute);
     }
 
-    private void ResetDeviceLocked()
+    // 注意：必须在未持有 _stateGate 时执行退订与 Dispose，防止 AudioSes.dll 回调线程等待 _stateGate 形成 AB-BA 死锁
+    private void ResetDeviceOnWorker()
     {
-        if (_endpointVolume is not null)
+        var epv = _endpointVolume;
+        _endpointVolume = null;
+        if (epv is not null)
         {
-            try { _endpointVolume.OnVolumeNotification -= OnEndpointVolumeNotification; } catch { }
-            _endpointVolume = null;
+            try { epv.OnVolumeNotification -= OnEndpointVolumeNotification; } catch { }
         }
-        try { _device?.Dispose(); } catch { }
+        var dev = _device;
         _device = null;
         _deviceId = null;
+        try { dev?.Dispose(); } catch { }
     }
 
     public event Action<float, bool>? Changed;
 
     public void Start()
     {
-        lock (_gate)
+        lock (_stateGate)
         {
-            if (_disposed || _timer is not null) return;
-            // COM MMDeviceEnumerator 创建、端点订阅与麦克风占用初读全部交由线程池首帧立即执行（dueTime=0），
-            // 避免在启动期 UI 线程同步阻塞 CoreAudio RPC（实测可省 ~110ms）。
-            // 音量变化主通道走事件驱动（OnVolumeNotification 0ms 响应）；后台 3s 巡检仅做热插拔与麦克风状态刷新。
-            _timer = new System.Threading.Timer(_ => PollTick(), null, 0, 3000);
+            if (_disposed || _worker is not null) return;
+            var queue = new BlockingCollection<Action>(new ConcurrentQueue<Action>());
+            _workQueue = queue;
+            var worker = new Thread(() => RunWorkerLoop(queue))
+            {
+                Name = "BrimPod.CoreAudio",
+                IsBackground = true,
+            };
+            try { worker.SetApartmentState(ApartmentState.MTA); } catch { }
+            worker.Start();
+            _worker = worker;
+            _timer = new Timer(_ => QueuePoll(), null, 0, 3000);
         }
     }
 
-    private void PollTick()
+    private void EnqueueWork(Action action)
     {
-        (float vol, bool mute)? notify = null;
-        lock (_gate)
+        if (_disposed) return;
+        var q = _workQueue;
+        if (q is null || q.IsAddingCompleted) return;
+        try { q.Add(action); } catch { }
+    }
+
+    private void QueuePoll()
+    {
+        if (_disposed) return;
+        if (Interlocked.Exchange(ref _pollQueued, 1) != 0) return;
+        EnqueueWork(() =>
         {
-            if (_disposed) return;
-            try
+            try { PollTickOnWorker(); }
+            finally { Volatile.Write(ref _pollQueued, 0); }
+        });
+    }
+
+    private void RunWorkerLoop(BlockingCollection<Action> queue)
+    {
+        try
+        {
+            foreach (var work in queue.GetConsumingEnumerable())
             {
-                var d = EnsureRenderDeviceLocked();
-                if (d is not null)
+                if (_disposed) break;
+                try { work(); } catch { }
+            }
+        }
+        catch { }
+        finally
+        {
+            ResetDeviceOnWorker();
+            try { _enumerator?.Dispose(); } catch { }
+            _enumerator = null;
+        }
+    }
+
+    private void PollTickOnWorker()
+    {
+        if (_disposed) return;
+        (float vol, bool mute)? notify = null;
+        try
+        {
+            var d = EnsureRenderDeviceOnWorker();
+            if (d is not null)
+            {
+                var cur = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
+                lock (_stateGate)
                 {
-                    var cur = (d.AudioEndpointVolume.MasterVolumeLevelScalar, d.AudioEndpointVolume.Mute);
-                    if (_last is { } prev && (Math.Abs(cur.Item1 - prev.vol) > 0.002f || cur.Item2 != prev.mute))
-                        notify = cur;
-                    _last = cur;
+                    if (!_disposed)
+                    {
+                        if (_last is { } prev && (Math.Abs(cur.Item1 - prev.vol) > 0.002f || cur.Item2 != prev.mute))
+                            notify = cur;
+                        _last = cur;
+                    }
                 }
             }
-            catch
-            {
-                ResetDeviceLocked();
-            }
-            _micInUse = ReadMicInUseLocked();
         }
+        catch
+        {
+            ResetDeviceOnWorker();
+        }
+        RefreshMicStateOnWorker();
         if (notify is { } n) Changed?.Invoke(n.vol, n.mute);
     }
 
     public void Dispose()
     {
-        lock (_gate)
+        Timer? timer;
+        BlockingCollection<Action>? queue;
+        lock (_stateGate)
         {
             if (_disposed) return;
             _disposed = true;
-            _timer?.Dispose();
+            timer = _timer;
             _timer = null;
-            ResetDeviceLocked();
-            try { _enumerator?.Dispose(); } catch { }
-            _enumerator = null;
+            queue = _workQueue;
+            _workQueue = null;
         }
+        try { timer?.Dispose(); } catch { }
+        try { queue?.CompleteAdding(); } catch { }
     }
 }

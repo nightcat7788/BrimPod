@@ -89,6 +89,10 @@ public static class NativeMethods
     // ---------- 显示器 / DPI ----------
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -102,10 +106,6 @@ public static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [DllImport("user32.dll")]
-    public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, EnumMonitorsDelegate lpfnEnum, IntPtr dwData);
-    public delegate bool EnumMonitorsDelegate(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     // Per-monitor DPI awareness（进程启动时设置）
     [DllImport("user32.dll")]
@@ -128,10 +128,7 @@ public static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint RegisterWindowMessage(string lpString);
 
-    // ---------- 键盘媒体键与按键状态 ----------
-    [DllImport("user32.dll")]
-    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
+    // ---------- 按键状态 ----------
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
     public const int VK_LBUTTON = 0x01;

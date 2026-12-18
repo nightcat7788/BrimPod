@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.5.7"
+#define MyAppVersion "1.5.8"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "BrimPod.exe"
 
@@ -68,7 +68,7 @@ Type: files; Name: "{app}\Island.App.deps.json"
 Type: files; Name: "{app}\Island.App.runtimeconfig.json"
 
 [Files]
-Source: "..\publish\win-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "inpout*.dll,*.pdb,LhmProbe*.exe,LhmProbe*.dll"
+Source: "..\publish\win-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "inpout*.dll,*.pdb,LhmProbe*.exe,LhmProbe*.dll,*.sys"
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -82,9 +82,8 @@ Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
 [Run]
 Filename: "icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-admin-autostart"; Flags: runhidden runascurrentuser waituntilterminated; Tasks: adminautostart
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--init-language {language}"; Flags: runhidden waituntilterminated; Check: not WizardSilent
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent; Check: not IsAdminInstallMode
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode and WizardIsTaskSelected('adminautostart')
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: (not IsAdminInstallMode) or (not WizardIsTaskSelected('adminautostart'))
 
 [UninstallRun]
 Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v BrimPod /f"; Flags: runhidden; RunOnceId: "RemoveBrimPodRun"
@@ -120,26 +119,60 @@ begin
   end;
 end;
 
-procedure CleanupLegacyDir(const OldDir: String);
+function IsSafeRealDirectory(const DirPath: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(RemoveBackslashUnlessRoot(DirPath), FindRec) then
+  begin
+    try
+      Result := ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+                ((FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure CleanupLegacyDir(const OldDir: String; const AllowExecUninstaller: Boolean);
 var
   OldUnins: String;
   ResultCode: Integer;
 begin
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), RemoveBackslashUnlessRoot(OldDir)) <> 0 then
   begin
-    OldUnins := OldDir + '\unins000.exe';
-    if FileExists(OldUnins) then
-      Exec(OldUnins, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', OldDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if not IsSafeRealDirectory(OldDir) then Exit;
+    if AllowExecUninstaller then
+    begin
+      OldUnins := OldDir + '\unins000.exe';
+      if FileExists(OldUnins) then
+        Exec(OldUnins, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', OldDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end
+    else
+    begin
+      { Never execute any binary inside user-writable %LOCALAPPDATA% while elevated: remove legacy files directly }
+      DelTree(OldDir, True, True, True);
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B1E6C4A-52D8-4E7F-9A63-C5E09FB4D210}_is1');
+    end;
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
 begin
   if (CurStep = ssInstall) and IsAdminInstallMode then
   begin
-    CleanupLegacyDir(ExpandConstant('{localappdata}\Programs\MyIsland'));
-    CleanupLegacyDir(ExpandConstant('{autopf}\MyIsland'));
+    CleanupLegacyDir(ExpandConstant('{localappdata}\Programs\MyIsland'), False);
+    CleanupLegacyDir(ExpandConstant('{autopf}\MyIsland'), True);
     DeleteFile(ExpandConstant('{userdesktop}\MyIsland.lnk'));
     DeleteFile(ExpandConstant('{commondesktop}\MyIsland.lnk'));
+  end
+  else if (CurStep = ssPostInstall) and (not WizardSilent) then
+  begin
+    { Write language preference into the original interactive user's %LOCALAPPDATA% even on Over-the-Shoulder UAC }
+    if not ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--init-language ' + ActiveLanguage, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--init-language ' + ActiveLanguage, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;

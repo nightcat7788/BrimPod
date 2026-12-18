@@ -46,6 +46,7 @@ if (Test-Path -LiteralPath $Target -PathType Leaf) {
 } else {
     # 签自产程序集、单文件包及未签名的第三方托管依赖（跳过微软已签名框架 DLL）
     $includePatterns = @(
+        'BrimPod.exe', 'BrimPod.dll', 'BrimPod-*.exe',
         'Island.*.exe', 'Island.*.dll', 'MyIsland-*.exe',
         'NAudio*.dll', 'LibreHardwareMonitorLib*.dll', 'HidSharp*.dll',
         'BlackSharp*.dll', 'DiskInfoToolkit*.dll', 'RAMSPDToolkit*.dll'

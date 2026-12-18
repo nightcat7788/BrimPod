@@ -56,11 +56,11 @@ internal static class RenderKit
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, double Size, bool Strong, uint Color, double Ppd), FormattedText> _texts = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, double Size, bool Strong, uint Color, double Ppd, int WidthInt), FormattedText> _trimmedTexts = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _ringGeos = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _dialArcGeos = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int X2, int Y2), TranslateTransform> _translates = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Scale100, int X2, int Y2), MatrixTransform> _matrices = new();
 
-    /// <summary>冻结位移变换缓存（按 0.5 DIP 量化，避免 Ring / Dial 每帧分配新 DependencyObject）。</summary>
-    private static TranslateTransform TranslateOf(double x, double y)
+    /// <summary>冻结位移变换缓存（按 0.5 DIP 量化，避免 Ring / 矢量图标每帧分配新 DependencyObject）。</summary>
+    public static TranslateTransform TranslateOf(double x, double y)
     {
         int x2 = (int)Math.Round(Fin(x) * 2);
         int y2 = (int)Math.Round(Fin(y) * 2);
@@ -70,6 +70,21 @@ internal static class RenderKit
         t = new TranslateTransform(x2 * 0.5, y2 * 0.5);
         t.Freeze();
         return _translates[k] = t;
+    }
+
+    /// <summary>冻结等比缩放+位移矩阵缓存（按 0.01 倍率与 0.5 DIP 量化，供 60-144fps 胶囊图标零分配绘制）。</summary>
+    public static MatrixTransform MatrixTransformOf(double scale, double x, double y)
+    {
+        int s100 = (int)Math.Round(Fin(scale) * 100);
+        int x2 = (int)Math.Round(Fin(x) * 2);
+        int y2 = (int)Math.Round(Fin(y) * 2);
+        var k = (s100, x2, y2);
+        if (_matrices.TryGetValue(k, out var m)) return m;
+        if (_matrices.Count > 256) _matrices.Clear();
+        double s = s100 * 0.01;
+        m = new MatrixTransform(s, 0, 0, s, x2 * 0.5, y2 * 0.5);
+        m.Freeze();
+        return _matrices[k] = m;
     }
 
     private static uint Key(Color c) => (uint)((c.A << 24) | (c.R << 16) | (c.G << 8) | c.B);
@@ -230,60 +245,6 @@ internal static class RenderKit
         }
     }
 
-    // ---------- 表盘（BrimDeck MonitorDraw.Dial：270° 开口环 + 字母） ----------
-    private const double DialStart = Math.PI * 1.25;   // 从左下角起
-    private const double DialSweep = Math.PI * 1.5;    // 顺时针 270°
-
-    public static void Dial(DrawingContext dc, Point center, double size, double ring,
-        double? share, Color track, Color arc, Color letterColor, string letter, double ppd)
-    {
-        // size <= ring 时 radius 会变成负数 → new Size(负,负) 直接抛 ArgumentException，
-        // 而这是 OnRender 里的路径，抛了整窗崩。这里把尺寸/环宽/半径都夹到合法范围。
-        double safeSize = double.IsFinite(size) ? Math.Max(0, size) : 0;
-        double safeRing = double.IsFinite(ring) ? Math.Max(0.1, ring) : 0.1;
-        double radius = Math.Max(0.5, safeSize / 2 - safeRing / 2);
-        // 开口环的可见包围盒居中：下端只到 radius/√2，顶端到 radius（BrimDeck centerVisibleBounds）
-        var c = new Point(center.X, center.Y + radius * (1 - Math.Sqrt(0.5)) / 2);
-        Arc(dc, c, radius, ring, 1, track);
-        if (share is { } v && v > 0.002) Arc(dc, c, radius, ring, Math.Min(1, v), arc);
-        var t = Text(letter, Math.Max(1, size * 7 / 16), letterColor, true, ppd);
-        dc.DrawText(t, new Point(c.X - t.Width / 2, c.Y - t.Height / 2));
-    }
-
-    private static void Arc(DrawingContext dc, Point c, double radius, double thickness, double fraction, Color color)
-    {
-        // 兜底：半径/线宽/占比非法时不能让 new Size(...) 或 Pen 抛异常（渲染链路抛异常 = 整窗崩）
-        double r = double.IsFinite(radius) ? Math.Max(0.5, radius) : 0.5;
-        double th = double.IsFinite(thickness) ? Math.Max(0.1, thickness) : 0.1;
-        double f = double.IsFinite(fraction) ? Math.Clamp(fraction, 0, 1) : 0;
-        if (f <= 0.002) return;
-        int r10 = (int)Math.Round(r * 10);
-        int pct = Math.Clamp((int)Math.Round(f * 100), 1, 100);
-        var geo = GetDialArcGeo(r10, pct);
-        dc.PushTransform(TranslateOf(c.X, c.Y));
-        dc.DrawGeometry(null, PenOf(color, th), geo);
-        dc.Pop();
-    }
-
-    private static StreamGeometry GetDialArcGeo(int r10, int pct)
-    {
-        var k = (r10, pct);
-        if (_dialArcGeos.TryGetValue(k, out var cached)) return cached;
-        if (_dialArcGeos.Count > 256) _dialArcGeos.Clear();
-        double r = r10 / 10.0;
-        double sweep = DialSweep * (pct / 100.0);
-        Point At(double angle) => new(r * Math.Sin(angle), -r * Math.Cos(angle));
-        var geo = new StreamGeometry();
-        using (var ctx = geo.Open())
-        {
-            ctx.BeginFigure(At(DialStart), false, false);
-            ctx.ArcTo(At(DialStart + sweep), new Size(r, r), 0,
-                sweep > Math.PI, SweepDirection.Clockwise, true, false);
-        }
-        geo.Freeze();
-        return _dialArcGeos[k] = geo;
-    }
-
     // ---------- 取色（BrimDeck MusicVisuals.Accent 移植：饱和度加权平均 + HSL 亮度钳制） ----------
     /// <summary>从图片提取主彩色（16×16 降采样，灰色像素权重 0.12）。无彩色返回 null。</summary>
     public static Color? DominantColor(BitmapSource? source, bool dark)
@@ -434,8 +395,8 @@ internal static class RenderKit
         _trimmedTexts.Clear();
         _icons.Clear();
         if (_translates.Count > 128) _translates.Clear();
+        if (_matrices.Count > 128) _matrices.Clear();
         if (_ringGeos.Count > 256) _ringGeos.Clear();
-        if (_dialArcGeos.Count > 128) _dialArcGeos.Clear();
         if (_wallpaperAccents.Count > 8) _wallpaperAccents.Clear();
     }
 

@@ -80,15 +80,6 @@
   <!-- 显示器控制与系统原生工具（均由 tools/display-tools/build.sh 从源码统一编译）：
        若通过 publish.sh 传入 -p:SkipDisplayToolsBuild=true，则由外层脚本统一编译一次，避免重复编译。 -->
   <Target Name="BuildDisplayTools" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And '$(SkipDisplayToolsBuild)' != 'true'">
-    <Exec Command="bash &quot;$(MSBuildProjectDirectory)/../../tools/display-tools/build.sh&quot; &quot;$(PublishDir)&quot;"
-          IgnoreExitCode="true" ContinueOnError="warnAndContinue" />
-  </Target>
-
-  <!-- Mac 功能开关：月光 LunarCN 显示器控制。
-       运行期优先 /Applications/LunarCN.app（本机已装且签名可用），随包副本仅为 fallback。
-       若需随包附带，发布时传 -p:LunarAppSource=<LunarCN.app 绝对路径> 即可。 -->
-  <Target Name="CopyLunarApp" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And '$(LunarAppSource)' != ''">
-    <Exec Command="ditto &quot;$(LunarAppSource)&quot; &quot;$(PublishDir)LunarCN.app&quot;"
-          Condition="Exists('$(LunarAppSource)')" />
+    <Exec Command="bash &quot;$(MSBuildProjectDirectory)/../../tools/display-tools/build.sh&quot; &quot;$(PublishDir)&quot;" />
   </Target>
 </Project>

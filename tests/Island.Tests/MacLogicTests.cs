@@ -26,6 +26,16 @@ internal static class MacLogicTests
         RunClockFilter(check);
         RunPanicWatchParsing(check);
         RunTraditionalChineseTable(check);
+        RunMacSecretStoreFormatting(check);
+    }
+
+    private static void RunMacSecretStoreFormatting(Action<string, bool> check)
+    {
+        string cmd = MacSecretStore.FormatSecurityBatchAddCommand("com.myisland.aiquota", "api\"key\\1", "sk-secret-123");
+        check("MacSecretStore 生成 security -i 标准输入命令：转义引号反斜杠且使用 Hex 载荷",
+            cmd.StartsWith("add-generic-password -U -s \"com.myisland.aiquota\" -a \"api\\\"key\\\\1\" -X ", StringComparison.Ordinal)
+            && !cmd.Contains("sk-secret-123", StringComparison.Ordinal)
+            && cmd.EndsWith("\n", StringComparison.Ordinal));
     }
 
     // ---------- N-1：繁简字表对齐（P2-6 新覆盖，防回归） ----------
@@ -131,6 +141,16 @@ internal static class MacLogicTests
             bigImages.Count == 2
             && bigImages[0].Preview == "img-newest"
             && bigImages[1].Preview == "img-pinned");
+
+        var fullPinnedMac = new List<ClipItem>
+        {
+            Item("fresh-copy", pinned: false),
+            Item("p1", pinned: true, 5),
+            Item("p2", pinned: true, 10),
+        };
+        ClipRetention.TrimExcess(fullPinnedMac, maxCount: 2, maxBytes: 4);
+        check("macOS 常驻项达上限时，新复制的 index 0 条目绝不被自身淘汰机制误删",
+            fullPinnedMac.Count == 3 && fullPinnedMac[0].Text == "fresh-copy");
 
         // 4) 保留期天数映射
         check("保留策略天数映射：session=0 / 1d=1 / 7d=7 / 30d=30",

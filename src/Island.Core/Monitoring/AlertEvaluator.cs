@@ -65,10 +65,16 @@ public sealed class AlertEvaluator
         bool batteryEnabled, double batteryThreshold,
         DateTime now)
     {
+        // 防系统时钟回拨 / 夏令时切换导致 now < _last*Alert，避免冷却期被意外拉长数十分钟
+        if (_lastBatteryAlert != DateTime.MinValue && now < _lastBatteryAlert)
+            _lastBatteryAlert = now - BatteryCooldown;
+        if (_lastTempAlert != DateTime.MinValue && now < _lastTempAlert)
+            _lastTempAlert = now - TemperatureCooldown;
+
         // 1. 低电量优先（与 Windows 版顺序一致：命中即返回）
         if (batteryEnabled)
         {
-            var low = EvaluateLowBattery(batteryPercent, batteryOnExternalPower, batteryThreshold);
+            var low = EvaluateLowBattery(batteryPercent, batteryOnExternalPower, batteryThreshold, now);
             if (low is not null && now - _lastBatteryAlert >= BatteryCooldown)
             {
                 _lastBatteryAlert = now;
@@ -79,7 +85,7 @@ public sealed class AlertEvaluator
         // 2. 高温
         if (tempEnabled)
         {
-            var hot = EvaluateHighTemperature(cpuTemp, gpuTemp, tempThreshold);
+            var hot = EvaluateHighTemperature(cpuTemp, gpuTemp, tempThreshold, now);
             if (hot is not null && now - _lastTempAlert >= TemperatureCooldown)
             {
                 _lastTempAlert = now;
@@ -97,25 +103,25 @@ public sealed class AlertEvaluator
     /// 参数是「是否接外部电源」而非「是否正在充电」：MacBook 接电源充到 80% 后会暂停充电，
     /// 此时「正在充电」为 false 但机器确实在用外接电——若按前者判断会误报低电。
     /// </remarks>
-    public static AlertEvent? EvaluateLowBattery(double? percent, bool onExternalPower, double threshold)
+    public static AlertEvent? EvaluateLowBattery(double? percent, bool onExternalPower, double threshold, DateTime? now = null)
     {
         if (!IsValidReading(percent)) return null;
         if (onExternalPower) return null;
         double p = percent!.Value;
         if (p > threshold) return null;
-        return new AlertEvent(AlertKind.LowBattery, p, DateTime.Now);
+        return new AlertEvent(AlertKind.LowBattery, p, now ?? DateTime.UtcNow);
     }
 
     /// <summary>
     /// 纯判定：是否有温度达到阈值（不看防抖）。CPU 优先于 GPU；读数不可用或非有限值时返回 null。
     /// </summary>
-    public static AlertEvent? EvaluateHighTemperature(double? cpuTemp, double? gpuTemp, double threshold)
+    public static AlertEvent? EvaluateHighTemperature(double? cpuTemp, double? gpuTemp, double threshold, DateTime? now = null)
     {
         // CPU 优先：两者都超阈值时只报 CPU（沿用 Windows 版历史行为）
         if (IsValidReading(cpuTemp) && cpuTemp!.Value >= threshold)
-            return new AlertEvent(AlertKind.HighTemperature, cpuTemp.Value, DateTime.Now);
+            return new AlertEvent(AlertKind.HighTemperature, cpuTemp.Value, now ?? DateTime.UtcNow);
         if (IsValidReading(gpuTemp) && gpuTemp!.Value >= threshold)
-            return new AlertEvent(AlertKind.HighTemperature, gpuTemp.Value, DateTime.Now);
+            return new AlertEvent(AlertKind.HighTemperature, gpuTemp.Value, now ?? DateTime.UtcNow);
         return null;
     }
 

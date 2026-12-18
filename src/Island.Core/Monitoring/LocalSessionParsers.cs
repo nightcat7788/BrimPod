@@ -199,22 +199,40 @@ public static class LocalSessionParsers
                 if (!payload.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) continue;
 
                 long inp = 0, outp = 0, cached = 0;
+                bool hasTotal = info.TryGetProperty("total_token_usage", out var tot) && tot.ValueKind == JsonValueKind.Object;
+                long rawTotalIn = 0, rawTotalCached = 0, rawTotalOut = 0;
+                if (hasTotal)
+                {
+                    rawTotalIn = ReadLong(tot, "input_tokens");
+                    rawTotalCached = ReadLong(tot, "cached_input_tokens");
+                    rawTotalOut = ReadLong(tot, "output_tokens");
+                }
+
                 if (info.TryGetProperty("last_token_usage", out var last) && last.ValueKind == JsonValueKind.Object)
                 {
+                    // Codex 在更新速率限制等事件时会重复输出同一轮的 token_count（带相同的 total_token_usage 与 last_token_usage）；
+                    // 若 total_token_usage 存在且总计数并未比上一条前进，则跳过重复行避免翻倍计费。
+                    if (hasTotal)
+                    {
+                        bool advanced = rawTotalIn > prevTotalIn || rawTotalCached > prevTotalCached || rawTotalOut > prevTotalOut;
+                        prevTotalIn = Math.Max(prevTotalIn, rawTotalIn);
+                        prevTotalCached = Math.Max(prevTotalCached, rawTotalCached);
+                        prevTotalOut = Math.Max(prevTotalOut, rawTotalOut);
+                        if (!advanced) continue;
+                    }
                     long rawIn = ReadLong(last, "input_tokens");
                     cached = ReadLong(last, "cached_input_tokens");
                     inp = Math.Max(0, rawIn - cached);
                     outp = ReadLong(last, "output_tokens");
                 }
-                else if (info.TryGetProperty("total_token_usage", out var tot) && tot.ValueKind == JsonValueKind.Object)
+                else if (hasTotal)
                 {
-                    long rawIn = ReadLong(tot, "input_tokens");
-                    long rawCached = ReadLong(tot, "cached_input_tokens");
-                    long rawOut = ReadLong(tot, "output_tokens");
-                    long dIn = Math.Max(0, rawIn - prevTotalIn);
-                    long dCached = Math.Max(0, rawCached - prevTotalCached);
-                    long dOut = Math.Max(0, rawOut - prevTotalOut);
-                    prevTotalIn = rawIn; prevTotalCached = rawCached; prevTotalOut = rawOut;
+                    long dIn = Math.Max(0, rawTotalIn - prevTotalIn);
+                    long dCached = Math.Max(0, rawTotalCached - prevTotalCached);
+                    long dOut = Math.Max(0, rawTotalOut - prevTotalOut);
+                    prevTotalIn = Math.Max(prevTotalIn, rawTotalIn);
+                    prevTotalCached = Math.Max(prevTotalCached, rawTotalCached);
+                    prevTotalOut = Math.Max(prevTotalOut, rawTotalOut);
                     inp = Math.Max(0, dIn - dCached);
                     cached = dCached;
                     outp = dOut;
@@ -460,7 +478,32 @@ public static class LocalSessionParsers
         var weekStartLocal = todayStartLocal.AddDays(-6);
         var monthStartLocal = todayStartLocal.AddDays(-(MaxAgeDays - 1));
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Claude Code 等流式日志会对同一 message.id 写多行（首行 message_start 仅数个 output_tokens，末行才带完整累计 output_tokens）；
+        // 先按 DedupKey 聚合保留总 Token 数最大（相等时取较新一条）的记录，防止首行占位把真实输出 Token 吞掉 90%+。
+        var deduped = new List<TokenUsageRecord>();
+        var keyToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var rec in records)
+        {
+            if (string.IsNullOrEmpty(rec.DedupKey))
+            {
+                deduped.Add(rec);
+                continue;
+            }
+            long recTotal = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens;
+            if (keyToIndex.TryGetValue(rec.DedupKey, out int existingIdx))
+            {
+                var prev = deduped[existingIdx];
+                long prevTotal = prev.InputTokens + prev.OutputTokens + prev.CacheReadTokens + prev.CacheWriteTokens;
+                if (recTotal >= prevTotal)
+                    deduped[existingIdx] = rec;
+            }
+            else
+            {
+                keyToIndex[rec.DedupKey] = deduped.Count;
+                deduped.Add(rec);
+            }
+        }
+
         long tIn = 0, tOut = 0, tCr = 0, tCw = 0;
         long wIn = 0, wOut = 0, wCr = 0, wCw = 0;
         long mTok = 0;
@@ -469,11 +512,8 @@ public static class LocalSessionParsers
 
         var byModel = new Dictionary<string, ModelBucket>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var rec in records)
+        foreach (var rec in deduped)
         {
-            if (!string.IsNullOrEmpty(rec.DedupKey) && !seen.Add(rec.DedupKey))
-                continue;
-
             var localTime = rec.TimestampUtc.ToLocalTime().DateTime;
             if (localTime < monthStartLocal) continue;
 
@@ -585,19 +625,34 @@ public static class LocalSessionParsers
         }
         else if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long num) && num > 0)
         {
-            return num > 1_000_000_000_000L
-                ? DateTimeOffset.FromUnixTimeMilliseconds(num)
-                : DateTimeOffset.FromUnixTimeSeconds(num);
+            return NormalizeUnixTimestamp(num);
         }
         return null;
     }
+
+    /// <summary>安全识别秒 / 毫秒 / 微秒 / 纳秒 Unix 时间戳并夹紧在合法范围内，永不抛 ArgumentOutOfRangeException。</summary>
+    public static DateTimeOffset? NormalizeUnixTimestamp(long raw)
+    {
+        if (raw <= 0) return null;
+        long ms = raw switch
+        {
+            > 100_000_000_000_000_000L => raw / 1_000_000L, // nanoseconds -> ms
+            > 100_000_000_000_000L => raw / 1_000L,         // microseconds -> ms
+            > 100_000_000_000L => raw,                      // milliseconds
+            _ => raw * 1_000L,                              // seconds -> ms
+        };
+        const long MaxValidUnixMs = 253_402_300_799_999L;   // 9999-12-31T23:59:59.999Z
+        if (ms <= 0 || ms > MaxValidUnixMs) return null;
+        return DateTimeOffset.FromUnixTimeMilliseconds(ms);
+    }
 }
 
-/// <summary>按文件 LastWriteTimeUtc + Length 做增量缓存，避免重复解析未改动的历史 JSONL 文件。</summary>
+/// <summary>按文件 LastWriteTimeUtc + Length + 首部指纹做增量偏移缓存，避免百 MB 活跃会话每追加一行都从头重扫。</summary>
 public sealed class SessionFileCache
 {
-    private readonly Dictionary<string, (DateTime MtimeUtc, long Length, List<TokenUsageRecord> Records)> _cache =
-        new(StringComparer.OrdinalIgnoreCase);
+    private sealed record CacheEntry(DateTime MtimeUtc, long Length, int HeaderHash, List<TokenUsageRecord> Records);
+
+    private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
     public List<TokenUsageRecord> ScanDirectory(
@@ -610,6 +665,7 @@ public sealed class SessionFileCache
         if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir))
             return results;
 
+        bool canAppendIncrementally = parser.Method.Name != nameof(LocalSessionParsers.ParseCodexJsonl);
         var opts = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -632,25 +688,54 @@ public sealed class SessionFileCache
                     continue;
 
                 activePaths.Add(path);
+                CacheEntry? prevEntry = null;
                 List<TokenUsageRecord>? cached = null;
                 lock (_gate)
                 {
-                    if (_cache.TryGetValue(path, out var entry)
-                        && entry.MtimeUtc == fi.LastWriteTimeUtc
-                        && entry.Length == fi.Length)
-                        cached = entry.Records;
+                    if (_cache.TryGetValue(path, out var entry))
+                    {
+                        prevEntry = entry;
+                        if (entry.MtimeUtc == fi.LastWriteTimeUtc && entry.Length == fi.Length)
+                            cached = entry.Records;
+                    }
                 }
 
                 if (cached is null)
                 {
                     try
                     {
-                        // 以 FileShare.ReadWrite 方式只读打开，不阻塞正在写入会话的工具
                         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                        using var sr = new StreamReader(fs);
-                        var lines = ReadLines(sr);
-                        cached = parser(lines, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero));
-                        lock (_gate) _cache[path] = (fi.LastWriteTimeUtc, fi.Length, cached);
+                        int headerHash = ComputeHeaderHash(fs);
+                        long fileLen = fs.Length;
+                        var fallbackTs = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+
+                        if (canAppendIncrementally
+                            && prevEntry is not null
+                            && fileLen > prevEntry.Length
+                            && headerHash == prevEntry.HeaderHash)
+                        {
+                            fs.Seek(prevEntry.Length, SeekOrigin.Begin);
+                            using var sr = new StreamReader(fs);
+                            var delta = parser(ReadLines(sr), fallbackTs);
+                            if (delta.Count == 0)
+                            {
+                                cached = prevEntry.Records;
+                            }
+                            else
+                            {
+                                cached = new List<TokenUsageRecord>(prevEntry.Records.Count + delta.Count);
+                                cached.AddRange(prevEntry.Records);
+                                cached.AddRange(delta);
+                            }
+                        }
+                        else
+                        {
+                            fs.Seek(0, SeekOrigin.Begin);
+                            using var sr = new StreamReader(fs);
+                            cached = parser(ReadLines(sr), fallbackTs);
+                        }
+
+                        lock (_gate) _cache[path] = new CacheEntry(fi.LastWriteTimeUtc, fileLen, headerHash, cached);
                     }
                     catch
                     {
@@ -681,9 +766,26 @@ public sealed class SessionFileCache
         return results;
     }
 
+    private static int ComputeHeaderHash(FileStream fs)
+    {
+        Span<byte> header = stackalloc byte[256];
+        fs.Seek(0, SeekOrigin.Begin);
+        int n = fs.Read(header);
+        var hc = new HashCode();
+        hc.AddBytes(header[..n]);
+        return hc.ToHashCode();
+    }
+
     private static IEnumerable<string> ReadLines(StreamReader sr)
     {
         while (sr.ReadLine() is { } line)
+        {
+            // 跳过超大工具输出行（如 >2 MB 的 base64 截图行）若明显不含 token 统计关键字，避免无谓的 JsonDocument 解析峰值
+            if (line.Length > 2 * 1024 * 1024
+                && !line.Contains("tokens", StringComparison.OrdinalIgnoreCase)
+                && !line.Contains("usage", StringComparison.OrdinalIgnoreCase))
+                continue;
             yield return line;
+        }
     }
 }

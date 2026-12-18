@@ -858,9 +858,10 @@ public static class HidPeripheralProtocol
     public static byte[] BuildAtkBytechRequest(byte reportId, int outputLength = 64)
     {
         var frame = Pad(new byte[] { reportId, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00 }, Math.Max(64, outputLength));
+        int checksumIdx = frame.Length >= 65 ? 64 : 63;
         int sum = reportId;
-        for (int i = 1; i < 63; i++) sum += frame[i];
-        frame[63] = (byte)(0xFF - sum % 256);
+        for (int i = 1; i < checksumIdx; i++) sum += frame[i];
+        frame[checksumIdx] = (byte)(0xFF - sum % 256);
         return frame;
     }
 

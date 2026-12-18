@@ -27,16 +27,25 @@ public static class FileTrayService
         {
             foreach (var p in paths)
             {
-                if (string.IsNullOrWhiteSpace(p) || !File.Exists(p)) continue;
-                if (_items.Exists(i => i.Path == p)) continue;
-                var fi = new FileInfo(p);
-                _items.Insert(0, new FileTrayItem(DateTime.Now, fi.Name, p, fi.Length));
+                if (string.IsNullOrWhiteSpace(p)) continue;
+                try
+                {
+                    string full = Path.GetFullPath(p);
+                    var fi = new FileInfo(full);
+                    if (!fi.Exists) continue;
+                    if (_items.Exists(i => string.Equals(i.Path, full, StringComparison.OrdinalIgnoreCase))) continue;
+                    _items.Insert(0, new FileTrayItem(DateTime.Now, fi.Name, full, fi.Length));
+                }
+                catch { }
             }
             while (_items.Count > Max) _items.RemoveAt(_items.Count - 1);
         }
     }
 
-    public static void Remove(string path) { lock (_gate) _items.RemoveAll(i => i.Path == path); }
+    public static void Remove(string path)
+    {
+        lock (_gate) _items.RemoveAll(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase));
+    }
     public static void Clear() { lock (_gate) _items.Clear(); }
 
     public static string FormatBytes(long b) =>

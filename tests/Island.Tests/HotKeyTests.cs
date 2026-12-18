@@ -23,5 +23,19 @@ internal static class HotKeyTests
         bool escaped = false;
         try { queued.Dequeue()(); } catch { escaped = true; }
         check("异常回调被隔离", !escaped);
+
+        client.OnLine("READY");
+        check("热键协议 READY 置位", client.Ready);
+
+        bool fired1 = false;
+        client.RegisterActionForTest(1, () => fired1 = true);
+        client.OnLine("FIRED 1");
+        check("热键协议 FIRED 1 命中注册动作并入队", !fired1 && queued.Count == 1);
+        queued.Dequeue()();
+        check("热键协议 FIRED 1 经调度器执行", fired1);
+
+        client.OnLine("ERR 2 -9878");
+        check("热键协议 ERR 保留完整负错误码 -9878",
+            client.LastError is not null && client.LastError.Contains("-9878", StringComparison.Ordinal));
     }
 }

@@ -10,6 +10,8 @@ namespace Island.App.Services;
 /// </summary>
 public sealed class SqliteReadOnlyRunner : IReadOnlySqliteRunner
 {
+    private const int MaxResultRows = 50_000;
+
     public IReadOnlyList<Dictionary<string, object?>> Query(string dbPath, string sql)
     {
         var rows = new List<Dictionary<string, object?>>();
@@ -20,29 +22,46 @@ public sealed class SqliteReadOnlyRunner : IReadOnlySqliteRunner
         {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Default,
             Pooling = false,
             DefaultTimeout = 2,
         };
 
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            using var con = new SqliteConnection(csb.ToString());
-            con.Open();
-            using var cmd = con.CreateCommand();
-            cmd.CommandText = sql;
-            cmd.CommandTimeout = 3;
-            using var reader = cmd.ExecuteReader();
-            int fieldCount = reader.FieldCount;
-            while (reader.Read())
+            rows.Clear();
+            try
             {
-                var row = new Dictionary<string, object?>(fieldCount, StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < fieldCount; i++)
-                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
-                rows.Add(row);
+                using var con = new SqliteConnection(csb.ToString());
+                con.Open();
+                using (var pragma = con.CreateCommand())
+                {
+                    pragma.CommandText = "PRAGMA query_only = ON; PRAGMA busy_timeout = 1500;";
+                    pragma.ExecuteNonQuery();
+                }
+                using var cmd = con.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.CommandTimeout = 3;
+                using var reader = cmd.ExecuteReader();
+                int fieldCount = reader.FieldCount;
+                while (reader.Read() && rows.Count < MaxResultRows)
+                {
+                    var row = new Dictionary<string, object?>(fieldCount, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < fieldCount; i++)
+                        row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                    rows.Add(row);
+                }
+                return rows;
+            }
+            catch (SqliteException ex) when (attempt == 0 && ex.SqliteErrorCode is 5 or 6) // SQLITE_BUSY / SQLITE_LOCKED
+            {
+                System.Threading.Thread.Sleep(80);
+            }
+            catch
+            {
+                break;
             }
         }
-        catch { }
 
         return rows;
     }

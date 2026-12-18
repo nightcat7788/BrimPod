@@ -44,5 +44,11 @@ internal static class UpdateCheckerTests
         check("UpdateChecker: 同时信任新仓库 BrimPod 与历史仓库 MyIsland 官方链接",
             UpdateChecker.IsSafeOfficialReleaseUrl("https://github.com/nightcat7788/BrimPod/releases/tag/v1.4.0")
             && UpdateChecker.IsSafeOfficialReleaseUrl("https://github.com/nightcat7788/MyIsland/releases/tag/v1.3.7"));
+
+        check("UpdateChecker: 预发布后缀版本低于同号正式版，空或非数字 tag_name 返回失败",
+            UpdateChecker.CompareSemVer("1.5.8-rc.1", "1.5.8") < 0
+            && UpdateChecker.CompareSemVer("1.5.8", "1.5.8-beta.2") > 0
+            && !UpdateChecker.ParseGitHubReleaseJson("""{"tag_name":"","html_url":"https://github.com/nightcat7788/BrimPod/releases"}""", "1.5.7").Success
+            && !UpdateChecker.ParseGitHubReleaseJson("""{"message":"API rate limit exceeded"}""", "1.5.7").Success);
     }
 }

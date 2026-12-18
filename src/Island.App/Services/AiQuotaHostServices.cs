@@ -32,7 +32,9 @@ public sealed class WinSecretStore : ISecretStore
         {
             byte[] cipher = File.ReadAllBytes(path);
             byte[]? plain = Unprotect(cipher);
-            return plain is null ? null : Encoding.UTF8.GetString(plain);
+            if (plain is null) return null;
+            try { return Encoding.UTF8.GetString(plain); }
+            finally { CryptographicOperations.ZeroMemory(plain); }
         }
         catch
         {
@@ -51,10 +53,12 @@ public sealed class WinSecretStore : ISecretStore
         {
             Directory.CreateDirectory(_dir);
             byte[] plain = Encoding.UTF8.GetBytes(value.Trim());
-            byte[]? cipher = Protect(plain);
+            byte[]? cipher;
+            try { cipher = Protect(plain); }
+            finally { CryptographicOperations.ZeroMemory(plain); }
             if (cipher is null) return;
             string path = FilePathFor(key);
-            string tmp = path + ".tmp";
+            string tmp = $"{path}.tmp.{Environment.ProcessId}";
             File.WriteAllBytes(tmp, cipher);
             File.Move(tmp, path, overwrite: true);
         }
@@ -134,7 +138,11 @@ public sealed class WinSecretStore : ISecretStore
         }
         finally
         {
-            if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
+            if (input.pbData != IntPtr.Zero)
+            {
+                ZeroNative(input.pbData, input.cbData);
+                Marshal.FreeHGlobal(input.pbData);
+            }
             // 仅在 API 成功返回后才释放系统分配的缓冲区，避免对未初始化指针调 LocalFree
             if (succeeded && output.pbData != IntPtr.Zero) LocalFree(output.pbData);
         }
@@ -161,8 +169,18 @@ public sealed class WinSecretStore : ISecretStore
         finally
         {
             if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
-            if (succeeded && output.pbData != IntPtr.Zero) LocalFree(output.pbData);
+            if (succeeded && output.pbData != IntPtr.Zero)
+            {
+                ZeroNative(output.pbData, output.cbData);
+                LocalFree(output.pbData);
+            }
         }
+    }
+
+    private static unsafe void ZeroNative(IntPtr ptr, int length)
+    {
+        if (ptr != IntPtr.Zero && length > 0)
+            CryptographicOperations.ZeroMemory(new Span<byte>((void*)ptr, length));
     }
 }
 
@@ -177,25 +195,34 @@ public static class BrowserLoginHelper
     {
         tempProfileDir = null;
         error = "";
-        if (!QuotaSecurityGuard.IsAllowedUrl(url, allowLocalHttp: false))
+        if (!QuotaSecurityGuard.IsAllowedUrl(url, allowLocalHttp: false)
+            || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var cleanUri))
         {
             error = "仅允许使用 HTTPS 官网地址登录";
             return false;
         }
 
+        SweepStaleLoginProfiles();
+        string cleanUrl = cleanUri.AbsoluteUri;
         string? browser = FindChromiumBrowser();
         string profile = Path.Combine(Path.GetTempPath(), "MyIsland-Login-" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
-            Directory.CreateDirectory(profile);
             if (!string.IsNullOrEmpty(browser))
             {
+                Directory.CreateDirectory(profile);
                 var psi = new ProcessStartInfo
                 {
                     FileName = browser,
-                    Arguments = $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --new-window \"{url}\"",
                     UseShellExecute = false,
                 };
+                psi.ArgumentList.Add($"--user-data-dir={profile}");
+                psi.ArgumentList.Add("--no-first-run");
+                psi.ArgumentList.Add("--no-default-browser-check");
+                psi.ArgumentList.Add("--new-window");
+                psi.ArgumentList.Add("--");
+                psi.ArgumentList.Add(cleanUrl);
+
                 var proc = Process.Start(psi);
                 if (proc is not null)
                 {
@@ -209,16 +236,16 @@ public static class BrowserLoginHelper
                         catch { }
                         finally
                         {
-                            try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
+                            await DeleteProfileWithRetryAsync(profile).ConfigureAwait(false);
                         }
                     });
                     return true;
                 }
+                try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
             }
 
-            // 未检测到 Chromium 浏览器时回落系统默认浏览器
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            try { if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true); } catch { }
+            // 未检测到 Chromium 浏览器时回落系统默认浏览器（tempProfileDir 保持 null，由 UI 准确提示）
+            Process.Start(new ProcessStartInfo(cleanUrl) { UseShellExecute = true });
             return true;
         }
         catch (Exception ex)
@@ -227,6 +254,45 @@ public static class BrowserLoginHelper
             error = ex.Message;
             return false;
         }
+    }
+
+    private static async Task DeleteProfileWithRetryAsync(string profile)
+    {
+        int[] delaysMs = { 150, 400, 900, 1800, 3500 };
+        for (int i = 0; i <= delaysMs.Length; i++)
+        {
+            try
+            {
+                if (!Directory.Exists(profile)) return;
+                Directory.Delete(profile, recursive: true);
+                return;
+            }
+            catch
+            {
+                if (i < delaysMs.Length)
+                    await Task.Delay(delaysMs[i]).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void SweepStaleLoginProfiles()
+    {
+        try
+        {
+            string tempRoot = Path.GetTempPath();
+            DateTime cutoff = DateTime.UtcNow.AddHours(-6);
+            foreach (string dir in Directory.EnumerateDirectories(tempRoot, "MyIsland-Login-*"))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(dir);
+                    if ((di.Attributes & FileAttributes.ReparsePoint) == 0 && di.LastWriteTimeUtc < cutoff)
+                        di.Delete(recursive: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 
     private static string? FindChromiumBrowser()

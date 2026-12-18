@@ -45,7 +45,6 @@ public sealed class ThermalService : IDisposable
     private Computer? _computer;
     private readonly object _gate = new();
     private readonly object _stateGate = new();
-    private static readonly object DiagLogGate = new();
     private static readonly HardwareProbeGuard ProbeGuard = new();
     private ThermalSnapshot _last = new();
     private System.Threading.Timer? _timer;
@@ -435,7 +434,7 @@ public sealed class ThermalService : IDisposable
                     string driverNote = $"PawnIO: {PawnIoDetector.Probe().Summary}";
                     try
                     {
-                        lock (DiagLogGate)
+                        lock (DeviceService.DiagLogGate)
                         {
                             string dir = System.IO.Path.Combine(Environment.GetFolderPath(
                                 Environment.SpecialFolder.LocalApplicationData), "MyIsland");
@@ -453,7 +452,6 @@ public sealed class ThermalService : IDisposable
             if (sampleStorage)
             {
                 ssdTemp ??= ReadStorageTempIoctlFallback();
-                _cachedSsdTemp = ssdTemp;
             }
             else
             {
@@ -467,12 +465,13 @@ public sealed class ThermalService : IDisposable
                 cpuTemp = ReadWmiThermal();
             }
 
-            // 借鉴 Argus 3 秒短暂缺测保持：单次瞬时抖动沿用上次有效值，超 3 秒才回落 null（显示 "—"）
+            // 短暂缺测保持（窗口 6.5 秒 > 收起态 5s 采样周期）：单次瞬时抖动沿用上次有效值，连续两拍缺测才回落 null（显示 "—"）
             var nowUtc = DateTime.UtcNow;
             cpuTemp = _cpuHold.Update(cpuTemp, nowUtc);
             gpuTemp = _gpuHold.Update(gpuTemp, nowUtc);
             ssdTemp = _ssdHold.Update(ssdTemp, nowUtc);
             mbTemp = _mbHold.Update(mbTemp, nowUtc);
+            if (sampleStorage) _cachedSsdTemp = ssdTemp;
 
             _last = new ThermalSnapshot
             {
@@ -554,10 +553,11 @@ public sealed class ThermalService : IDisposable
 
     /// <summary>WMI 冷却状态的锁：探测可能在采样线程上进行，冷却时间戳要线程安全地读写。</summary>
     private readonly object _wmiGate = new();
-    private readonly ThermalHoldFilter _cpuHold = new();
-    private readonly ThermalHoldFilter _gpuHold = new();
-    private readonly ThermalHoldFilter _ssdHold = new();
-    private readonly ThermalHoldFilter _mbHold = new();
+    private static readonly TimeSpan HoldWindow = TimeSpan.FromSeconds(6.5);
+    private readonly ThermalHoldFilter _cpuHold = new(HoldWindow);
+    private readonly ThermalHoldFilter _gpuHold = new(HoldWindow);
+    private readonly ThermalHoldFilter _ssdHold = new(HoldWindow);
+    private readonly ThermalHoldFilter _mbHold = new(HoldWindow);
 
     /// <summary>下次允许再试 WMI 兜底的时间；DateTime.MinValue = 不在冷却期。</summary>
     private DateTime _wmiNextTry = DateTime.MinValue;

@@ -427,6 +427,23 @@ public sealed class MediaPage : FrameworkElement
         DrawSkipGlyph(dc, nextC, forward: true, pal.Text);
     }
 
+    private static readonly StreamGeometry CachedPlayGlyph = BuildTriangle(-3.6, -6.6, 6.8, 0, -3.6, 6.6);
+    private static readonly StreamGeometry CachedSkipNextGlyph = BuildTriangle(-4.8, -5.0, 2.4, 0, -4.8, 5.0);
+    private static readonly StreamGeometry CachedSkipPrevGlyph = BuildTriangle(4.8, -5.0, -2.4, 0, 4.8, 5.0);
+
+    private static StreamGeometry BuildTriangle(double x1, double y1, double x2, double y2, double x3, double y3)
+    {
+        var g = new StreamGeometry();
+        using (var ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(x1, y1), true, true);
+            ctx.LineTo(new Point(x2, y2), false, false);
+            ctx.LineTo(new Point(x3, y3), false, false);
+        }
+        g.Freeze();
+        return g;
+    }
+
     private static void DrawPlayPauseGlyph(DrawingContext dc, Point c, bool playing, Color color)
     {
         var brush = RenderKit.BrushOf(color);
@@ -437,31 +454,18 @@ public sealed class MediaPage : FrameworkElement
         }
         else
         {
-            var g = new StreamGeometry();
-            using (var ctx = g.Open())
-            {
-                ctx.BeginFigure(new Point(c.X - 3.6, c.Y - 6.6), true, true);
-                ctx.LineTo(new Point(c.X + 6.8, c.Y), false, false);
-                ctx.LineTo(new Point(c.X - 3.6, c.Y + 6.6), false, false);
-            }
-            g.Freeze();
-            dc.DrawGeometry(brush, null, g);
+            dc.PushTransform(RenderKit.TranslateOf(c.X, c.Y));
+            dc.DrawGeometry(brush, null, CachedPlayGlyph);
+            dc.Pop();
         }
     }
 
     private static void DrawSkipGlyph(DrawingContext dc, Point c, bool forward, Color color)
     {
-        double dir = forward ? 1 : -1;
         var brush = RenderKit.BrushOf(color);
-        var g = new StreamGeometry();
-        using (var ctx = g.Open())
-        {
-            ctx.BeginFigure(new Point(c.X - 4.8 * dir, c.Y - 5.0), true, true);
-            ctx.LineTo(new Point(c.X + 2.4 * dir, c.Y), false, false);
-            ctx.LineTo(new Point(c.X - 4.8 * dir, c.Y + 5.0), false, false);
-        }
-        g.Freeze();
-        dc.DrawGeometry(brush, null, g);
+        dc.PushTransform(RenderKit.TranslateOf(c.X, c.Y));
+        dc.DrawGeometry(brush, null, forward ? CachedSkipNextGlyph : CachedSkipPrevGlyph);
+        dc.Pop();
         dc.DrawRoundedRectangle(brush, null,
             RenderKit.SafeRect(forward ? c.X + 3.0 : c.X - 5.0, c.Y - 5.0, 2.0, 10.0), 0.8, 0.8);
     }

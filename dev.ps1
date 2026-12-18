@@ -41,7 +41,7 @@ if (Test-Path $runLog) {
     if ($last) {
         $oldPid = [int]$last.Matches[0].Groups[1].Value
         $proc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-        if ($proc -and $proc.ProcessName -in @('Island.App', 'pwsh')) {
+        if ($proc -and $proc.ProcessName -in @('BrimPod', 'Island.App', 'pwsh')) {
             try {
                 Stop-Process -Id $oldPid -Force -ErrorAction Stop
                 "[1/5] stopped old island host (pid $oldPid, $($proc.ProcessName))"

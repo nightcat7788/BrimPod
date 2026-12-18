@@ -128,55 +128,64 @@ public static class DisplayControl
     /// 每项保留三态（对齐参考版 load()）：读到 → 值；不支持/失败 → 记入 Failures，
     /// 面板显示具体哪项读不到，而不是画一个假的 0。
     /// </summary>
+    private static int _waitingWriters;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string uuid, int code), (int strikes, long untilTick)> _optionalTimeouts = new();
+
+    private static void YieldRefreshGateToWriters()
+    {
+        if (Volatile.Read(ref _waitingWriters) <= 0) return;
+        _refreshGate.Release();
+        try { Thread.Sleep(20); }
+        finally { _refreshGate.Wait(); }
+    }
+
     public static List<DdcScreen> ReadValues(List<DdcScreen> screens)
     {
         var result = new List<DdcScreen>(screens.Count);
-        _refreshGate.Wait();      // 整轮刷新期间不让写事务插进来
+        _refreshGate.Wait();
         try
         {
-        foreach (var s in screens)
-        {
-            if (s.Builtin || s.ValuesLoaded) { result.Add(s); continue; }
-            var b = ReadLevel(s.Uuid, s.Id, VcpBrightness);
-            var c = ReadLevel(s.Uuid, s.Id, VcpContrast);
-            var v = ReadLevel(s.Uuid, s.Id, VcpVolume);
-            var m = ReadMuteState(s.Uuid, s.Id);
-            // RGB 增益：读不到就置 null（该显示器不支持），面板据此隐藏"颜色"区
-            var r = ReadLevel(s.Uuid, s.Id, VcpRed);
-            var g = ReadLevel(s.Uuid, s.Id, VcpGreen);
-            var bl = ReadLevel(s.Uuid, s.Id, VcpBlue);
-            var ct = ReadLevel(s.Uuid, s.Id, VcpColorTempPreset);
-
-            // 读不到的项目：亮度/对比度是主要项，读不到要明确报出来；音量/静音是可选项，静默跳过
-            var failures = new List<string>();
-            if (!b.Ok) failures.Add("亮度：" + (b.Message ?? "读取失败"));
-            if (!c.Ok && c.Status != DdcStatus.Unsupported) failures.Add("对比度：" + (c.Message ?? "读取失败"));
-            result.Add(s with
+            foreach (var s in screens)
             {
-                Brightness = b.Ok ? b.Level!.Value.PercentRounded : 0,
-                Contrast = c.Ok ? c.Level!.Value.PercentRounded : 0,
-                Volume = v.Ok ? v.Level!.Value.PercentRounded : 0,
-                Mute = m.Ok ? m.Level!.Value.Current : null,   // 1=静音 2=有声（参考版 MuteState 枚举）
-                // 读失败时**保留旧值**而不是置 null：DDC 总线忙（外部命令正在读）会导致
-                // 单次读取失败，若置 null 颜色区就会"时有时无"地消失。
-                // 只有"这块屏确实不支持 RGB"（连续失败）才隐藏颜色区。
-                Red = r.Ok ? r.Level!.Value.PercentRounded : s.Red,
-                Green = g.Ok ? g.Level!.Value.PercentRounded : s.Green,
-                Blue = bl.Ok ? bl.Level!.Value.PercentRounded : s.Blue,
-                // 色温预设档位（读不到就保持旧值，别让颜色区忽隐忽现）
-                ColorTempPreset = ct.Ok ? ct.Level!.Value.Current : s.ColorTempPreset,
-                BrightnessOk = b.Ok, ContrastOk = c.Ok, VolumeOk = v.Ok,
-                Message = failures.Count == 0 ? "已读取当前设置" : string.Join("\n", failures),
-                ValuesLoaded = true,
-            });
-        }
+                if (s.Builtin || s.ValuesLoaded) { result.Add(s); continue; }
+                var b = ReadLevel(s.Uuid, s.Id, VcpBrightness);
+                YieldRefreshGateToWriters();
+                var c = ReadLevel(s.Uuid, s.Id, VcpContrast);
+                YieldRefreshGateToWriters();
+                var v = ReadOptionalLevel(s.Uuid, s.Id, VcpVolume);
+                YieldRefreshGateToWriters();
+                var m = ReadOptionalMuteState(s.Uuid, s.Id);
+                YieldRefreshGateToWriters();
+                var r = ReadOptionalLevel(s.Uuid, s.Id, VcpRed);
+                YieldRefreshGateToWriters();
+                var g = ReadOptionalLevel(s.Uuid, s.Id, VcpGreen);
+                YieldRefreshGateToWriters();
+                var bl = ReadOptionalLevel(s.Uuid, s.Id, VcpBlue);
+                YieldRefreshGateToWriters();
+                var ct = ReadOptionalLevel(s.Uuid, s.Id, VcpColorTempPreset);
+
+                var failures = new List<string>();
+                if (!b.Ok) failures.Add("亮度：" + (b.Message ?? "读取失败"));
+                if (!c.Ok && c.Status != DdcStatus.Unsupported) failures.Add("对比度：" + (c.Message ?? "读取失败"));
+                result.Add(s with
+                {
+                    Brightness = b.Ok ? b.Level!.Value.PercentRounded : 0,
+                    Contrast = c.Ok ? c.Level!.Value.PercentRounded : 0,
+                    Volume = v.Ok ? v.Level!.Value.PercentRounded : 0,
+                    Mute = m.Ok ? m.Level!.Value.Current : null,
+                    Red = r.Ok ? r.Level!.Value.PercentRounded : s.Red,
+                    Green = g.Ok ? g.Level!.Value.PercentRounded : s.Green,
+                    Blue = bl.Ok ? bl.Level!.Value.PercentRounded : s.Blue,
+                    ColorTempPreset = ct.Ok ? ct.Level!.Value.Current : s.ColorTempPreset,
+                    BrightnessOk = b.Ok, ContrastOk = c.Ok, VolumeOk = v.Ok,
+                    Message = failures.Count == 0 ? "已读取当前设置" : string.Join("\n", failures),
+                    ValuesLoaded = true,
+                });
+            }
         }
         finally { _refreshGate.Release(); Volatile.Write(ref _lastDdcTick, Environment.TickCount64); }
         return result;
     }
-
-    private static int Pct((int current, int max)? v)
-        => v is { } x && x.max > 0 ? (int)Math.Round(x.current * 100.0 / x.max) : 0;
 
     /// <summary>
     /// 一次显示器控制操作的结果。对齐参考版 ControlError 的三类：
@@ -223,6 +232,8 @@ public static class DisplayControl
             if (k.uuid == uuid) _failedWrites.TryRemove(k, out _);
         foreach (var k in _unsupportedVcp.Keys)
             if (k.uuid == uuid) _unsupportedVcp.TryRemove(k, out _);
+        foreach (var k in _optionalTimeouts.Keys)
+            if (k.uuid == uuid) _optionalTimeouts.TryRemove(k, out _);
     }
     /// <summary>该屏被暂停的 VCP 集合（面板显示用）。</summary>
     public static IReadOnlyCollection<int> PausedControls(string uuid)
@@ -254,15 +265,41 @@ public static class DisplayControl
         finally { _ddcGate.Release(); }
     }
 
-    /// <summary>兼容旧调用：读 (current,max)，失败 null。</summary>
-    public static (int current, int max)? Read(string uuid, uint id, int code)
-        => ReadLevel(uuid, id, code).Level is { } l ? (l.Current, l.Maximum) : null;
+    private static DdcResult ReadOptionalLevel(string uuid, uint id, int code)
+    {
+        if (IsUnsupported(uuid, code)) return new(DdcStatus.Unsupported, null, "显示器不支持此项");
+        long now = Environment.TickCount64;
+        if (_optionalTimeouts.TryGetValue((uuid, code), out var bo) && now < bo.untilTick)
+            return new(DdcStatus.Failed, null, "可选控制项暂不可用");
 
-    private static DdcResult ReadOnce(string uuid, uint id, int code)
+        _ddcGate.Wait();
+        DdcResult r;
+        try { r = ReadOnce(uuid, id, code, timeoutMs: 1800); }
+        finally { _ddcGate.Release(); }
+
+        if (r.Ok || r.Status == DdcStatus.Unsupported)
+        {
+            _optionalTimeouts.TryRemove((uuid, code), out _);
+            return r;
+        }
+        int strikes = (bo.strikes) + 1;
+        long cooldownMs = strikes >= 2 ? 10 * 60_000L : 0L;
+        _optionalTimeouts[(uuid, code)] = (strikes, cooldownMs > 0 ? now + cooldownMs : 0);
+        return r;
+    }
+
+    private static DdcResult ReadOptionalMuteState(string uuid, uint id)
+    {
+        var r = ReadOptionalLevel(uuid, id, VcpMute);
+        if (!r.Ok || r.Level is not { } lvl) return r;
+        return lvl.Current is 1 or 2 ? r : new(DdcStatus.Unsupported, null, "显示器返回的静音状态无效。");
+    }
+
+    private static DdcResult ReadOnce(string uuid, uint id, int code, int timeoutMs = 5500)
     {
         string? helper = Locate(HelperName);
         if (helper is null) return new(DdcStatus.Failed, null, "未找到 ddc-helper（随包工具缺失）");
-        string outp = RunCore(helper, 5500, out bool cleanExit, out int exitCode, "read", id.ToString(), uuid, code.ToString());
+        string outp = RunCore(helper, timeoutMs, out bool cleanExit, out int exitCode, "read", id.ToString(), uuid, code.ToString());
         if (string.IsNullOrWhiteSpace(outp))
         {
             // 只有退出码 3（"显示器不支持此 VCP"）才永久跳过；1 是临时失败，可重试
@@ -319,7 +356,9 @@ public static class DisplayControl
             else if (br.Status == DdcStatus.WriteUnconfirmed) _failedWrites[(uuid, code)] = 1;
             return br;
         }
-        _refreshGate.Wait();      // 与"整轮刷新"互斥：写事务不能被读事务打断
+        Interlocked.Increment(ref _waitingWriters);
+        _refreshGate.Wait();      // 与刷新互斥，且刷新循环会在每个 VCP 间隙主动礼让等待中的写操作
+        Interlocked.Decrement(ref _waitingWriters);
         try
         {
             long last = Volatile.Read(ref _lastDdcTick);

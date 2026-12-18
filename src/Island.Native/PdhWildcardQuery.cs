@@ -101,7 +101,6 @@ internal sealed class PdhWildcardQuery : IDisposable
     private readonly int[] _groupEngLen = new int[MaxGroups];
     private readonly double[] _groupSum = new double[MaxGroups]; // 组内各进程份额之和
     private int _groupCount;
-    private int _roundSeq;       // 轮次序号（每次采集 +1，仅作诊断）
     private double _unparsedMax;  // 解析不出 (适配器,引擎) 的实例：单独一桶取 max，不并进任何组
 
     /// <summary>
@@ -138,7 +137,6 @@ internal sealed class PdhWildcardQuery : IDisposable
     /// <summary>一轮开始：清空分组状态（每轮开头无条件调用，本轮无有效项时也不留旧值）。</summary>
     private void BeginRound()
     {
-        _roundSeq++;
         _groupCount = 0;
         _unparsedMax = 0;
         Array.Clear(_groupSum, 0, _groupSum.Length);
@@ -339,32 +337,6 @@ internal sealed class PdhWildcardQuery : IDisposable
         finally { Marshal.FreeHGlobal(buf); }
     }
 
-    /// <summary>采集一轮并返回全部实例（实例名会分配字符串，只给实例数很少的场景用）。</summary>
-    public List<(string Name, double Value)> ReadAll()
-    {
-        var list = new List<(string, double)>(32);
-        if (!IsOpen) return list;
-        if (PdhCollectQueryData(_query) != 0) return list;
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            uint size = _capacity;
-            uint status = PdhGetFormattedCounterArrayW(_counter, FormatDouble | FormatNoCap100, ref size, out uint count, _buffer);
-            if (status == MoreData) { Grow(size + 4096); continue; }
-            if (status != 0) return list;
-            for (uint i = 0; i < count; i++)
-            {
-                int at = (int)(i * ItemSize);
-                uint itemStatus = (uint)Marshal.ReadInt32(_buffer, at + StatusOffset);
-                if (itemStatus is not (ValidData or NewData)) continue;
-                double value = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(_buffer, at + ValueOffset));
-                if (!double.IsFinite(value)) continue;
-                list.Add((NameOf(Marshal.ReadIntPtr(_buffer, at)), value));
-            }
-            return list;
-        }
-        return list;
-    }
-
     /// <summary>零分配读取以非负整数命名的实例（如逻辑核 0..N-1），跳过 "_Total" 等非数字项。</summary>
     public bool ReadIndexed(double[] target, double cap)
     {
@@ -435,16 +407,6 @@ internal sealed class PdhWildcardQuery : IDisposable
         }
     }
 
-    private static string NameOf(IntPtr text)
-    {
-        if (text == IntPtr.Zero) return "";
-        int len = lstrlenW(text);
-        return string.Create(len, text, (span, ptr) =>
-        {
-            for (int i = 0; i < span.Length; i++) span[i] = (char)Marshal.ReadInt16(ptr, i * 2);
-        });
-    }
-
     private static bool Same(char a, char b) => a == b || char.ToLowerInvariant(a) == char.ToLowerInvariant(b);
 
     private void Grow(uint size)
@@ -484,5 +446,4 @@ internal sealed class PdhWildcardQuery : IDisposable
     [DllImport("pdh.dll")] private static extern uint PdhCollectQueryData(IntPtr query);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr buffer);
     [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(IntPtr query);
-    [DllImport("kernel32.dll")] private static extern int lstrlenW(IntPtr text);
 }

@@ -53,24 +53,31 @@ internal static class HidPeripheralBatteryService
                     continue;
                 }
 
+                string instanceGroup = ExtractPhysicalInstanceKey(path, vid, pid);
+
                 // 0) Razer 无线键鼠（90 字节 Feature Report 协议）
                 var razerModel = HidPeripheralProtocol.FindRazerModel(vid, pid);
                 if (razerModel is not null && featureLen >= 90 && MatchesRazerInterface(path, razerModel.InterfaceIndex))
                 {
-                    string key = $"RAZER:{vid:X4}:{pid:X4}";
-                    if (!seen.Add(key)) continue;
+                    string key = $"RAZER:{instanceGroup}";
+                    if (seen.Contains(key)) continue;
 
                     try
                     {
                         var reading = QueryRazerMouse(path, razerModel, featureLen);
                         if (reading is { IsValid: true })
                         {
+                            seen.Add(key);
                             ClearBackoff(path);
                             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : razerModel.DisplayName;
                             results.Add(new DeviceInfo(
                                 name, razerModel.DeviceKind, reading.Percent,
                                 reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading),
                                 StableKey: $"razer:{path}"));
+                        }
+                        else
+                        {
+                            RecordFailure(path);
                         }
                     }
                     catch (Exception ex)
@@ -91,14 +98,15 @@ internal static class HidPeripheralBatteryService
 
                 if (profile is not null)
                 {
-                    string key = $"HID:{vid:X4}:{pid:X4}:{profile.Protocol}";
-                    if (!seen.Add(key)) continue;
+                    string key = $"HID:{instanceGroup}:{profile.Protocol}";
+                    if (seen.Contains(key)) continue;
 
                     try
                     {
                         var reading = QueryProfile(path, profile, inputLen, outputLen, featureLen);
                         if (reading is { IsValid: true })
                         {
+                            seen.Add(key);
                             ClearBackoff(path);
                             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : profile.DisplayName;
                             string sub = FormatSubtitle(reading);
@@ -106,6 +114,10 @@ internal static class HidPeripheralBatteryService
                                 name, profile.DeviceKind, reading.Percent,
                                 reading.Status == HidBatteryStatus.Charging, sub,
                                 StableKey: $"hid:{path}"));
+                        }
+                        else
+                        {
+                            RecordFailure(path);
                         }
                     }
                     catch (Exception ex)
@@ -119,20 +131,25 @@ internal static class HidPeripheralBatteryService
                 // 1b) Rapoo 0xBA 接收器/无线键鼠查询接口
                 if (HidPeripheralProtocol.IsRapooQueryInterface(vid, pid, usagePage, usage, outputLen))
                 {
-                    string key = $"RAPOO:{vid:X4}:{pid:X4}";
-                    if (!seen.Add(key)) continue;
+                    string key = $"RAPOO:{instanceGroup}";
+                    if (seen.Contains(key)) continue;
 
                     try
                     {
                         var reading = QueryRapoo(path, pid, inputLen, outputLen);
                         if (reading is { IsValid: true })
                         {
+                            seen.Add(key);
                             ClearBackoff(path);
                             string name = !string.IsNullOrWhiteSpace(productName) ? productName! : "Rapoo Wireless";
                             results.Add(new DeviceInfo(
                                 name, InferRapooKind(name), reading.Percent,
                                 reading.Status == HidBatteryStatus.Charging, FormatSubtitle(reading),
                                 StableKey: $"rapoo:{path}"));
+                        }
+                        else
+                        {
+                            RecordFailure(path);
                         }
                     }
                     catch (Exception ex)
@@ -146,16 +163,21 @@ internal static class HidPeripheralBatteryService
                 // 2) Logitech HID++ 2.0 通用接收器 / 无线键鼠（Lightspeed / Unifying / Bolt）
                 if (HidPeripheralProtocol.IsLogitechHidpp20Interface(vid, usagePage, usage) && outputLen >= 20 && inputLen >= 7)
                 {
-                    string key = $"HIDPP20:{vid:X4}:{pid:X4}";
-                    if (!seen.Add(key)) continue;
+                    string key = $"HIDPP20:{instanceGroup}";
+                    if (seen.Contains(key)) continue;
 
                     try
                     {
                         var logiDevices = QueryLogitechHidpp20(path, productName, inputLen, outputLen);
                         if (logiDevices.Count > 0)
                         {
+                            seen.Add(key);
                             ClearBackoff(path);
                             results.AddRange(logiDevices);
+                        }
+                        else
+                        {
+                            RecordFailure(path);
                         }
                     }
                     catch (Exception ex)
@@ -493,10 +515,7 @@ internal static class HidPeripheralBatteryService
                 featIdx = QueryHidpp20FeatureIndex(handle, devIdx, 0x10, 0x00, swId, inputLen, outputLen);
             }
             if (featIdx is null)
-            {
-                if (devIdx == 0xFF) continue;
                 continue;
-            }
 
             byte func = isUnified ? (byte)(0x10 | swId) : (byte)(0x00 | swId);
             var req = HidPeripheralProtocol.BuildHidpp20LongRequest(devIdx, featIdx.Value, func, 0, 0, outputLen);
@@ -693,11 +712,32 @@ internal static class HidPeripheralBatteryService
         return ovPtr;
     }
 
+    /// <summary>
+    /// 提取同一物理 USB/蓝牙接收器的实例分组键（剥离 &amp;col01 / &amp;mi_02 等子集合后缀，保留端口实例 ID），
+    /// 既能在同一接收器枚举多个 HID 集合时去重，又不会把第二只同型号接收器/手柄误吞掉。
+    /// </summary>
+    private static string ExtractPhysicalInstanceKey(string path, ushort vid, ushort pid)
+    {
+        string low = path.ToLowerInvariant();
+        int hash1 = low.IndexOf('#');
+        int hash2 = hash1 >= 0 ? low.IndexOf('#', hash1 + 1) : -1;
+        int hash3 = hash2 >= 0 ? low.IndexOf('#', hash2 + 1) : -1;
+        if (hash2 >= 0 && hash3 > hash2)
+        {
+            string inst = low[(hash2 + 1)..hash3];
+            // 端口实例形如 "7&1a2b3c4d&0&0001"：剥离末尾 4 位集合序号，使同一物理设备的多集合共享键，不同 USB 端口拥有独立键
+            int lastAmp = inst.LastIndexOf('&');
+            if (lastAmp > 0) inst = inst[..lastAmp];
+            return $"{vid:X4}:{pid:X4}:{inst}";
+        }
+        return $"{vid:X4}:{pid:X4}";
+    }
+
     private static bool WriteOverlapped(SafeFileHandle handle, byte[] data, int timeoutMs)
     {
         if (data.Length == 0) return false;
         IntPtr mem = Marshal.AllocHGlobal(data.Length);
-        using var ev = new ManualResetEvent(false);
+        var ev = new ManualResetEvent(false);
         IntPtr ovPtr = AllocOverlapped(ev);
         try
         {
@@ -721,7 +761,12 @@ internal static class HidPeripheralBatteryService
         finally
         {
             if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
-            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+            // 仅在内核 IRP 确认已结束或已取消时才释放 OVERLAPPED 与事件句柄，防止句柄复用后晚到完成信号污染其他等待对象
+            if (ovPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(ovPtr);
+                ev.Dispose();
+            }
         }
     }
 
@@ -729,7 +774,7 @@ internal static class HidPeripheralBatteryService
     {
         if (length <= 0) return null;
         IntPtr mem = Marshal.AllocHGlobal(length);
-        using var ev = new ManualResetEvent(false);
+        var ev = new ManualResetEvent(false);
         IntPtr ovPtr = AllocOverlapped(ev);
         try
         {
@@ -756,7 +801,11 @@ internal static class HidPeripheralBatteryService
         finally
         {
             if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
-            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+            if (ovPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(ovPtr);
+                ev.Dispose();
+            }
         }
     }
 
@@ -964,7 +1013,7 @@ internal static class HidPeripheralBatteryService
     private static bool HidControlIoctl(SafeFileHandle handle, uint ioctl, byte[] buffer, bool isOutput, int timeoutMs)
     {
         IntPtr mem = Marshal.AllocHGlobal(buffer.Length);
-        using var ev = new ManualResetEvent(false);
+        var ev = new ManualResetEvent(false);
         IntPtr ovPtr = AllocOverlapped(ev);
         try
         {
@@ -988,7 +1037,11 @@ internal static class HidPeripheralBatteryService
         finally
         {
             if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
-            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+            if (ovPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(ovPtr);
+                ev.Dispose();
+            }
         }
     }
 

@@ -231,10 +231,16 @@ public sealed class WeatherService : IDisposable
         catch { }
     }
 
-    /// <summary>定位：指定城市名 → Open-Meteo geocoding；否则 IP 定位。</summary>
+    /// <summary>定位：已缓存坐标直接复用；指定城市名 → Open-Meteo geocoding（失败走退避重试，绝不回落第三方 IP 追踪泄露隐私或串成 VPN 城市）；未填城市才走 IP 定位。</summary>
     private async Task<(double lat, double lon, string? city)> ResolveLocationAsync(
         string? want, CancellationToken cancellationToken)
     {
+        lock (_gate)
+        {
+            if (_coords is { } cachedCoords && !string.IsNullOrEmpty(_resolvedCity))
+                return (cachedCoords.lat, cachedCoords.lon, _resolvedCity);
+        }
+
         if (!string.IsNullOrWhiteSpace(want))
         {
             try
@@ -250,7 +256,8 @@ public sealed class WeatherService : IDisposable
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch { /* 地理编码端点不可用 → 继续走 IP 兜底 */ }
+            catch { }
+            return (0, 0, null);
         }
         // IP 定位兜底：多源逐个尝试，任一成功即可；全失败返回"无定位"，绝不伪造坐标。
         foreach (var probe in IpLocators)
@@ -314,19 +321,6 @@ public sealed class WeatherService : IDisposable
                   r => r.GetProperty(latKey).GetDouble(),
                   r => r.GetProperty(lonKey).GetDouble(),
                   r => r.TryGetProperty(cityKey, out var c) ? c.GetString() : null);
-
-        public static IpLocator GetNested(string url, string[] path, string latKey, string lonKey, string cityKey)
-            => new(url,
-                  r => GetNested(r, path).GetProperty(latKey).GetDouble(),
-                  r => GetNested(r, path).GetProperty(lonKey).GetDouble(),
-                  r => GetNested(r, path).TryGetProperty(cityKey, out var c) ? c.GetString() : null);
-
-        private static JsonElement GetNested(JsonElement root, string[] path)
-        {
-            var cur = root;
-            foreach (var seg in path) cur = cur.GetProperty(seg);
-            return cur;
-        }
     }
 
     private static readonly IpLocator[] IpLocators =

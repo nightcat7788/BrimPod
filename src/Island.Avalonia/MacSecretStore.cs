@@ -66,10 +66,10 @@ public sealed class MacSecretStore : ISecretStore
         }
         if (OperatingSystem.IsMacOS())
         {
-            // 【关键】用 -X 传 hex，密钥明文不进 argv（P1-1）
-            string hex = Convert.ToHexString(Encoding.UTF8.GetBytes(value.Trim()));
-            var (ok, stderr) = RunSecurity(
-                "add-generic-password", "-U", "-s", ServiceName, "-a", key, "-X", hex);
+            // 【安全红线】绝不把密钥明文或可逆 Hex 放进子进程 argv（否则 ps auxww / KERN_PROCARGS2 可直接还原）；
+            // 改走 /usr/bin/security -i 交互式标准输入通道传递 -X <hex>，argv 仅暴露 "/usr/bin/security -i"。
+            string cmd = FormatSecurityBatchAddCommand(ServiceName, key, value.Trim());
+            var (ok, stderr) = RunSecurityWithStdin(cmd, "-i");
             if (!ok)
                 Console.Error.WriteLine($"[keychain] 写入凭据失败: {stderr.Trim()}");
             return;
@@ -137,7 +137,21 @@ public sealed class MacSecretStore : ISecretStore
     /// 调用 /usr/bin/security。并发排空 stdout/stderr + 严格超时，
     /// 防止 Keychain 授权弹窗或 stderr 管道写满导致死锁。
     /// </summary>
+    internal static string FormatSecurityBatchAddCommand(string service, string account, string secret)
+    {
+        string EscapeToken(string raw) => "\"" + (raw ?? "")
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "", StringComparison.Ordinal)
+            .Replace("\n", "", StringComparison.Ordinal) + "\"";
+        string hex = Convert.ToHexString(Encoding.UTF8.GetBytes(secret));
+        return $"add-generic-password -U -s {EscapeToken(service)} -a {EscapeToken(account)} -X {hex}\n";
+    }
+
     private static (bool Ok, string Output) RunSecurity(params string[] args)
+        => RunSecurityWithStdin(null, args);
+
+    private static (bool Ok, string Output) RunSecurityWithStdin(string? stdinText, params string[] args)
     {
         try
         {
@@ -146,12 +160,24 @@ public sealed class MacSecretStore : ISecretStore
                 FileName = "/usr/bin/security",
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardInput = stdinText is not null,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
             foreach (string a in args) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi);
             if (p is null) return (false, "");
+
+            if (stdinText is not null)
+            {
+                try
+                {
+                    p.StandardInput.Write(stdinText);
+                    p.StandardInput.Flush();
+                    p.StandardInput.Close();
+                }
+                catch { }
+            }
 
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
@@ -176,11 +202,15 @@ public sealed class MacSecretStore : ISecretStore
     /// <summary>macOS 隔离浏览器登录（打开 Chrome/Edge 临时配置目录或默认浏览器，不污染日常配置）。</summary>
     public static bool LaunchIsolatedLogin(string url)
     {
-        if (!QuotaSecurityGuard.IsAllowedUrl(url, allowLocalHttp: false)) return false;
+        if (!QuotaSecurityGuard.IsAllowedUrl(url, allowLocalHttp: false)
+            || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var cleanUri))
+            return false;
+        string cleanUrl = cleanUri.AbsoluteUri;
         try
         {
             if (OperatingSystem.IsMacOS())
             {
+                SweepStaleLoginProfiles();
                 string[] browsers =
                 {
                     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -191,6 +221,7 @@ public sealed class MacSecretStore : ISecretStore
                 {
                     string profile = Path.Combine(Path.GetTempPath(), "BrimPod-Login-" + Guid.NewGuid().ToString("N")[..10]);
                     Directory.CreateDirectory(profile);
+                    RestrictToOwner(profile, isDirectory: true);
                     var psi = new ProcessStartInfo
                     {
                         FileName = bin,
@@ -198,8 +229,10 @@ public sealed class MacSecretStore : ISecretStore
                     };
                     psi.ArgumentList.Add($"--user-data-dir={profile}");
                     psi.ArgumentList.Add("--no-first-run");
+                    psi.ArgumentList.Add("--no-default-browser-check");
                     psi.ArgumentList.Add("--new-window");
-                    psi.ArgumentList.Add(url);
+                    psi.ArgumentList.Add("--");
+                    psi.ArgumentList.Add(cleanUrl);
                     var proc = Process.Start(psi);
                     if (proc is not null)
                     {
@@ -207,21 +240,50 @@ public sealed class MacSecretStore : ISecretStore
                         {
                             try { using (proc) await proc.WaitForExitAsync().ConfigureAwait(false); }
                             catch { }
-                            finally { try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { } }
+                            finally
+                            {
+                                int[] delays = { 150, 500, 1500, 3000 };
+                                for (int i = 0; i <= delays.Length; i++)
+                                {
+                                    try { if (!Directory.Exists(profile)) break; Directory.Delete(profile, true); break; }
+                                    catch { if (i < delays.Length) await Task.Delay(delays[i]).ConfigureAwait(false); }
+                                }
+                            }
                         });
                         return true;
                     }
                     try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
                 }
-                using var openProc = Process.Start(new ProcessStartInfo("/usr/bin/open", url) { UseShellExecute = false });
+                var openPsi = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                openPsi.ArgumentList.Add(cleanUrl);
+                using var openProc = Process.Start(openPsi);
                 return true;
             }
-            using var winProc = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            using var winProc = Process.Start(new ProcessStartInfo(cleanUrl) { UseShellExecute = true });
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    private static void SweepStaleLoginProfiles()
+    {
+        try
+        {
+            DateTime cutoff = DateTime.UtcNow.AddHours(-6);
+            foreach (string dir in Directory.EnumerateDirectories(Path.GetTempPath(), "BrimPod-Login-*"))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(dir);
+                    if ((di.Attributes & FileAttributes.ReparsePoint) == 0 && di.LastWriteTimeUtc < cutoff)
+                        di.Delete(recursive: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 }

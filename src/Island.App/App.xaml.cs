@@ -518,6 +518,7 @@ public partial class App : Application
             McpChanged = () => _island?.NotifyMcpChanged(),
             IsElevated = IsElevated(),
         }, initialPage);
+        _island?.ResetTransientLockStates();
         win.ShowDialog();
     }
 

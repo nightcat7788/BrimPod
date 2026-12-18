@@ -29,3 +29,23 @@ jobs:
 
       - name: Run Unit Tests
         run: .\tests\Island.Tests\bin\Release\net8.0-windows\Island.Tests.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 (arm64)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Native Helpers, Run DDC Self-Test & Publish macOS Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          find packaging/macos tools -name "*.sh" -exec sed -i '' $'s/\r$//' {} +
+          chmod +x packaging/macos/*.sh tools/display-tools/build.sh
+          bash packaging/macos/publish.sh publish/osx-arm64
+          ./publish/osx-arm64/ddc-helper --self-test

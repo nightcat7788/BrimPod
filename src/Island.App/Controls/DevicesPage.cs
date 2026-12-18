@@ -25,6 +25,10 @@ public sealed class DevicesPage : FrameworkElement
     private int _hoverIdx = -1;
 
     private static readonly StreamGeometry CachedBolt = BuildBoltGeometry();
+    private static readonly StreamGeometry CachedHeadsetArc = BuildHeadsetArcGeometry();
+    private readonly Dictionary<string, (int Percent, bool Charging, long Tick, string Text)> _historyTextCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static StreamGeometry BuildBoltGeometry()
     {
         var g = new StreamGeometry();
@@ -39,6 +43,18 @@ public sealed class DevicesPage : FrameworkElement
         }
         g.Freeze();
         return g;
+    }
+
+    private static StreamGeometry BuildHeadsetArcGeometry()
+    {
+        var arc = new StreamGeometry();
+        using (var ctx = arc.Open())
+        {
+            ctx.BeginFigure(new Point(-10, 1), false, false);
+            ctx.ArcTo(new Point(10, 1), new Size(10, 10.5), 0, false, SweepDirection.Clockwise, true, false);
+        }
+        arc.Freeze();
+        return arc;
     }
 
     private double _cachedPpd;
@@ -121,12 +137,22 @@ public sealed class DevicesPage : FrameworkElement
         _ => kind,
     };
 
-    private static string HistoryText(DeviceInfo d)
+    private string HistoryText(DeviceInfo d)
     {
+        long nowTick = Environment.TickCount64;
+        bool chg = d.Charging || d.PluggedIn;
+        if (_historyTextCache.TryGetValue(d.HistoryKey, out var hit)
+            && hit.Percent == d.Percent && hit.Charging == chg && nowTick - hit.Tick < 10_000)
+        {
+            return hit.Text;
+        }
         var h = BatteryHistoryService.Summarize(d.HistoryKey, TimeSpan.FromHours(24));
-        if (h.Count == 0) return "";
-        if (h.Count == 1) return $"24h 记录 {h.LastPercent}%";
-        return $"24h {h.FirstPercent}→{h.LastPercent}% · 低 {h.LowestPercent}%";
+        string text = h.Count == 0 ? ""
+            : h.Count == 1 ? $"24h 记录 {h.LastPercent}%"
+            : $"24h {h.FirstPercent}→{h.LastPercent}% · 低 {h.LowestPercent}%";
+        if (_historyTextCache.Count > 32) _historyTextCache.Clear();
+        _historyTextCache[d.HistoryKey] = (d.Percent, chg, nowTick, text);
+        return text;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -223,9 +249,7 @@ public sealed class DevicesPage : FrameworkElement
                 double bx = cx + ringR * 0.72, by = ringCy + ringR * 0.72;
                 dc.DrawEllipse(RenderKit.BrushOf(pal.SurfaceAlt), null, new Point(bx, by), 10.5, 10.5);
                 dc.DrawEllipse(RenderKit.BrushOf(Color.FromRgb(0x22, 0xC5, 0x5E)), null, new Point(bx, by), 8.5, 8.5);
-                var tx = new TranslateTransform(bx, by);
-                tx.Freeze();
-                dc.PushTransform(tx);
+                dc.PushTransform(RenderKit.TranslateOf(bx, by));
                 dc.DrawGeometry(RenderKit.BrushOf(Colors.White), null, CachedBolt);
                 dc.Pop();
             }
@@ -312,14 +336,9 @@ public sealed class DevicesPage : FrameworkElement
                 break;
 
             case "headset":
-                var arc = new StreamGeometry();
-                using (var ctx = arc.Open())
-                {
-                    ctx.BeginFigure(new Point(c.X - 10, c.Y + 1), false, false);
-                    ctx.ArcTo(new Point(c.X + 10, c.Y + 1), new Size(10, 10.5), 0, false, SweepDirection.Clockwise, true, false);
-                }
-                arc.Freeze();
-                dc.DrawGeometry(null, RenderKit.PenOf(fg, 2.3), arc);
+                dc.PushTransform(RenderKit.TranslateOf(c.X, c.Y));
+                dc.DrawGeometry(null, RenderKit.PenOf(fg, 2.3), CachedHeadsetArc);
+                dc.Pop();
                 dc.DrawRoundedRectangle(fill, null, new Rect(c.X - 12.2, c.Y - 0.5, 4.8, 9.5), 2.2, 2.2);
                 dc.DrawRoundedRectangle(fill, null, new Rect(c.X + 7.4, c.Y - 0.5, 4.8, 9.5), 2.2, 2.2);
                 break;

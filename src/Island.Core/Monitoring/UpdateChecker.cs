@@ -30,7 +30,16 @@ public static class UpdateChecker
 
     private static readonly Lazy<HttpClient> SharedHttp = new(() =>
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(8),
+            MaxResponseContentBufferSize = 1024 * 1024,
+        };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod-UpdateCheck/{AiQuotaEngine.CoreVersionString}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
@@ -96,16 +105,16 @@ public static class UpdateChecker
             string rawTag = root.TryGetProperty("tag_name", out var tProp) && tProp.ValueKind == JsonValueKind.String
                 ? tProp.GetString() ?? ""
                 : "";
-            string latest = NormalizeVersionString(rawTag);
-            if (string.IsNullOrEmpty(latest))
+            if (!HasValidNumericVersion(rawTag))
                 return new ReleaseCheckResult(false, false, cur, "", ReleasesPageUrl, I18n.T("未读取到有效版本号"));
+            string latest = NormalizeVersionString(rawTag);
 
             string rawUrl = root.TryGetProperty("html_url", out var uProp) && uProp.ValueKind == JsonValueKind.String
                 ? uProp.GetString() ?? ""
                 : "";
             string safeUrl = IsSafeOfficialReleaseUrl(rawUrl) ? rawUrl : ReleasesPageUrl;
 
-            int cmp = CompareSemVer(cur, latest);
+            int cmp = CompareSemVer(currentVersion, rawTag);
             if (cmp < 0)
             {
                 return new ReleaseCheckResult(
@@ -142,7 +151,7 @@ public static class UpdateChecker
         return s.Trim();
     }
 
-    /// <summary>比较两个语义化版本：current &lt; latest 返回 -1，相等返回 0，current &gt; latest 返回 1。</summary>
+    /// <summary>比较两个语义化版本：current &lt; latest 返回 -1，相等返回 0，current &gt; latest 返回 1（同主次修订号下预发布版小于正式版）。</summary>
     public static int CompareSemVer(string? current, string? latest)
     {
         var a = ParseParts(NormalizeVersionString(current));
@@ -152,7 +161,32 @@ public static class UpdateChecker
             if (a[i] < b[i]) return -1;
             if (a[i] > b[i]) return 1;
         }
+        bool aPre = HasPreReleaseSuffix(current);
+        bool bPre = HasPreReleaseSuffix(latest);
+        if (aPre != bPre) return aPre ? -1 : 1;
         return 0;
+    }
+
+    private static bool HasValidNumericVersion(string? ver)
+    {
+        if (string.IsNullOrWhiteSpace(ver)) return false;
+        string norm = NormalizeVersionString(ver);
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        foreach (string seg in norm.Split('.'))
+        {
+            if (int.TryParse(seg, out _)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasPreReleaseSuffix(string? ver)
+    {
+        if (string.IsNullOrWhiteSpace(ver)) return false;
+        string s = ver.Trim();
+        int plus = s.IndexOf('+');
+        if (plus > 0) s = s[..plus];
+        int dash = s.IndexOf('-');
+        return dash > 0 && dash < s.Length - 1;
     }
 
     private static int[] ParseParts(string s)

@@ -94,7 +94,12 @@ public sealed class HotKeyClient : IDisposable
         }
     }
 
-    private void OnLine(string? line)
+    internal void RegisterActionForTest(uint id, Action act)
+    {
+        lock (_gate) _actions[id] = act;
+    }
+
+    internal void OnLine(string? line)
     {
         if (string.IsNullOrEmpty(line)) return;
         if (line == "READY") { Ready = true; Console.Error.WriteLine("[hotkey] 探针就绪"); return; }
