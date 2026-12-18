@@ -9,9 +9,9 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.5.5"
+#define MyAppVersion "1.5.6"
 #define MyAppPublisher "BrimPod"
-#define MyAppExeName "Island.App.exe"
+#define MyAppExeName "BrimPod.exe"
 
 [Setup]
 AppId={{7B1E6C4A-52D8-4E7F-9A63-C5E09FB4D210}
@@ -60,6 +60,12 @@ zh_CN.LaunchNowUser=立即启动 {#MyAppName}
 en.LaunchNowUser=Launch {#MyAppName} now
 ja.LaunchNowUser=今すぐ {#MyAppName} を起動
 zh_TW.LaunchNowUser=立即啟動 {#MyAppName}
+
+[InstallDelete]
+Type: files; Name: "{app}\Island.App.exe"
+Type: files; Name: "{app}\Island.App.dll"
+Type: files; Name: "{app}\Island.App.deps.json"
+Type: files; Name: "{app}\Island.App.runtimeconfig.json"
 
 [Files]
 Source: "..\publish\win-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "inpout*.dll,*.pdb,LhmProbe*.exe,LhmProbe*.dll"

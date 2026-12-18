@@ -14,6 +14,32 @@ internal static class McpAndUxTests
         TestProcessOrderFreezer(check);
         TestMcpHardwareMerge(check);
         TestMcpReadOnlyServer(check);
+        TestWindowsRightClickGuards(check);
+    }
+
+    private static void TestWindowsRightClickGuards(Action<string, bool> check)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? repoRoot = null;
+        for (int i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Island.sln"))) { repoRoot = dir.FullName; break; }
+        }
+        check("Windows 右键回归守卫: IslandWindow 捕获必须落在 islandCanvas 上且 App 具备 0x88980406 渲染线程自愈",
+            repoRoot is not null
+            && VerifyRightClickSourceGuards(repoRoot));
+    }
+
+    private static bool VerifyRightClickSourceGuards(string repoRoot)
+    {
+        string winCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Island.App", "Controls", "IslandWindow.xaml.cs"));
+        string appCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Island.App", "App.xaml.cs"));
+        return winCs.Contains("islandCanvas.CaptureMouse()", StringComparison.Ordinal)
+            && winCs.Contains("islandCanvas.ReleaseMouseCapture()", StringComparison.Ordinal)
+            && winCs.Contains("islandCanvas.LostMouseCapture += OnLostMouseCapture;", StringComparison.Ordinal)
+            && !winCs.Contains("if (!CaptureMouse())", StringComparison.Ordinal)
+            && appCs.Contains("0x88980406", StringComparison.OrdinalIgnoreCase)
+            && appCs.Contains("TryRecoverFromRenderThreadFailure()", StringComparison.Ordinal);
     }
 
     private static void TestThermalHoldFilter(Action<string, bool> check)

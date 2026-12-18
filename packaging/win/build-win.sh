@@ -105,7 +105,7 @@ trap 'rm -rf "$STAGE" "$SINGLE"' EXIT
     -p:IncludeNativeLibrariesForSelfExtract=true -o "$SINGLE" --nologo
 check_clean "$SINGLE" "单文件版输出"
 ONE="BrimPod-$VERSION.exe"
-cp "$SINGLE/Island.App.exe" "$OUT/$ONE"
+cp "$SINGLE/BrimPod.exe" "$OUT/$ONE"
 cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$OUT/THIRD-PARTY-NOTICES.txt"
 echo "[ok] ${ONE}（$(du -h "$OUT/$ONE" | cut -f1)）"
 

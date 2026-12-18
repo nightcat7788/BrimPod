@@ -128,7 +128,7 @@ public partial class IslandWindow : Window
         // 这里再挂 PreviewMouseWheel（隧道阶段）的话，同一次滚轮先隧道再冒泡执行两遍，
         // 视图索引一次跳两格 —— 所以这里不能再挂。
         // 拖拽捕获丢失（Esc / Alt-Tab / 右键菜单）要复位拖拽态，否则岛体永久压扁
-        LostMouseCapture += OnLostMouseCapture;
+        islandCanvas.LostMouseCapture += OnLostMouseCapture;
 
         expandedPanel.CloseRequested += () => SetExpanded(false);   // 顶栏 ✕
         expandedPanel.SettingsRequested += () => OpenSettingsRequested?.Invoke(); // 顶栏 ⚙
@@ -453,7 +453,7 @@ public partial class IslandWindow : Window
         _thermal.Updated -= OnThermalUpdated;
         _aiQuota.Updated -= OnAiQuotaUpdated;
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }   // 解绑温度回调（服务长驻，不解绑会一直持有已关闭的窗口）
-        LostMouseCapture -= OnLostMouseCapture;
+        islandCanvas.LostMouseCapture -= OnLostMouseCapture;
         islandCanvas.ToolTipOpening -= OnTempToolTipOpening;
         expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
         if (_renderingHooked)
@@ -2279,8 +2279,9 @@ public partial class IslandWindow : Window
         _dockMoving = false;
         _squash.To(_dockMoveCandidate ? 1.0 : 0.82, 300, 0.6);
         WakeAnimation();
-        // 捕获失败就别进拖拽态：否则永远等不到 MouseLeftButtonUp，岛体会一直压着不回弹
-        if (!CaptureMouse()) return;
+        // 捕获必须落在绑定 MouseMove/MouseUp 的 islandCanvas 上：若绑在父 Window 上，
+        // 松开鼠标时事件直达 Window 而绕过 islandCanvas，导致点击/右键菜单/拖拽松手全部失效。
+        if (!islandCanvas.CaptureMouse()) return;
         _dragging = true;
     }
 
@@ -2315,7 +2316,7 @@ public partial class IslandWindow : Window
         _dockMoveCandidate = false;
         _dockMoving = false;
         _dockGrabOffset = default;
-        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (islandCanvas.IsMouseCaptured) islandCanvas.ReleaseMouseCapture();
     }
 
     private void CompleteDockMove(Point pointer)
@@ -2480,17 +2481,26 @@ public partial class IslandWindow : Window
         StartPetCycle();
     }
 
+    private void OpenContextMenu()
+    {
+        if (ContextMenu is null) return;
+        ContextMenu.PlacementTarget = this;
+        ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        ContextMenu.IsOpen = true;
+    }
+
     private void OnMouseRightDown(object sender, MouseButtonEventArgs e)
     {
         if (_expanded)
         {
-            if (ContextMenu is not null) ContextMenu.IsOpen = true;
+            OpenContextMenu();
+            e.Handled = true;
             return;
         }
         _dragStart = CursorDip();
         _dockMoveCandidate = true;
         _dockMoving = false;
-        if (!CaptureMouse()) { _dockMoveCandidate = false; return; }
+        if (!islandCanvas.CaptureMouse()) { _dockMoveCandidate = false; return; }
         _dragging = true;
         e.Handled = true;
     }
@@ -2503,7 +2513,7 @@ public partial class IslandWindow : Window
             // 右键单击仍打开原菜单；只有达到 4 DIP 才进入移动。
             bool openMenu = _dockMoveCandidate && ContextMenu is not null;
             ResetMouseGesture();
-            if (openMenu) ContextMenu!.IsOpen = true;
+            if (openMenu) OpenContextMenu();
         }
         e.Handled = true;
     }

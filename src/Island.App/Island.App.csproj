@@ -3,6 +3,8 @@
     <!-- 允许在 macOS/Linux 上编译 Windows 目标：否则 NETSDK1100，Windows 版回归无法在 Mac 上验证 -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <OutputType>WinExe</OutputType>
+    <AssemblyName>BrimPod</AssemblyName>
+    <RootNamespace>Island.App</RootNamespace>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>

@@ -31,7 +31,7 @@ if (Test-Path $runLog) {
     if ($last) {
         $candidatePid = [int]$last.Matches[0].Groups[1].Value
         $proc = Get-Process -Id $candidatePid -ErrorAction SilentlyContinue
-        if ($proc -and $proc.ProcessName -in @('Island.App', 'pwsh')) {
+        if ($proc -and $proc.ProcessName -in @('BrimPod', 'Island.App', 'pwsh')) {
             $verifiedOldPid = $candidatePid
             try { Stop-Process -Id $candidatePid -Force -ErrorAction Stop } catch {}
         }
@@ -63,12 +63,12 @@ if (-not $NoBuild) {
     Write-Output "published -> $pubDir"
 } else { Write-Output "build skipped (-NoBuild)" }
 
-# ---- 启动宿主：直接拉起自包含 Island.App.exe ----
+# ---- 启动宿主：直接拉起自包含 BrimPod.exe ----
 # 旧实例 PID 传给新实例：提权实例会等旧进程真正退出后再接管单实例互斥体，
 # 两个实例就不会互相把对方当成"第二实例"而一起消失（2026-11-23 审查 P1-17）。
 if ($verifiedOldPid) { $env:ISLAND_ELEVATED_RESTART = "$verifiedOldPid" }
 $pubDir = "$root\publish\win-x64"
-$exe = Join-Path $pubDir 'Island.App.exe'
+$exe = Join-Path $pubDir 'BrimPod.exe'
 if (-not (Test-Path $exe)) { Write-Error "island exe not found: $exe"; exit 2 }
 Write-Output "launch mode: direct exe -> $exe"
 $started = Start-Process $exe -WindowStyle Hidden -PassThru

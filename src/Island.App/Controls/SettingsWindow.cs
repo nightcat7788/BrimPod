@@ -770,7 +770,7 @@ public sealed class SettingsWindow : Window
         mcp.Add(ToggleRow("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", _settings.McpEnabled,
             v => { _settings.McpEnabled = v; _settings.RequestSave(); }));
         var mcpBtns = new StackPanel { Orientation = Orientation.Horizontal };
-        string exePath = Environment.ProcessPath ?? "Island.App.exe";
+        string exePath = Environment.ProcessPath ?? "BrimPod.exe";
         var copyCfgBtn = GhostLink("复制 MCP 配置", () =>
         {
             try { Clipboard.SetText(McpReadOnlyServer.BuildClientConfigJson(exePath)); } catch { }

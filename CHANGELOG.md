@@ -2,6 +2,13 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.6]
+
+### Windows 右键菜单修复、渲染线程崩溃自愈与进程名统一为 `BrimPod.exe`
+- **修复 Windows 胶囊右键菜单失效（v1.5.5 回归）**：`IslandWindow` 将 `MouseRightButtonDown` / `MouseRightButtonUp` / `MouseMove` 绑定在 `islandCanvas` 上，但此前 `CaptureMouse()` 错落在父窗口上导致松开右键时事件绕过 `islandCanvas.OnMouseRightUp`；现已统一改为 `islandCanvas.CaptureMouse()` / `ReleaseMouseCapture()` / `LostMouseCapture`，并显式以 `PlacementMode.MousePoint` 弹出右键菜单，收起态单击右键与拖动换边互不干扰。
+- **WPF 渲染线程故障自愈重启**：在 `DispatcherUnhandledException` 中精准识别 `UCEERR_RENDERTHREADFAILURE (0x88980406)`，当显卡驱动重置或休眠唤醒导致 WPF 渲染线程不可逆死亡时，通过 `--restart-pid` 自动重启新实例恢复界面与右键菜单，不再陷入后台僵死循环。
+- **Windows 可执行文件与进程名统一为 `BrimPod.exe`**：`Island.App.csproj` 新增 `<AssemblyName>BrimPod</AssemblyName>`，任务管理器与安装目录均统一显示为 `BrimPod.exe`；升级安装自动清理旧 `Island.App.exe` 残留并无缝保留 `%LOCALAPPDATA%\MyIsland` 用户配置与单实例互斥锁。
+
 ## [1.5.5]
 
 ### 外设电量历史、分级低电提醒与胶囊拖动吸附（Windows & macOS）

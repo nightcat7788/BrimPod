@@ -61,7 +61,7 @@ BrimPod/
 "Value cannot be null (path1)" —— dev.ps1 已内置补齐。
 
 【运行】
-普通：直接运行 publish 输出或安装目录下的 Island.App.exe
+普通：直接运行 publish 输出或安装目录下的 BrimPod.exe
 要温度与免 UAC 自启：使用 BrimPod-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），或将便携版放在盘符根目录下的独立 BrimPod 文件夹（如 C:\BrimPod）并在设置中心「系统」页开启「管理员权限自启（免 UAC 弹窗）」
 
 【温度链路说明（ThermalService）】

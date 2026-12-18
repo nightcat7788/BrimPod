@@ -95,7 +95,7 @@ if (-not $NoBuild) {
 # -- 4. start new island --
 "[4/5] starting island..."
 $before = if (Test-Path $runLog) { (Get-Item $runLog).LastWriteTime } else { [datetime]::MinValue }
-Start-Process -FilePath (Join-Path $pubDir 'Island.App.exe') | Out-Null
+Start-Process -FilePath (Join-Path $pubDir 'BrimPod.exe') | Out-Null
 
 # -- 5. verify heartbeat got a NEW line --
 $deadline = (Get-Date).AddSeconds(40)

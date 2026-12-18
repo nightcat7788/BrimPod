@@ -2,7 +2,7 @@ BrimPod · Windows Desktop Dynamic Capsule
 ==========================================
 
 【快速开始 / Quick Start】
-1. 直接运行 Island.App.exe（或在设置中心 / 托盘菜单切换语言：简体中文 / English / 日本語 / 繁體中文）
+1. 直接运行 BrimPod.exe（或在设置中心 / 托盘菜单切换语言：简体中文 / English / 日本語 / 繁體中文）
 2. 屏幕顶部出现胶囊即启动成功
 
 【日常使用】

@@ -72,13 +72,16 @@ public static class StartupService
             try { main = Process.GetCurrentProcess().MainModule?.FileName; } catch { }
         }
         if (!string.IsNullOrEmpty(main) &&
-            string.Equals(Path.GetFileNameWithoutExtension(main), "Island.App", StringComparison.OrdinalIgnoreCase))
+            (string.Equals(Path.GetFileNameWithoutExtension(main), "BrimPod", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(Path.GetFileNameWithoutExtension(main), "Island.App", StringComparison.OrdinalIgnoreCase)))
         {
             return Path.GetFullPath(main);
         }
 
-        string guess = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Island.App.exe"));
-        return File.Exists(guess) ? guess : null;
+        string guess = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "BrimPod.exe"));
+        if (File.Exists(guess)) return guess;
+        string legacy = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Island.App.exe"));
+        return File.Exists(legacy) ? legacy : null;
     }
 
     /// <summary>探测当前实际生效的自启模式（精确区分「管理员计划任务」与「普通注册表自启」）。</summary>
@@ -412,9 +415,10 @@ public static class StartupService
             di.SetAccessControl(sec);
 
             // 确保目标可执行文件本身也继承最新受保护 DACL（消除历史显式用户写 ACE）
-            string exe = Path.Combine(directoryPath, "Island.App.exe");
-            if (File.Exists(exe))
+            foreach (string exeName in new[] { "BrimPod.exe", "Island.App.exe" })
             {
+                string exe = Path.Combine(directoryPath, exeName);
+                if (!File.Exists(exe)) continue;
                 var fi = new FileInfo(exe);
                 var fsec = fi.GetAccessControl(AccessControlSections.Access);
                 fsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
@@ -500,7 +504,7 @@ public static class StartupService
 
         string? exe = ExePath;
         if (exe is null)
-            return "无法确定自启程序路径（当前不是以 Island.App.exe 方式运行），未创建计划任务";
+            return "无法确定自启程序路径（当前不是以 BrimPod.exe 方式运行），未创建计划任务";
         if (!File.Exists(exe))
             return $"自启程序不存在：{exe}，未创建计划任务";
 
@@ -551,7 +555,7 @@ public static class StartupService
     {
         string? exe = ExePath;
         if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
-            return "找不到 Island.App.exe，请以管理员身份运行后再操作";
+            return "找不到 BrimPod.exe，请以管理员身份运行后再操作";
         try
         {
             var psi = new ProcessStartInfo
@@ -792,7 +796,7 @@ public static class StartupService
         }
         string? exe = ExePath;
         if (exe is null)
-            return "无法确定自启程序路径（当前不是以 Island.App.exe 方式运行），未写入开机自启";
+            return "无法确定自启程序路径（当前不是以 BrimPod.exe 方式运行），未写入开机自启";
         if (!File.Exists(exe))
             return $"自启程序不存在：{exe}，未写入开机自启";
         key.SetValue(RunValueName, $"\"{exe}\"");

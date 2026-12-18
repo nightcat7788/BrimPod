@@ -150,11 +150,14 @@ public partial class App : Application
                 LogException(args.Exception);
                 args.SetObserved();
             };
-            // UI 线程异常：记日志后继续跑，窗口不崩
+            // UI 线程异常：常规异常记日志后继续跑；
+            // 但 UCEERR_RENDERTHREADFAILURE (0x88980406) 表示 WPF 渲染线程已永久死亡，吞掉只会让托盘与右键菜单全面僵死，需自动重启自愈。
             DispatcherUnhandledException += (_, args) =>
             {
                 LogException(args.Exception);
                 args.Handled = true;
+                if (IsRenderThreadFailure(args.Exception))
+                    TryRecoverFromRenderThreadFailure();
             };
         });
 
@@ -280,7 +283,45 @@ public partial class App : Application
     {
         if (_menu is null) return;
         if (_island is { } island) _menu.PlacementTarget = island;
+        _menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
         _menu.IsOpen = true;
+    }
+
+    private const int UceErrRenderThreadFailure = unchecked((int)0x88980406);
+    private int _renderRecoveryTriggered;
+
+    internal static bool IsRenderThreadFailure(Exception? ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is System.Runtime.InteropServices.COMException com && com.HResult == UceErrRenderThreadFailure)
+                return true;
+        }
+        return false;
+    }
+
+    private void TryRecoverFromRenderThreadFailure()
+    {
+        if (_exiting || Interlocked.Exchange(ref _renderRecoveryTriggered, 1) != 0) return;
+        WriteLog($"[{DateTime.Now}] [自愈重启] 检测到 WPF 渲染线程故障 (0x88980406)，自动重启实例恢复界面与右键菜单。\n");
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+                {
+                    Arguments = $"--restart-pid {Environment.ProcessId}",
+                    UseShellExecute = false,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            LogException(ex);
+        }
+        _exiting = true;
+        try { Shutdown(0); } catch { Environment.Exit(0); }
     }
 
     /// <summary>主题色板：设置中心按它上色；解析不出就用上次解析成功的那份。</summary>
@@ -646,7 +687,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>以管理员重启：仅重启当前已验证的 Island.App.exe，可选顺带注册免 UAC 管理员开机自启；返回是否成功拉起提权进程。</summary>
+    /// <summary>以管理员重启：仅重启当前已验证的 BrimPod.exe，可选顺带注册免 UAC 管理员开机自启；返回是否成功拉起提权进程。</summary>
     private static bool RestartAsAdmin(bool enableAdminAutoStart = false)
     {
         try
@@ -655,13 +696,15 @@ public partial class App : Application
             int myPid = Environment.ProcessId;
             string extra = enableAdminAutoStart ? $" {EnableAdminAutoStartFlag}" : "";
             string? targetExe = null;
-            if (exe.EndsWith("Island.App.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(exe))
+            if ((exe.EndsWith("BrimPod.exe", StringComparison.OrdinalIgnoreCase)
+                 || exe.EndsWith("Island.App.exe", StringComparison.OrdinalIgnoreCase))
+                && File.Exists(exe))
             {
                 targetExe = Path.GetFullPath(exe);
             }
             else
             {
-                string bundledExe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Island.App.exe"));
+                string bundledExe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "BrimPod.exe"));
                 if (File.Exists(bundledExe)) targetExe = bundledExe;
             }
 
