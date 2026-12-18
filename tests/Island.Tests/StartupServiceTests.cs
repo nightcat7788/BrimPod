@@ -7,7 +7,7 @@ internal static class StartupServiceTests
 {
     public static void Run(Action<string, bool> check)
     {
-        string targetExe = @"C:\Program Files\MyIsland & Tools\Island.App.exe";
+        string targetExe = @"C:\Program Files\BrimPod & Tools\BrimPod.exe";
         string xml = StartupService.BuildTaskXml(targetExe, "S-1-5-21-1000-2000-3000-1001");
 
         check("管理员自启任务 XML 使用 HighestAvailable 最高权限",
@@ -22,7 +22,7 @@ internal static class StartupServiceTests
             && enabled
             && string.Equals(parsedPath, Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase));
 
-        string sysXml = StartupService.BuildTaskXml(@"C:\Program Files\MyIsland\Island.App.exe", "S-1-5-18");
+        string sysXml = StartupService.BuildTaskXml(@"C:\Program Files\BrimPod\BrimPod.exe", "S-1-5-18");
         check("SYSTEM 上下文生成任务 XML 时自动回退至 Administrators 组触发",
             sysXml.Contains("<GroupId>S-1-5-32-544</GroupId>", StringComparison.Ordinal));
 
@@ -65,6 +65,7 @@ internal static class StartupServiceTests
                 Directory.CreateDirectory(childDir);
                 check("普通用户可写父目录下的子目录拒绝通过祖先防调包校验（防重命名父目录提权）",
                     !StartupService.HasProtectedAncestors(writableParent)
+                    && !StartupService.IsAdminProtectedLocation(Path.Combine(childDir, "BrimPod.exe"))
                     && !StartupService.IsAdminProtectedLocation(Path.Combine(childDir, "Island.App.exe")));
             }
             finally

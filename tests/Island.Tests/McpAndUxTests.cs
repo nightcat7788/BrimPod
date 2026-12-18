@@ -39,7 +39,8 @@ internal static class McpAndUxTests
             && winCs.Contains("islandCanvas.LostMouseCapture += OnLostMouseCapture;", StringComparison.Ordinal)
             && !winCs.Contains("if (!CaptureMouse())", StringComparison.Ordinal)
             && appCs.Contains("0x88980406", StringComparison.OrdinalIgnoreCase)
-            && appCs.Contains("TryRecoverFromRenderThreadFailure()", StringComparison.Ordinal);
+            && appCs.Contains("TryRecoverFromRenderThreadFailure()", StringComparison.Ordinal)
+            && appCs.Contains("--render-recovered", StringComparison.Ordinal);
     }
 
     private static void TestThermalHoldFilter(Action<string, bool> check)
@@ -273,7 +274,7 @@ internal static class McpAndUxTests
         check("MCP: 单条状态读取异常返回 -32603 而不终止会话",
             stateFailureResp is not null && stateFailureResp.Contains("-32603", StringComparison.Ordinal));
 
-        string cfgJson = McpReadOnlyServer.BuildClientConfigJson(@"C:\Program Files\BrimPod\Island.App.exe");
+        string cfgJson = McpReadOnlyServer.BuildClientConfigJson(@"C:\Program Files\BrimPod\BrimPod.exe");
         var cfgNode = JsonNode.Parse(cfgJson);
         check("MCP: BuildClientConfigJson 生成合法 JSON 且参数为 --mcp",
             cfgNode?["mcpServers"]?["brimpod"]?["args"]?[0]?.GetValue<string>() == "--mcp");

@@ -515,12 +515,28 @@ public sealed class MacSettingsWindow : Window
         var copyMcpCfg = new Button { Content = I18n.T("复制 MCP 配置") };
         copyMcpCfg.Click += async (_, _) =>
         {
-            try { if (Clipboard is not null) await Clipboard.SetTextAsync(McpReadOnlyServer.BuildClientConfigJson(macExePath)); } catch { }
+            try
+            {
+                if (Clipboard is null) return;
+                await Clipboard.SetTextAsync(McpReadOnlyServer.BuildClientConfigJson(macExePath));
+                copyMcpCfg.Content = I18n.T("已复制") + " ✓";
+                await System.Threading.Tasks.Task.Delay(1500);
+                copyMcpCfg.Content = I18n.T("复制 MCP 配置");
+            }
+            catch { }
         };
         var copyMcpPrompt = new Button { Content = I18n.T("复制 AI 配置指令") };
         copyMcpPrompt.Click += async (_, _) =>
         {
-            try { if (Clipboard is not null) await Clipboard.SetTextAsync(McpReadOnlyServer.BuildAiSetupPrompt(macExePath, I18n.Current)); } catch { }
+            try
+            {
+                if (Clipboard is null) return;
+                await Clipboard.SetTextAsync(McpReadOnlyServer.BuildAiSetupPrompt(macExePath, I18n.Current));
+                copyMcpPrompt.Content = I18n.T("已复制") + " ✓";
+                await System.Threading.Tasks.Task.Delay(1500);
+                copyMcpPrompt.Content = I18n.T("复制 AI 配置指令");
+            }
+            catch { }
         };
         mcpBtns.Children.Add(copyMcpCfg);
         mcpBtns.Children.Add(copyMcpPrompt);

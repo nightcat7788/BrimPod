@@ -744,6 +744,7 @@ public static class I18n
         ["允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）"] = ("Allow local AI clients to read hardware & AI quota via --mcp (off by default)", "ローカル AI クライアントの読み取り専用 MCP 照会を許可（既定オフ）", "允許本機 AI 用戶端唯讀查詢硬體與 AI 額度（預設關閉）"),
         ["复制 MCP 配置"] = ("Copy MCP Config", "MCP 設定をコピー", "複製 MCP 設定"),
         ["复制 AI 配置指令"] = ("Copy AI Setup Prompt", "AI 向け設定指示をコピー", "複製 AI 設定指令"),
+        ["快捷接入"] = ("Quick Setup", "クイック接続", "快速存取"),
         ["已复制"] = ("Copied", "コピー済み", "已複製"),
         ["已暂停"] = ("Paused", "一時停止", "已暫停"),
         ["20%（默认）"] = ("20% (Default)", "20%（既定）", "20%（預設）"),

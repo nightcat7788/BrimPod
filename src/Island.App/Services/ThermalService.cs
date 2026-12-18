@@ -117,6 +117,10 @@ public sealed class ThermalService : IDisposable
                 try { _computer?.Close(); } catch { }
                 _computer = null;
                 _cachedSsdTemp = null;
+                _cpuHold.Reset();
+                _gpuHold.Reset();
+                _ssdHold.Reset();
+                _mbHold.Reset();
                 _sampleCount = 0;
                 if (EnsureComputerOpenLocked()) SampleCore();
             }

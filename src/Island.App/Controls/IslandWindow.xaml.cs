@@ -124,6 +124,7 @@ public partial class IslandWindow : Window
         Loaded += OnLoaded;
         Closed += OnClosed;
         PreviewKeyDown += OnPreviewKeyDown;
+        PreviewKeyUp += OnPreviewKeyUp;
         // 滚轮只挂一处：XAML 里 IslandCanvas.MouseWheel="OnMouseWheel"（冒泡阶段）已经挂了。
         // 这里再挂 PreviewMouseWheel（隧道阶段）的话，同一次滚轮先隧道再冒泡执行两遍，
         // 视图索引一次跳两格 —— 所以这里不能再挂。
@@ -454,6 +455,8 @@ public partial class IslandWindow : Window
         _aiQuota.Updated -= OnAiQuotaUpdated;
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }   // 解绑温度回调（服务长驻，不解绑会一直持有已关闭的窗口）
         islandCanvas.LostMouseCapture -= OnLostMouseCapture;
+        PreviewKeyDown -= OnPreviewKeyDown;
+        PreviewKeyUp -= OnPreviewKeyUp;
         islandCanvas.ToolTipOpening -= OnTempToolTipOpening;
         expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
         if (_renderingHooked)
@@ -1591,6 +1594,14 @@ public partial class IslandWindow : Window
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
     private Island.Core.Monitoring.McpHardwareStatus? _lastMcpHardware;
 
+    /// <summary>设置中心切换 MCP 开关后立即唤醒采样需求评估并落盘最新状态。</summary>
+    public void NotifyMcpChanged()
+    {
+        WakeAnimation();
+        if (_settings.McpEnabled)
+            MaybePersistMcpState(_snapshot, force: true);
+    }
+
     private void MaybePersistMcpState(MonitorSnapshot? s, bool force)
     {
         if (!_settings.McpEnabled || s is null) return;
@@ -2395,6 +2406,8 @@ public partial class IslandWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
+            expandedPanel.Monitor.InvalidateVisual();
         if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate))
         {
             CancelDockMove();
@@ -2429,6 +2442,12 @@ public partial class IslandWindow : Window
                 e.Handled = true;
             }
         }
+    }
+
+    private void OnPreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
+            expandedPanel.Monitor.InvalidateVisual();
     }
 
     private void OnFilesDrop(object sender, DragEventArgs e)

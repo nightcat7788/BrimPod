@@ -182,7 +182,8 @@ public partial class App : Application
         });
 
         // 渲染模式：必须在创建任何窗口之前定下来，所以紧跟在加载设置之后
-        Step("渲染模式", () => Services.RenderModeSetting.Apply(_settings));
+        _startedFromRenderRecovery = HasFlag(e.Args, RenderRecoveredFlag);
+        Step("渲染模式", () => Services.RenderModeSetting.Apply(_settings, forceSoftware: _startedFromRenderRecovery));
 
         // 剪贴板：接上"要排除的来源进程"设置项。
         // 此前 SetExcludedProcesses 全仓没有调用方 ⇒ 排除列表恒为空 ⇒
@@ -288,6 +289,8 @@ public partial class App : Application
     }
 
     private const int UceErrRenderThreadFailure = unchecked((int)0x88980406);
+    private const string RenderRecoveredFlag = "--render-recovered";
+    private bool _startedFromRenderRecovery;
     private int _renderRecoveryTriggered;
 
     internal static bool IsRenderThreadFailure(Exception? ex)
@@ -303,7 +306,12 @@ public partial class App : Application
     private void TryRecoverFromRenderThreadFailure()
     {
         if (_exiting || Interlocked.Exchange(ref _renderRecoveryTriggered, 1) != 0) return;
-        WriteLog($"[{DateTime.Now}] [自愈重启] 检测到 WPF 渲染线程故障 (0x88980406)，自动重启实例恢复界面与右键菜单。\n");
+        if (_startedFromRenderRecovery)
+        {
+            WriteLog($"[{DateTime.Now}] [自愈熔断] 已在软件渲染自愈实例中再次触发 0x88980406，停止继续重启以避免死循环。\n");
+            return;
+        }
+        WriteLog($"[{DateTime.Now}] [自愈重启] 检测到 WPF 渲染线程故障 (0x88980406)，以软件渲染自动重启恢复。\n");
         try
         {
             string? exe = Environment.ProcessPath;
@@ -311,7 +319,7 @@ public partial class App : Application
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
                 {
-                    Arguments = $"--restart-pid {Environment.ProcessId}",
+                    Arguments = $"--restart-pid {Environment.ProcessId} {RenderRecoveredFlag}",
                     UseShellExecute = false,
                 });
             }
@@ -507,6 +515,7 @@ public partial class App : Application
             AiQuota = _island?.AiQuota,
             AiSecrets = _island?.AiSecrets,
             ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
+            McpChanged = () => _island?.NotifyMcpChanged(),
             IsElevated = IsElevated(),
         }, initialPage);
         win.ShowDialog();

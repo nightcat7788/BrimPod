@@ -157,10 +157,14 @@ public static class DeviceService
         try
         {
             var list = new List<DeviceInfo>();
+            DeviceInfo? freshBuiltin = null;
             try
             {
                 if (SampleBuiltinBattery() is { } bat)
+                {
+                    freshBuiltin = bat;
                     list.Add(bat);
+                }
             }
             catch (Exception ex) { Log($"BuiltinBattery 异常：{ex.GetType().Name}: {ex.Message}"); }
 
@@ -201,17 +205,21 @@ public static class DeviceService
 
                 lock (_gate) _cachedWireless = wireless;
                 list.AddRange(wireless);
+
+                // 仅记录本轮实际扫描到的无线外设读数，绝不把未扫描轮次的 _cachedWireless 旧缓存伪造成新样本。
+                var wirelessNow = DateTimeOffset.UtcNow;
+                foreach (var device in wireless)
+                    BatteryHistoryService.Record(device.HistoryKey, device.Percent,
+                        device.Charging || device.PluggedIn, wirelessNow);
             }
             else
             {
                 lock (_gate) list.AddRange(_cachedWireless);
             }
 
-            // 只记录本轮真实读数；服务内部按设备节流并原子落盘，缺测设备不会生成伪样本。
-            var historyNow = DateTimeOffset.UtcNow;
-            foreach (var device in list)
-                BatteryHistoryService.Record(device.HistoryKey, device.Percent,
-                    device.Charging || device.PluggedIn, historyNow);
+            if (freshBuiltin is not null)
+                BatteryHistoryService.Record(freshBuiltin.HistoryKey, freshBuiltin.Percent,
+                    freshBuiltin.Charging || freshBuiltin.PluggedIn, DateTimeOffset.UtcNow);
 
             lock (_gate)
             {

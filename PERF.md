@@ -6,7 +6,7 @@
 
 ```powershell
 # 先退出正在运行的 BrimPod（单实例互斥），再分别对两个 exe 采样
-powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <Island.App.exe> -Label <名字>
+powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <BrimPod.exe> -Label <名字>
 ```
 
 - 预热 40 秒后连续采 9 个 10 秒窗口，输出 CPU 毫秒/秒（1000 = 占满一个逻辑核）的均值、最小值、最大值，以及最后时刻的工作集、私有内存、线程数和句柄数。

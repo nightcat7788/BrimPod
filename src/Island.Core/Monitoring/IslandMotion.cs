@@ -200,6 +200,22 @@ public static class DockDragPolicy
         => moveCandidate || moving || altHeld;
 
     /// <summary>
+    /// 按“当前窗口位置 + 本帧相对窗口指针偏移 - 起拖相对窗口指针偏移”推进窗口位置。
+    /// 必须基于当前窗口位置而非起拖原点累加，否则移动一帧后相对窗口指针归零会把窗口拉回原点导致剧烈闪动。
+    /// </summary>
+    public static (int X, int Y) StepWindowPosition(
+        int currentX, int currentY,
+        double pointerX, double pointerY,
+        double grabPointerX, double grabPointerY)
+    {
+        double dx = pointerX - grabPointerX;
+        double dy = pointerY - grabPointerY;
+        if (!double.IsFinite(dx)) dx = 0;
+        if (!double.IsFinite(dy)) dy = 0;
+        return (currentX + (int)Math.Round(dx), currentY + (int)Math.Round(dy));
+    }
+
+    /// <summary>
     /// 吸附到离本体中心最近的边缘，沿边比例限制在 2%–98%。
     /// marginX / marginY 传本体半宽 / 半高（可加留白）：只用来收紧沿边比例，让停靠后整条胶囊都在屏幕里；
     /// 选哪条边仍按实际松手位置判断。

@@ -55,6 +55,7 @@ public sealed class SettingsWindow : Window
         public AiQuotaEngine? AiQuota;
         public ISecretStore? AiSecrets;
         public Action ApplyAiQuotaConfig = () => { };
+        public Action McpChanged = () => { };
         public bool IsElevated = true;
     }
 
@@ -529,12 +530,14 @@ public sealed class SettingsWindow : Window
         _settings.BatteryAlertThreshold = 20;
         _settings.BatteryAlertTiered = true;
         _settings.BatteryHistoryEnabled = true;
+        _settings.McpEnabled = false;
         _settings.MonitorIntervalMs = 1000;
         _settings.PreferredNetwork = "";
         _settings.ClipboardExcludedProcesses = "";
         ClipboardService.SetExcludedProcesses("");
         BatteryHistoryService.SetEnabled(true);   // 和设置页的开关走同一个入口
         _settings.Save();
+        _host.McpChanged();
 
         _host.SetTheme("Dark");
         _host.SetLanguage("auto");
@@ -768,17 +771,27 @@ public sealed class SettingsWindow : Window
 
         var mcp = Card("本地 AI 访问（MCP 只读）");
         mcp.Add(ToggleRow("允许本地 AI 客户端只读查询硬件与 AI 额度（默认关闭）", _settings.McpEnabled,
-            v => { _settings.McpEnabled = v; _settings.RequestSave(); }));
+            v => { _settings.McpEnabled = v; _settings.RequestSave(); _host.McpChanged(); }));
         var mcpBtns = new StackPanel { Orientation = Orientation.Horizontal };
         string exePath = Environment.ProcessPath ?? "BrimPod.exe";
-        var copyCfgBtn = GhostLink("复制 MCP 配置", () =>
+        void FlashCopied(Border btn, string origKey)
         {
-            try { Clipboard.SetText(McpReadOnlyServer.BuildClientConfigJson(exePath)); } catch { }
+            if (btn.Child is not TextBlock tb) return;
+            tb.Text = I18n.T("已复制") + " ✓";
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+            t.Tick += (_, _) => { t.Stop(); tb.Text = I18n.T(origKey) + " ›"; };
+            t.Start();
+        }
+        Border? copyCfgBtn = null;
+        copyCfgBtn = GhostLink("复制 MCP 配置", () =>
+        {
+            try { Clipboard.SetText(McpReadOnlyServer.BuildClientConfigJson(exePath)); FlashCopied(copyCfgBtn!, "复制 MCP 配置"); } catch { }
         });
         copyCfgBtn.Margin = new Thickness(0, 0, 8, 0);
-        var copyPromptBtn = GhostLink("复制 AI 配置指令", () =>
+        Border? copyPromptBtn = null;
+        copyPromptBtn = GhostLink("复制 AI 配置指令", () =>
         {
-            try { Clipboard.SetText(McpReadOnlyServer.BuildAiSetupPrompt(exePath, I18n.Current)); } catch { }
+            try { Clipboard.SetText(McpReadOnlyServer.BuildAiSetupPrompt(exePath, I18n.Current)); FlashCopied(copyPromptBtn!, "复制 AI 配置指令"); } catch { }
         });
         mcpBtns.Children.Add(copyCfgBtn);
         mcpBtns.Children.Add(copyPromptBtn);

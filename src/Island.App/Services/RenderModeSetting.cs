@@ -9,9 +9,9 @@ namespace Island.App.Services;
 /// </summary>
 internal static class RenderModeSetting
 {
-    public static void Apply(Settings settings)
+    public static void Apply(Settings settings, bool forceSoftware = false)
     {
-        if (settings.SoftwareRender)
+        if (forceSoftware || settings.SoftwareRender)
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
     }
 }

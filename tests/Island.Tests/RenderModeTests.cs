@@ -20,5 +20,10 @@ internal static class RenderModeTests
         RenderModeSetting.Apply(new Settings { SoftwareRender = false });
         check("SoftwareRender=false 时保持 WPF 默认的硬件渲染",
             System.Windows.Media.RenderOptions.ProcessRenderMode == RenderMode.Default);
+
+        System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.Default;
+        RenderModeSetting.Apply(new Settings { SoftwareRender = false }, forceSoftware: true);
+        check("forceSoftware=true（渲染线程自愈重启）强制回退软件渲染",
+            System.Windows.Media.RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly);
     }
 }

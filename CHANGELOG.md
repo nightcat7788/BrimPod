@@ -2,6 +2,17 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.5.7]
+
+### 全仓代码审计修复与双端体验精修（Windows & macOS）
+- **macOS 拖动坐标修正**：`DockDragPolicy.StepWindowPosition` 改为相对当前窗口位置 `Position` 累加指针位移，彻底修复 macOS 上拖动整条胶囊时每帧向起拖原点回弹闪动的缺陷；同时收起态原地右键单击胶囊不再静默吞掉事件，直接打开设置中心。
+- **WPF 渲染线程自愈熔断与软渲回退**：`TryRecoverFromRenderThreadFailure` 自愈重启时附加 `--render-recovered` 参数强制该实例回退软件渲染（`RenderMode.SoftwareOnly`），若仍再触发 `0x88980406` 则熔断停止重启，杜绝显卡驱动异常环境下的无限重启循环。
+- **电源状态、电量历史与 MCP 采样精度修复**：
+  - Windows `SystemMonitor.ReadSystemBattery` 独立输出 `onExternalPower`（`ACLineStatus == 1`），插电满电（99%–100%）或开启电池养护上限时不再误判为放电中。
+  - `DeviceService` 仅在真实无线扫描周期记录无线外设电量历史，不再将 `_cachedWireless` 旧缓存伪造成新时间点落盘。
+  - Windows 设置页切换「本地 AI 访问（MCP 只读）」开关及恢复默认设置时立即唤醒后台采样并刷新 `mcp-state.json`；补齐 `"快捷接入"` 四语译文与双端复制按钮 `已复制 ✓` 反馈。
+- **监控细节与回归测试**：`ThermalService.NotifySystemResume()` 同步重置 4 路 3 秒温度防抖缓存；Windows 监控页监听左右 `Ctrl` 按下/松开即时刷新「已暂停」状态；新增拖动连续帧、软件渲染自愈与 `BrimPod.exe` 主路径回归断言（全量 **411 条**断言通过）。
+
 ## [1.5.6]
 
 ### Windows 右键菜单修复、渲染线程崩溃自愈与进程名统一为 `BrimPod.exe`

@@ -609,7 +609,7 @@ public sealed class SystemMonitor : IDisposable
         }
         string sysRoot = _sysRoot;
         _driveSpace.TryGetValue(sysRoot, out var sysSpace);
-        ReadSystemBattery(out double? battPct, out bool battCharging);
+        ReadSystemBattery(out double? battPct, out bool battCharging, out bool battOnExternalPower);
 
         var status = new ReadingStatus
         {
@@ -643,9 +643,9 @@ public sealed class SystemMonitor : IDisposable
             TopProcessesByMem = _topProcessesByMem,
             BatteryPercent = battPct,
             BatteryCharging = battCharging,
-            // Windows 的 battCharging 已含「接电源且未满」(ACLineStatus==1)，语义上涵盖「接外部电源」。
-            // 显式赋值，避免落到默认值 true 把低电告警静默禁用。
-            BatteryOnExternalPower = battCharging,
+            // 区分「正在充电」与「接外部电源 (ACLineStatus==1)」：插电满电（99%–100%）或开启充电上限时
+            // BatteryCharging 为 false，但仍处于外部供电，不能误判为放电中。
+            BatteryOnExternalPower = battOnExternalPower,
             DownloadSpeed = down,
             UploadSpeed = up,
             SessionDownload = _sessionDown,
@@ -893,10 +893,11 @@ public sealed class SystemMonitor : IDisposable
     [DllImport("kernel32.dll")]
     private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 
-    private static void ReadSystemBattery(out double? percent, out bool charging)
+    private static void ReadSystemBattery(out double? percent, out bool charging, out bool onExternalPower)
     {
         percent = null;
         charging = false;
+        onExternalPower = true;
         try
         {
             if (!GetSystemPowerStatus(out var sps)) return;
@@ -904,7 +905,8 @@ public sealed class SystemMonitor : IDisposable
             if (sps.BatteryLifePercent <= 100)
             {
                 percent = sps.BatteryLifePercent;
-                charging = (sps.BatteryFlag & 8) != 0 || (sps.ACLineStatus == 1 && sps.BatteryLifePercent < 99);
+                onExternalPower = sps.ACLineStatus == 1;
+                charging = (sps.BatteryFlag & 8) != 0 || (onExternalPower && sps.BatteryLifePercent < 99);
             }
         }
         catch { }

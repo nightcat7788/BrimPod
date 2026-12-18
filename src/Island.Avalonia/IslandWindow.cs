@@ -356,8 +356,12 @@ public sealed class IslandWindow : Window
             }
             if (_dockMoveCandidate)
             {
+                bool openSettings = e.InitialPressMouseButton == MouseButton.Right
+                    && !_expanded
+                    && _canvas.BodyRect.Contains(e.GetPosition(_canvas));
                 ResetCapsuleGesture();
                 e.Pointer.Capture(null);
+                if (openSettings) OpenSettingsWindow();
                 e.Handled = true;
                 return;
             }
@@ -1040,7 +1044,6 @@ public sealed class IslandWindow : Window
     private bool _dockMoveCandidate;
     private bool _dockMoving;
     private Point _dockGrabOffset;            // 指针相对本体中心的偏移（逻辑像素）：松手时本体中心落在指针减去它的地方
-    private PixelPoint _dockStartWindow;      // 起拖那一刻的窗口位置
     private Point _dockStartWindowPointer;    // 起拖那一刻指针相对窗口的位置
     private Screen? _dockScreen;              // 上次拖动停下的屏幕；null = 主屏
     private IPointer? _dockPointer;
@@ -1058,7 +1061,6 @@ public sealed class IslandWindow : Window
         // 拖动全程只用「窗口位置 + 指针相对窗口的位置」，两边都是逻辑像素（macOS 上 1 逻辑像素 = 1 点）。
         // 不用 PointToScreen：它交回来的坐标和 Window.Position 不保证是同一种单位，混用会让 Retina 上胶囊跑丢。
         _dockGrabOffset = pos - _canvas.BodyRect.Center;
-        _dockStartWindow = Position;
         _dockStartWindowPointer = windowPos;
         _dockMoving = true;
         _capsuleDragged = true;
@@ -1071,11 +1073,13 @@ public sealed class IslandWindow : Window
 
     private void MoveDockTo(Point windowPos)
     {
-        // 指针在屏幕上的位置 = 当时的窗口位置 + 指针相对窗口的位置。按它相对起拖那一刻的位移挪窗口，
-        // 抓取点就一直留在指针下面。
-        Position = new PixelPoint(
-            _dockStartWindow.X + (int)Math.Round(windowPos.X - _dockStartWindowPointer.X),
-            _dockStartWindow.Y + (int)Math.Round(windowPos.Y - _dockStartWindowPointer.Y));
+        // windowPos 相对当前 Position：必须基于当前 Position 累加位移，避免相对起拖原点重复回弹闪动。
+        var (nx, ny) = DockDragPolicy.StepWindowPosition(
+            Position.X, Position.Y,
+            windowPos.X, windowPos.Y,
+            _dockStartWindowPointer.X, _dockStartWindowPointer.Y);
+        if (nx != Position.X || ny != Position.Y)
+            Position = new PixelPoint(nx, ny);
     }
 
     private void ResetCapsuleGesture()
