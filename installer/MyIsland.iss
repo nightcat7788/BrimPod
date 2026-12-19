@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.5.9"
+#define MyAppVersion "1.6.0"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "BrimPod.exe"
 
@@ -82,8 +82,10 @@ Name: "adminautostart"; Description: "{cm:AdminAutoStart}"; Check: IsAdminInstal
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
 
 [Run]
-Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /setowner ""*S-1-5-32-544"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
-Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /setowner ""*S-1-5-32-544"" /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"" /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /setowner ""*S-1-5-32-544"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /reset /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-admin-autostart"; Flags: runhidden runascurrentuser waituntilterminated; Tasks: adminautostart
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode and WizardIsTaskSelected('adminautostart')
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: (not IsAdminInstallMode) or (not WizardIsTaskSelected('adminautostart'))

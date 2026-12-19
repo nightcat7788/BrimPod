@@ -2,6 +2,25 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.6.0]
+
+### 8 项新功能、深度安全/并发审计修复与低开销打磨（Windows & macOS）
+- **新增 8 项桌面交互与实用能力（独立 C# 实现）**：
+  - **截图中隐藏**（Windows `WDA_EXCLUDEFROMCAPTURE` + macOS `NSWindowSharingNone`），截图、录屏与屏幕共享时不入镜。
+  - **顶部胶囊避让窗口关闭按钮**：前景窗口贴顶/最大化时自动避开右上角控制按钮区，离开后自动归位。
+  - **全屏/最大化分开隐藏与 `.exe` 白名单**：支持按进程名白名单免隐藏/免缩条，收到告警或通知自动临时浮现胶囊。
+  - **应用内更新**：解析 Release 资产与 SHA-256，校验官方域名与重定向终址，支持下载进度、速度、取消以及立即重启/退出时更新（兼容 `Setup.exe` 与便携 ZIP）。
+  - **Windows 通知监听汇总**：基于 WinRT `UserNotificationListener`，支持按应用过滤、差集去重防重弹且不拦截系统横幅。
+  - **自动化自检 `--self-test`**：验证核心策略、任务栏检测安全与翻译解析，输出 `self-test.log` 与退出码。
+  - **划词翻译（默认关闭）**：拖选文字后光标旁浮出轻触发「译」按钮，默认走免费 MyMemory 接口，可选自定义 HTTPS OpenAI 兼容接口（API Key 加密存储）。
+  - **任务栏空隙吸附（零注入）**：纯 Win32 探测任务栏左右空隙，拖拽时显示实时高亮预览框，松手嵌入，空间不足自动退回同侧工作区。
+- **深度审计修复（安全、并发、单调时钟与资源泄漏）**：
+  - `StartupService` 补祖先目录 `Owner` 校验、`.deps.json`/`.runtimeconfig.json` ACL 校验与 `ReparsePoint` 栈遍历；`installer/MyIsland.iss` 全量改用 `{sys}\` 绝对路径、安全目录门禁与 `ExecAsOriginalUser` 降权清理。
+  - `ControlService` 与 `StartupService` 调用系统 `netsh.exe`/`schtasks.exe` 全路径；`AiQuotaEngine` 修复字典并发读取、秒/毫秒 SQL 筛选与 CLI 无界输出；`McpReadOnlyServer` 超大 `Content-Length` 立即中止防挂起；`SessionFileCache` 改为按完整换行字节偏移增量读取。
+  - macOS `Samplers` 全线改用单调 `Environment.TickCount64` 并扩大温度保持窗口至 `7.5s`；修复 `MediaService` 失败泄漏、`ThermalService` 唤醒误开与防重入、`WeatherService` `NaN` 坐标、`ClipboardService` 启动清空竞态与 WPF 混合 DPI 重置。
+- **性能与泄漏优化**：
+  - `PetFace` / `PetFaceAv` 冻结缓存心形/星芒与 Avalonia 嘴型几何体；`SettingsWindow` 复用 `_flashTimer` 并在关窗取消下载令牌；`ExpandedPanel` 复用冻结画刷；`TaskbarDockService` 新增 500ms 缓存并消除回退态每 2.5s `SetWindowPos` 抖动；全量单元测试增至 **459 条**全部通过。
+
 ## [1.5.9]
 
 ### 双端分层液态玻璃 UI、启动/CPU/GPU 深度提速与 67% 体积瘦身（Windows & macOS）
