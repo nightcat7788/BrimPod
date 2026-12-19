@@ -73,10 +73,25 @@ public static class ProcessRunner
         return written > 0 ? new string(dst, 0, written) : Encoding.UTF8.GetString(bytes);
     }
 
+    private const int MaxCapturedBytes = 1024 * 1024;
+
     private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
     {
         using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms).ConfigureAwait(false);
+        var buf = new byte[8192];
+        int remaining = MaxCapturedBytes;
+        while (true)
+        {
+            int n = await stream.ReadAsync(buf).ConfigureAwait(false);
+            if (n <= 0) break;
+            if (remaining > 0)
+            {
+                int take = Math.Min(n, remaining);
+                ms.Write(buf, 0, take);
+                remaining -= take;
+            }
+            // 超限后继续排空丢弃，避免子进程写满管道阻塞
+        }
         return ms.ToArray();
     }
 

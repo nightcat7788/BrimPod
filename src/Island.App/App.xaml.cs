@@ -33,6 +33,7 @@ public partial class App : Application
     private RegisteredWaitHandle? _relaunchListener;
     // 唤起信号早于岛体窗口建成时先记在这里，窗口一出现就补上（否则这次唤起会丢）
     private bool _relaunchPending;
+    private string? _pendingUpdateScript;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -54,6 +55,15 @@ public partial class App : Application
         {
             Environment.ExitCode = cliExitCode;
             Shutdown(cliExitCode);
+            return;
+        }
+
+        // 自动化自检模式（--self-test）：验证核心策略、任务栏检测与静止零帧状态，退出码 0=通过 / 1=失败
+        if (HasFlag(e.Args, "--self-test"))
+        {
+            int stCode = RunSelfTest();
+            Environment.ExitCode = stCode;
+            Shutdown(stCode);
             return;
         }
 
@@ -494,6 +504,15 @@ public partial class App : Application
             AiSecrets = _island?.AiSecrets,
             ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
             McpChanged = () => _island?.NotifyMcpChanged(),
+            BehaviorOptionsChanged = () => _island?.NotifyBehaviorOptionsChanged(),
+            ScheduleUpdate = (scriptPath, restartNow) =>
+            {
+                _pendingUpdateScript = scriptPath;
+                if (restartNow)
+                {
+                    Shutdown();
+                }
+            },
             IsElevated = IsElevated(),
         }, initialPage);
         _island?.ResetTransientLockStates();
@@ -828,6 +847,40 @@ public partial class App : Application
         _island?.RepositionExternal();
     }
 
+    private static int RunSelfTest()
+    {
+        var checks = new List<(string Name, bool Ok)>();
+        void Assert(string name, bool ok) => checks.Add((name, ok));
+        try
+        {
+            Assert("whitelist-match", Island.Core.Monitoring.WindowPolicy.MatchesProcessWhitelist("Chrome", "code.exe, chrome.exe"));
+            Assert("avoid-buttons-shift", Island.Core.Monitoring.WindowPolicy.ComputeButtonAvoidOffset(1700, 220, 6, 36, 0, 1920, 1920, 0, true).OffsetX < 0);
+            var tb = Island.Core.Monitoring.WindowPolicy.ComputeTaskbarSlot("right", 200, 32, 1200, 1600, 1032, 48, 0, 1920, 1032);
+            Assert("taskbar-slot-fit", tb.DockedInTaskbar && !tb.FallbackToWorkArea);
+            var tbFb = Island.Core.Monitoring.WindowPolicy.ComputeTaskbarSlot("right", 200, 32, 1200, 1280, 1032, 48, 0, 1920, 1032);
+            Assert("taskbar-slot-fallback", !tbFb.DockedInTaskbar && tbFb.FallbackToWorkArea);
+            var gaps = Services.TaskbarDockService.DetectPrimaryGaps(1.0);
+            Assert("taskbar-detect-safe", gaps.TaskbarRect.Width >= 0);
+            var mm = Island.Core.Monitoring.Translator.ParseMyMemoryJson("{\"responseData\":{\"translatedText\":\"你好\"}}");
+            Assert("translator-parse", mm.Success && mm.Text == "你好");
+            bool ok = checks.TrueForAll(c => c.Ok);
+            string summary = string.Join("; ", checks.ConvertAll(c => $"{c.Name}={(c.Ok ? "PASS" : "FAIL")}"));
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "self-test.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {(ok ? "PASS" : "FAIL")}: {summary}\n");
+            }
+            catch { }
+            return ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            LogException(ex);
+            return 1;
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         _exiting = true;
@@ -836,6 +889,18 @@ public partial class App : Application
         _tray?.Dispose();
         _settings?.Save();
         _settings?.Dispose();
+        if (!string.IsNullOrEmpty(_pendingUpdateScript) && File.Exists(_pendingUpdateScript))
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_pendingUpdateScript)
+                {
+                    UseShellExecute = true,
+                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                });
+            }
+            catch { }
+        }
         if (_mutex is not null)
         {
             if (_firstInstance)

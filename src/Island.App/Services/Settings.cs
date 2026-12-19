@@ -25,6 +25,27 @@ public sealed class Settings : IDisposable
     public string DisplayPreferences { get; set; } = "";
     public bool AlwaysOnTop { get; set; } = true;
     public bool HideFullscreen { get; set; } = true;
+    /// <summary>在截图、录屏与屏幕共享中隐藏灵动岛（Windows WDA_EXCLUDEFROMCAPTURE / macOS NSWindowSharingNone）。</summary>
+    public bool HideInScreenshots { get; set; } = false;
+    /// <summary>顶部收起态自动避让前台最大化/贴顶窗口右上角的控制按钮（关闭/最大化/最小化）。</summary>
+    public bool AvoidWindowButtons { get; set; } = true;
+    /// <summary>全屏隐藏白名单（逗号分隔的 .exe 进程名，命中时不隐藏）。</summary>
+    public string FullscreenWhitelist { get; set; } = "";
+    /// <summary>最大化缩成小黑条白名单（逗号分隔的 .exe 进程名，命中时不缩小）。</summary>
+    public string MaximizeWhitelist { get; set; } = "";
+    /// <summary>监听 Windows 系统通知并汇总到灵动岛浮条（不拦截系统横幅）。</summary>
+    public bool NotificationsEnabled { get; set; } = false;
+    /// <summary>通知监听应用过滤（留空=全部应用，否则逗号分隔应用名关键字）。</summary>
+    public string NotificationsAppFilter { get; set; } = "";
+    /// <summary>划词翻译开关（选中文字后在光标旁显示轻触发「译」按钮）。</summary>
+    public bool TranslateEnabled { get; set; } = false;
+    public string TranslateTargetLang { get; set; } = "zh-CN";
+    /// <summary>可选自定义 OpenAI 兼容 HTTPS 翻译接口地址（API Key 加密保存在系统凭据库）。</summary>
+    public string TranslateApiUrl { get; set; } = "";
+    /// <summary>允许将底部胶囊拖入任务栏左右空隙停靠（零注入，空间不足自动退回工作区）。</summary>
+    public bool TaskbarDockEnabled { get; set; } = true;
+    public bool TaskbarDocked { get; set; } = false;
+    public string TaskbarSide { get; set; } = "right";
     public string PetStyle { get; set; } = "classic";
     /// <summary>小形象配色主题：vivid（多彩默认，每款专属配色）/ accent（跟随主题色）/ sakura / ice / mint / amber / violet / coral / white。</summary>
     public string PetColor { get; set; } = "vivid";
@@ -276,6 +297,18 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(DisplayPreferences), out string dispPref)) DisplayPreferences = dispPref;
         if (TryReadField(root, nameof(AlwaysOnTop), out bool alwaysOnTop)) AlwaysOnTop = alwaysOnTop;
         if (TryReadField(root, nameof(HideFullscreen), out bool hideFullscreen)) HideFullscreen = hideFullscreen;
+        if (TryReadField(root, nameof(HideInScreenshots), out bool hideShot)) HideInScreenshots = hideShot;
+        if (TryReadField(root, nameof(AvoidWindowButtons), out bool avoidBtn)) AvoidWindowButtons = avoidBtn;
+        if (TryReadField(root, nameof(FullscreenWhitelist), out string fsWl)) FullscreenWhitelist = fsWl;
+        if (TryReadField(root, nameof(MaximizeWhitelist), out string maxWl)) MaximizeWhitelist = maxWl;
+        if (TryReadField(root, nameof(NotificationsEnabled), out bool notifOn)) NotificationsEnabled = notifOn;
+        if (TryReadField(root, nameof(NotificationsAppFilter), out string notifFilter)) NotificationsAppFilter = notifFilter;
+        if (TryReadField(root, nameof(TranslateEnabled), out bool transOn)) TranslateEnabled = transOn;
+        if (TryReadField(root, nameof(TranslateTargetLang), out string transLang)) TranslateTargetLang = transLang;
+        if (TryReadField(root, nameof(TranslateApiUrl), out string transUrl)) TranslateApiUrl = transUrl;
+        if (TryReadField(root, nameof(TaskbarDockEnabled), out bool tbOn)) TaskbarDockEnabled = tbOn;
+        if (TryReadField(root, nameof(TaskbarDocked), out bool tbDocked)) TaskbarDocked = tbDocked;
+        if (TryReadField(root, nameof(TaskbarSide), out string tbSide)) TaskbarSide = tbSide == "left" ? "left" : "right";
         if (TryReadField(root, nameof(PetStyle), out string petStyle)
             && PetStyleValues.Contains(petStyle)) PetStyle = petStyle;
         if (TryReadField(root, nameof(PetColor), out string petColor)

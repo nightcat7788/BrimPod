@@ -13,6 +13,8 @@ public sealed class PetFace
 {
     private static readonly Dictionary<uint, RadialGradientBrush> _glowBrushes = new();
     private static readonly Dictionary<(string Style, string MoodKey, int Scale20), StreamGeometry> _mouthGeos = new();
+    private static readonly Dictionary<int, StreamGeometry> _heartGeos = new();
+    private static readonly Dictionary<int, StreamGeometry> _sparkleGeos = new();
 
     private static RadialGradientBrush GlowBrush(Color glow)
     {
@@ -478,8 +480,7 @@ public sealed class PetFace
             if (m == "love" && morph > 0.05)
             {
                 double beat = Math.Pow(Math.Max(0, Math.Sin(now * 4.5)), 4) * 0.14 + Math.Pow(Math.Max(0, Math.Sin(now * 4.5 - 0.55)), 6) * 0.09;
-                var heart = HeartPath(rx, ry, 15 * s * (1 + beat) * (0.6 + 0.4 * morph));
-                dc.DrawGeometry(RenderKit.BrushOf(pink), null, heart);
+                DrawHeart(dc, RenderKit.BrushOf(pink), rx, ry, 15 * s * (1 + beat) * (0.6 + 0.4 * morph));
                 continue;
             }
             if (m == "squint" && morph > 0.05)
@@ -562,10 +563,10 @@ public sealed class PetFace
             {
                 double tw1 = 0.8 + 0.28 * Math.Sin(now * 9.0);
                 double tw2 = 0.8 + 0.28 * Math.Cos(now * 9.0);
-                dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(220 * alpha), 20, 20, 26)), null,
-                    SparklePath(rx + 1.4 * s, ry - 2.2 * s, 3.4 * s * tw1));
-                dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(200 * alpha), 20, 20, 26)), null,
-                    SparklePath(rx - 2.2 * s, ry + 3.0 * s, 1.7 * s * tw2));
+                DrawSparkle(dc, RenderKit.BrushOf(Color.FromArgb((byte)(220 * alpha), 20, 20, 26)),
+                    rx + 1.4 * s, ry - 2.2 * s, 3.4 * s * tw1);
+                DrawSparkle(dc, RenderKit.BrushOf(Color.FromArgb((byte)(200 * alpha), 20, 20, 26)),
+                    rx - 2.2 * s, ry + 3.0 * s, 1.7 * s * tw2);
             }
         }
 
@@ -647,8 +648,8 @@ public sealed class PetFace
                 double a = now * 4.5 + i * Math.PI;
                 double sx = midX + Math.Cos(a) * 10 * s;
                 double sy = topY + Math.Sin(a) * 2.2 * s;
-                dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(210 * alpha), 255, 224, 120)), null,
-                    SparklePath(sx, sy, 2.2 * s));
+                DrawSparkle(dc, RenderKit.BrushOf(Color.FromArgb((byte)(210 * alpha), 255, 224, 120)),
+                    sx, sy, 2.2 * s);
             }
         }
         else if (m == "love")
@@ -657,13 +658,13 @@ public sealed class PetFace
             double hx = rp.X + 9 * s + Math.Sin(now * 4) * 1.4 * s;
             double hy = rp.Y - 4 * s - t1 * 11 * s;
             var hc = Color.FromArgb((byte)(190 * alpha * (1 - t1)), pink.R, pink.G, pink.B);
-            dc.DrawGeometry(RenderKit.BrushOf(hc), null, HeartPath(hx, hy, (3.6 - 0.8 * t1) * s));
+            DrawHeart(dc, RenderKit.BrushOf(hc), hx, hy, (3.6 - 0.8 * t1) * s);
         }
         else if (m == "star")
         {
             double tw = 0.6 + 0.4 * Math.Sin(now * 8);
             var sc = Color.FromArgb((byte)(195 * alpha * tw), 255, 235, 145);
-            dc.DrawGeometry(RenderKit.BrushOf(sc), null, SparklePath(rp.X + 10 * s, rp.Y - 8 * s, 2.2 * s * tw));
+            DrawSparkle(dc, RenderKit.BrushOf(sc), rp.X + 10 * s, rp.Y - 8 * s, 2.2 * s * tw);
         }
     }
 
@@ -804,12 +805,12 @@ public sealed class PetFace
             else if (mood == "love")
             {
                 double beat = Math.Pow(Math.Max(0, Math.Sin(now * 4.5)), 4) * 0.14;
-                dc.DrawGeometry(RenderKit.BrushOf(pink), null, HeartPath(rx, ry, 5.2 * s * (1 + beat)));
+                DrawHeart(dc, RenderKit.BrushOf(pink), rx, ry, 5.2 * s * (1 + beat));
             }
             else if (mood == "star")
             {
                 double tw = 0.85 + 0.25 * Math.Sin(now * 9.0);
-                dc.DrawGeometry(RenderKit.BrushOf(darkInk), null, SparklePath(rx, ry, 2.8 * s * tw));
+                DrawSparkle(dc, RenderKit.BrushOf(darkInk), rx, ry, 2.8 * s * tw);
             }
             else if (mood == "squint")
             {
@@ -853,32 +854,49 @@ public sealed class PetFace
         DrawContextEffects(dc, firstEye, new Point(lastEye.X + 4 * s, lastEye.Y), s, alpha, bodyColor, pink, mood, now);
     }
 
-    private static StreamGeometry HeartPath(double cx, double cy, double size)
+    private static void DrawHeart(DrawingContext dc, Brush brush, double cx, double cy, double size)
     {
-        var g = new StreamGeometry();
-        double w = size;
-        using (var c = g.Open())
+        int q = Math.Max(1, (int)Math.Round(size * 4));
+        if (!_heartGeos.TryGetValue(q, out var g))
         {
-            c.BeginFigure(new Point(cx, cy + w * 0.42), true, true);
-            c.BezierTo(new Point(cx - w * 0.9, cy - w * 0.05), new Point(cx - w * 0.45, cy - w * 0.75), new Point(cx, cy - w * 0.28), true, false);
-            c.BezierTo(new Point(cx + w * 0.45, cy - w * 0.75), new Point(cx + w * 0.9, cy - w * 0.05), new Point(cx, cy + w * 0.42), true, false);
+            if (_heartGeos.Count > 64) _heartGeos.Clear();
+            double w = q * 0.25;
+            g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(new Point(0, w * 0.42), true, true);
+                c.BezierTo(new Point(-w * 0.9, -w * 0.05), new Point(-w * 0.45, -w * 0.75), new Point(0, -w * 0.28), true, false);
+                c.BezierTo(new Point(w * 0.45, -w * 0.75), new Point(w * 0.9, -w * 0.05), new Point(0, w * 0.42), true, false);
+            }
+            g.Freeze();
+            _heartGeos[q] = g;
         }
-        g.Freeze();
-        return g;
+        dc.PushTransform(RenderKit.TranslateOf(cx, cy));
+        dc.DrawGeometry(brush, null, g);
+        dc.Pop();
     }
 
-    private static StreamGeometry SparklePath(double cx, double cy, double r)
+    private static void DrawSparkle(DrawingContext dc, Brush brush, double cx, double cy, double r)
     {
-        var g = new StreamGeometry();
-        using (var c = g.Open())
+        int q = Math.Max(1, (int)Math.Round(r * 4));
+        if (!_sparkleGeos.TryGetValue(q, out var g))
         {
-            c.BeginFigure(new Point(cx, cy - r), true, true);
-            c.QuadraticBezierTo(new Point(cx, cy), new Point(cx + r, cy), true, false);
-            c.QuadraticBezierTo(new Point(cx, cy), new Point(cx, cy + r), true, false);
-            c.QuadraticBezierTo(new Point(cx, cy), new Point(cx - r, cy), true, false);
-            c.QuadraticBezierTo(new Point(cx, cy), new Point(cx, cy - r), true, false);
+            if (_sparkleGeos.Count > 64) _sparkleGeos.Clear();
+            double qr = q * 0.25;
+            g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(new Point(0, -qr), true, true);
+                c.QuadraticBezierTo(new Point(0, 0), new Point(qr, 0), true, false);
+                c.QuadraticBezierTo(new Point(0, 0), new Point(0, qr), true, false);
+                c.QuadraticBezierTo(new Point(0, 0), new Point(-qr, 0), true, false);
+                c.QuadraticBezierTo(new Point(0, 0), new Point(0, -qr), true, false);
+            }
+            g.Freeze();
+            _sparkleGeos[q] = g;
         }
-        g.Freeze();
-        return g;
+        dc.PushTransform(RenderKit.TranslateOf(cx, cy));
+        dc.DrawGeometry(brush, null, g);
+        dc.Pop();
     }
 }

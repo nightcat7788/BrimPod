@@ -710,7 +710,7 @@ public partial class ExpandedPanel : UserControl
                     Margin = new Thickness(0, 0, 4, 0), FontSize = 9.5,
                     Foreground = active ? fg : dim,
                     Background = active && accent is not null
-                        ? new SolidColorBrush(accent.Color) { Opacity = 0.25 }
+                        ? RenderKit.Faint(accent.Color, 0.25)
                         : Brushes.Transparent,
                     Style = (Style)FindResource("FlatBtn"),
                 };
@@ -799,11 +799,11 @@ public partial class ExpandedPanel : UserControl
             if (open)
             {
                 Slider? rSl = null, gSl = null, bSl = null;
-                stack.Children.Add(BuildDisplaySliderRow("红增益", scr.Red ?? 100, new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), dim, out rSl,
+                stack.Children.Add(BuildDisplaySliderRow("红增益", scr.Red ?? 100, RenderKit.BrushOf(Color.FromRgb(0xFF, 0x6B, 0x6B)), dim, out rSl,
                     pct => ControlService.QueueDisplayWrite(scr.Key, ControlService.DisplayControlKind.Red, pct)));
-                stack.Children.Add(BuildDisplaySliderRow("绿增益", scr.Green ?? 100, new SolidColorBrush(Color.FromRgb(0x5A, 0xD1, 0x5A)), dim, out gSl,
+                stack.Children.Add(BuildDisplaySliderRow("绿增益", scr.Green ?? 100, RenderKit.BrushOf(Color.FromRgb(0x5A, 0xD1, 0x5A)), dim, out gSl,
                     pct => ControlService.QueueDisplayWrite(scr.Key, ControlService.DisplayControlKind.Green, pct)));
-                stack.Children.Add(BuildDisplaySliderRow("蓝增益", scr.Blue ?? 100, new SolidColorBrush(Color.FromRgb(0x6B, 0x9C, 0xFF)), dim, out bSl,
+                stack.Children.Add(BuildDisplaySliderRow("蓝增益", scr.Blue ?? 100, RenderKit.BrushOf(Color.FromRgb(0x6B, 0x9C, 0xFF)), dim, out bSl,
                     pct => ControlService.QueueDisplayWrite(scr.Key, ControlService.DisplayControlKind.Blue, pct)));
 
                 var actionRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 2) };

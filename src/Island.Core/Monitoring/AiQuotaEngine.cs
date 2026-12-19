@@ -1680,9 +1680,9 @@ public sealed class AiQuotaEngine : IDisposable
             if (!p.Start()) return null;
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs);
-            // 并发排空 stdout 与 stderr，防止 stderr 写满管道引发死锁
-            var outTask = p.StandardOutput.ReadToEndAsync(cts.Token);
-            var errTask = p.StandardError.ReadToEndAsync(cts.Token);
+            // 并发排空 stdout 与 stderr，防止 stderr 写满管道引发死锁；输出上限 1 MiB 防异常子进程撑爆内存
+            var outTask = ReadBoundedTextAsync(p.StandardOutput, 1024 * 1024, cts.Token);
+            var errTask = ReadBoundedTextAsync(p.StandardError, 64 * 1024, cts.Token);
             await Task.WhenAll(outTask, errTask).ConfigureAwait(false);
             await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             return outTask.Result;
@@ -1699,6 +1699,21 @@ public sealed class AiQuotaEngine : IDisposable
         {
             p?.Dispose();
         }
+    }
+
+    private static async Task<string> ReadBoundedTextAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buf = new char[4096];
+        while (true)
+        {
+            int n = await reader.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+            if (n <= 0) break;
+            int remaining = maxChars - sb.Length;
+            if (remaining > 0) sb.Append(buf, 0, Math.Min(n, remaining));
+            // 超限后继续排空丢弃，避免子进程写满管道死锁
+        }
+        return sb.ToString();
     }
 
     private static QuotaColumnSnapshot MakeEmptySnapshot(QuotaColumnConfig col, bool isLoading)

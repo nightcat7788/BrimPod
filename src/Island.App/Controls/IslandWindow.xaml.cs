@@ -333,6 +333,7 @@ public partial class IslandWindow : Window
         long style = ex.ToInt64() | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(style));
         Topmost = _settings.AlwaysOnTop;
+        ApplyScreenshotAffinity();
         System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.AddHook(OnWndProc);
         RegisterHotKey(hwnd, HotkeyToggleId, MOD_CTRL | MOD_ALT, 0x20 /* VK_SPACE：展开/收起 */);
         RegisterHotKey(hwnd, HotkeyViewId, MOD_CTRL | MOD_ALT, 0x44 /* VK_D：切换收起样式 */);
@@ -497,7 +498,83 @@ public partial class IslandWindow : Window
         _frame.Start();
         SyncPointerTrackState();
         _fullscreenCheck.Start();
+        InitOptionalAssistantServices();
     }
+
+    private void InitOptionalAssistantServices()
+    {
+        _notifications.NotificationReceived += OnSystemNotificationReceived;
+        _notifications.Configure(_settings.NotificationsEnabled, _settings.NotificationsAppFilter);
+        _translator = new Services.SelectionTranslateService(
+            Dispatcher,
+            () => _settings,
+            () => _aiSecrets.Get("translate_api_key"));
+        _translator.Translated += OnSelectionTranslated;
+        _translator.SetEnabled(_settings.TranslateEnabled);
+    }
+
+    private void OnSystemNotificationReceived(Services.ToastDigest toast)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_expanded || !IsLoaded) return;
+            ShowLiveActivity(new ActivityView
+            {
+                Kind = "quota",
+                Label = toast.AppName,
+                Subtitle = string.IsNullOrEmpty(toast.Body) ? toast.Title : $"{toast.Title} · {toast.Body}",
+                RequiredWidth = 300,
+                Until = DateTime.Now.AddSeconds(4.2),
+            });
+        }));
+    }
+
+    private void OnSelectionTranslated(string sourceText, Island.Core.Monitoring.TranslationResult res)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+        {
+            if (!IsLoaded) return;
+            string sub = res.Success ? res.Text : (res.Error ?? "翻译失败");
+            ShowLiveActivity(new ActivityView
+            {
+                Kind = "music",
+                Label = res.Success ? $"译文 ({res.SourceLabel})" : "翻译提示",
+                Subtitle = sub,
+                RequiredWidth = Math.Clamp(160 + sub.Length * 9, 260, 440),
+                Until = DateTime.Now.AddSeconds(6.0),
+            });
+        }));
+    }
+
+    /// <summary>应用截图/录屏隐藏亲和性（Windows WDA_EXCLUDEFROMCAPTURE）。</summary>
+    public void ApplyScreenshotAffinity()
+    {
+        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            SetWindowDisplayAffinity(hwnd, _settings.HideInScreenshots ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+        }
+        catch { }
+    }
+
+    /// <summary>设置中心修改行为选项（避让按钮、白名单、通知、翻译、任务栏吸附、截图中隐藏）后立即生效。</summary>
+    public void NotifyBehaviorOptionsChanged()
+    {
+        ApplyScreenshotAffinity();
+        _notifications.Configure(_settings.NotificationsEnabled, _settings.NotificationsAppFilter);
+        _translator?.SetEnabled(_settings.TranslateEnabled);
+        if (!_settings.TaskbarDockEnabled && _settings.TaskbarDocked)
+        {
+            _settings.TaskbarDocked = false;
+            _settings.RequestSave();
+        }
+        UpdateFullscreenHidden();
+        PositionOnEdge();
+    }
+
+    /// <summary>供 --self-test 验收：是否处于完全静止零帧状态。</summary>
+    public bool IsIdleZeroFrame => !_renderingHooked && _open.AtRest && _bodyW.AtRest && _bodyH.AtRest;
 
     private void OnClosed(object? sender, EventArgs e)
     {
@@ -535,6 +612,16 @@ public partial class IslandWindow : Window
             CompositionTarget.Rendering -= OnCompositionRendering;
             _renderingHooked = false;
         }
+        _notifications.NotificationReceived -= OnSystemNotificationReceived;
+        _notifications.Dispose();
+        if (_translator is not null)
+        {
+            _translator.Translated -= OnSelectionTranslated;
+            _translator.Dispose();
+            _translator = null;
+        }
+        _taskbarPreviewWin?.Close();
+        _taskbarPreviewWin = null;
         Services.ClipboardService.Detach();   // 摘掉剪贴板监听（窗口关了就不该再记录）
         Services.DeviceService.Stop();        // 停掉设备电量轮询（不随窗口常驻）
         StopMonitor();
@@ -1090,6 +1177,28 @@ public partial class IslandWindow : Window
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         double topPad = !_indicatorMode && (!_settings.DecorNotch || _expanded) ? 6 : 0;
         // ox/oy：副屏在主屏左侧/上方时，虚拟桌面原点不是 (0,0)；不带上就会贴到主屏那一侧
+        // 底部任务栏左右空隙停靠：空间不足自动退回同侧工作区，空隙恢复后自动回填
+        if (!_expanded && !_indicatorMode && _settings.Edge == "bottom" && _settings.TaskbarDockEnabled && _settings.TaskbarDocked)
+        {
+            var gaps = Services.TaskbarDockService.DetectPrimaryGaps(DpiScale);
+            if (gaps.HasTaskbar && _screenDip is { } scr)
+            {
+                var gap = string.Equals(_settings.TaskbarSide, "left", StringComparison.OrdinalIgnoreCase)
+                    ? gaps.LeftGap
+                    : gaps.RightGap;
+                var slot = Island.Core.Monitoring.WindowPolicy.ComputeTaskbarSlot(
+                    _settings.TaskbarSide,
+                    bodyW, bodyH,
+                    gap.IsEmpty ? 0 : gap.Left,
+                    gap.IsEmpty ? 0 : gap.Right,
+                    gaps.TaskbarRect.Top, gaps.TaskbarRect.Height,
+                    scr.Work.Left, scr.Work.Right, scr.Work.Bottom);
+                _lastTaskbarDockedPos = slot.DockedInTaskbar;
+                return RenderKit.SafeRect(slot.Left, slot.Top, bodyW, bodyH);
+            }
+        }
+        _lastTaskbarDockedPos = false;
+
         Rect rect = _settings.Edge switch
         {
             "bottom" => RenderKit.SafeRect(ox + sw * t - bodyW / 2, oy + sh - bodyH - topPad, bodyW, bodyH),
@@ -1097,7 +1206,19 @@ public partial class IslandWindow : Window
             "right"  => RenderKit.SafeRect(ox + sw - bodyW - topPad, oy + sh * t - bodyH / 2, bodyW, bodyH),
             _        => RenderKit.SafeRect(ox + sw * t - bodyW / 2, oy + topPad, bodyW, bodyH),
         };
-        return KeepOutOfTaskbar(rect, topPad);
+        rect = KeepOutOfTaskbar(rect, topPad);
+
+        // 顶部收起态自动避让前景窗口右上角控制按钮（关闭/最大化/最小化）
+        if (!_expanded && !_indicatorMode && _settings.Edge == "top" && _settings.AvoidWindowButtons && _lastFgNearTop)
+        {
+            var work = _screenDip?.Work ?? new Rect(ox, oy, sw, sh);
+            var avoid = Island.Core.Monitoring.WindowPolicy.ComputeButtonAvoidOffset(
+                rect.X, rect.Width, rect.Y, rect.Height,
+                work.Left, work.Right, _lastFgRightDip, _lastFgTopDip, true);
+            if (Math.Abs(avoid.OffsetX) > 0.5 || Math.Abs(avoid.OffsetY) > 0.5)
+                rect = RenderKit.SafeRect(rect.X + avoid.OffsetX, rect.Y + avoid.OffsetY, rect.Width, rect.Height);
+        }
+        return rect;
     }
 
     /// <summary>
@@ -1744,6 +1865,14 @@ public partial class IslandWindow : Window
     // 告警判定与防抖状态已抽到 Island.Core.AlertEvaluator（2026-12-08），与 macOS 版共用同一份语义。
     private readonly Island.Core.Monitoring.AlertEvaluator _alerts = new();
     private readonly List<Island.Core.Monitoring.McpAlertRecord> _mcpAlerts = new(Island.Core.Monitoring.McpStateStore.MaxAlerts + 2);
+    private readonly Services.NotificationListenerService _notifications = new();
+    private Services.SelectionTranslateService? _translator;
+    private bool _lastFgNearTop;
+    private double _lastFgRightDip;
+    private double _lastFgTopDip;
+    private bool _lastAvoidActive;
+    private bool _lastTaskbarDockedPos;
+    private Window? _taskbarPreviewWin;
     private DateTime _lastMcpSaveUtc = DateTime.MinValue;
     private Island.Core.Monitoring.McpHardwareStatus? _lastMcpHardware;
 
@@ -1843,6 +1972,9 @@ public partial class IslandWindow : Window
     {
         islandCanvas.Activity = act;
         _wasActivityActive = true;
+        // 若当前因最大化缩成小黑条或自动隐藏，收到低电/高温/通知提醒时自动浮现胶囊展示
+        if (_indicatorMode) SetIndicator(false);
+        if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
         if (!_expanded)
         {
             _lastAutoW = -1;
@@ -2151,7 +2283,11 @@ public partial class IslandWindow : Window
             return;
         }
         var ctx = ForegroundDetector.Detect();
-        if (_settings.HideFullscreen && ctx.IsDistracting)
+        bool fsWhitelisted = Island.Core.Monitoring.WindowPolicy.MatchesProcessWhitelist(ctx.ProcessName, _settings.FullscreenWhitelist);
+        bool maxWhitelisted = Island.Core.Monitoring.WindowPolicy.MatchesProcessWhitelist(ctx.ProcessName, _settings.MaximizeWhitelist);
+        bool activityShowing = islandCanvas.Activity is { } a && DateTime.Now < a.Until;
+
+        if (_settings.HideFullscreen && ctx.IsDistracting && !fsWhitelisted && !activityShowing)
         {
             if (_expanded) SetExpanded(false);
             if (Visibility != Visibility.Hidden) Visibility = Visibility.Hidden;
@@ -2159,8 +2295,40 @@ public partial class IslandWindow : Window
             return;
         }
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
-        // 前台窗口最大化时缩成指示条（BrimDeck 同款）；展开中不缩
-        SetIndicator(_settings.IndicatorOnMaximize && !_expanded && ctx.Kind == ForegroundKind.Maximized);
+
+        // 更新前景贴顶窗口右上角按钮区（供顶部胶囊避让关闭按钮使用，零每帧 Win32 调用）
+        bool nearTop = false;
+        double fgRightDip = 0, fgTopDip = 0;
+        if (_settings.AvoidWindowButtons && ctx.Handle != IntPtr.Zero && ctx.Kind is ForegroundKind.Maximized or ForegroundKind.Other)
+        {
+            double scale = Math.Max(0.5, DpiScale);
+            if (GetWindowRect(ctx.Handle, out RECT fr))
+            {
+                double workTop = _screenDip?.Work.Top ?? 0;
+                fgTopDip = fr.Top / scale;
+                fgRightDip = fr.Right / scale;
+                nearTop = fgTopDip <= workTop + 18 && fr.Right > fr.Left + 200;
+            }
+        }
+        bool avoidChanged = nearTop != _lastFgNearTop
+            || (nearTop && (Math.Abs(fgRightDip - _lastFgRightDip) > 4 || Math.Abs(fgTopDip - _lastFgTopDip) > 4));
+        _lastFgNearTop = nearTop;
+        _lastFgRightDip = fgRightDip;
+        _lastFgTopDip = fgTopDip;
+
+        // 前台窗口最大化时缩成指示条（命中最大化白名单或正在弹出提醒时保持展开胶囊）
+        SetIndicator(_settings.IndicatorOnMaximize && !_expanded && ctx.Kind == ForegroundKind.Maximized && !maxWhitelisted && !activityShowing);
+
+        if ((avoidChanged || (_settings.TaskbarDocked && !_lastTaskbarDockedPos)) && !_expanded && !_dockMoving)
+        {
+            _lastAvoidActive = nearTop;
+            PositionOnEdge();
+        }
+        else if (_lastAvoidActive && !nearTop && !_expanded && !_dockMoving)
+        {
+            _lastAvoidActive = false;
+            PositionOnEdge();
+        }
         var nextWin = (ctx.ProcessName, ctx.Title);
         if (islandCanvas.ActiveWindow != nextWin)
         {
@@ -2571,6 +2739,78 @@ public partial class IslandWindow : Window
         double bh = _bodyRect.Height > 0 ? _bodyRect.Height : _bodyH.Value;
         _bodyRect = RenderKit.SafeRect(centerPhysX / scale - bw / 2.0, centerPhysY / scale - bh / 2.0, bw, bh);
         islandCanvas.BodyRect = RenderKit.SafeRect(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, bw, bh);
+
+        UpdateTaskbarDropPreview(new Point(curPhys.X / scale, curPhys.Y / scale), scale, bw, bh);
+    }
+
+    private void UpdateTaskbarDropPreview(Point cursorDip, double scale, double bw, double bh)
+    {
+        if (!_settings.TaskbarDockEnabled)
+        {
+            HideTaskbarDropPreview();
+            return;
+        }
+        string? side = Services.TaskbarDockService.HitTestSide(cursorDip, scale, out var gaps);
+        if (side is null || !gaps.HasTaskbar)
+        {
+            HideTaskbarDropPreview();
+            return;
+        }
+        var gap = side == "left" ? gaps.LeftGap : gaps.RightGap;
+        var work = _screenDip?.Work ?? new Rect(0, 0, SystemParameters.PrimaryScreenWidth, gaps.TaskbarRect.Top);
+        var slot = Island.Core.Monitoring.WindowPolicy.ComputeTaskbarSlot(
+            side, bw, bh,
+            gap.IsEmpty ? 0 : gap.Left,
+            gap.IsEmpty ? 0 : gap.Right,
+            gaps.TaskbarRect.Top, gaps.TaskbarRect.Height,
+            work.Left, work.Right, work.Bottom);
+
+        if (_taskbarPreviewWin is null)
+        {
+            _taskbarPreviewWin = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                Topmost = true,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                IsHitTestVisible = false,
+                ResizeMode = ResizeMode.NoResize,
+                Content = new System.Windows.Controls.Border
+                {
+                    CornerRadius = new CornerRadius(14),
+                    BorderThickness = new Thickness(1.5),
+                    Background = RenderKit.Faint(_palette.Accent, slot.DockedInTaskbar ? 0.24 : 0.14),
+                    BorderBrush = RenderKit.Faint(_palette.Accent, 0.85),
+                },
+            };
+        }
+        if (_taskbarPreviewWin.Content is System.Windows.Controls.Border border)
+        {
+            var tint = slot.DockedInTaskbar ? _palette.Accent : _palette.Warning;
+            border.Background = RenderKit.Faint(tint, slot.DockedInTaskbar ? 0.24 : 0.16);
+            border.BorderBrush = RenderKit.Faint(tint, 0.88);
+            border.CornerRadius = new CornerRadius(Math.Min(16, bh / 2));
+        }
+        _taskbarPreviewWin.Left = slot.Left;
+        _taskbarPreviewWin.Top = slot.Top;
+        _taskbarPreviewWin.Width = bw;
+        _taskbarPreviewWin.Height = bh;
+        if (!_taskbarPreviewWin.IsVisible)
+        {
+            _taskbarPreviewWin.Show();
+            if (_settings.HideInScreenshots)
+            {
+                IntPtr ph = new System.Windows.Interop.WindowInteropHelper(_taskbarPreviewWin).Handle;
+                if (ph != IntPtr.Zero) { try { SetWindowDisplayAffinity(ph, WDA_EXCLUDEFROMCAPTURE); } catch { } }
+            }
+        }
+    }
+
+    private void HideTaskbarDropPreview()
+    {
+        if (_taskbarPreviewWin is { IsVisible: true }) _taskbarPreviewWin.Hide();
     }
 
     private void ResetMouseGesture()
@@ -2579,6 +2819,7 @@ public partial class IslandWindow : Window
         _dockMoveCandidate = false;
         _dockMoving = false;
         _dockGrabOffset = default;
+        HideTaskbarDropPreview();
         if (islandCanvas.IsMouseCaptured) islandCanvas.ReleaseMouseCapture();
     }
 
@@ -2593,12 +2834,25 @@ public partial class IslandWindow : Window
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         double scale = Math.Max(0.1, DpiScale);
         var pointerDip = new Point(curPhys.X / scale, curPhys.Y / scale);
-        var placement = DockDragPolicy.SnapToNearestEdge(
-            pointerDip.X - _dockGrabOffset.X, pointerDip.Y - _dockGrabOffset.Y,
-            ox, oy, sw, sh,
-            _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
-        _settings.Edge = placement.Edge;
-        _settings.PosAlongEdge = placement.PosAlongEdge;
+        string? tbSide = _settings.TaskbarDockEnabled
+            ? Services.TaskbarDockService.HitTestSide(pointerDip, scale, out _)
+            : null;
+        if (tbSide is not null)
+        {
+            _settings.Edge = "bottom";
+            _settings.TaskbarDocked = true;
+            _settings.TaskbarSide = tbSide;
+        }
+        else
+        {
+            var placement = DockDragPolicy.SnapToNearestEdge(
+                pointerDip.X - _dockGrabOffset.X, pointerDip.Y - _dockGrabOffset.Y,
+                ox, oy, sw, sh,
+                _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
+            _settings.Edge = placement.Edge;
+            _settings.PosAlongEdge = placement.PosAlongEdge;
+            _settings.TaskbarDocked = false;
+        }
         _settings.RequestSave();
         ResetMouseGesture();
         _squash.To(1, 240, 0.6);

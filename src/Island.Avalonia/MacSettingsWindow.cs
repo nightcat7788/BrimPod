@@ -39,6 +39,7 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetWeatherCity = _ => { };
         public Action<bool> SetAlwaysOnTop = _ => { };
         public Action<bool> SetHideFullscreen = _ => { };
+        public Action<bool> SetHideInScreenshots = _ => { };
         public Action<bool> SetClickThrough = _ => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
         public Action McpChanged = () => { };
@@ -274,6 +275,7 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("信息胶囊展示时长", infoDurCombo));
         behavior.Children.Add(Row("常驻置顶", Switch(settings.AlwaysOnTop, host.SetAlwaysOnTop)));
         behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
+        behavior.Children.Add(Row("截图中隐藏（防截图/录屏入镜）", Switch(settings.HideInScreenshots, host.SetHideInScreenshots)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
         behavior.Children.Add(Row("监控刷新间隔", Combo(MonitorIntervals, settings.MonitorIntervalMs.ToString(),
             v => { if (int.TryParse(v, out int ms)) host.SetMonitorInterval(ms); })));

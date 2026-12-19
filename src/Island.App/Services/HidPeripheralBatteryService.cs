@@ -246,7 +246,23 @@ internal static class HidPeripheralBatteryService
                 }
         }
 
+        if (_backoff.Count > 64) PruneBackoff(candidates);
         return results;
+    }
+
+    private static void PruneBackoff(HidCandidate[] liveCandidates)
+    {
+        var livePaths = new HashSet<string>(liveCandidates.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var c in liveCandidates) livePaths.Add(c.Path);
+        List<string>? stale = null;
+        var now = DateTime.UtcNow;
+        foreach (var kv in _backoff)
+        {
+            if (!livePaths.Contains(kv.Key) && now >= kv.Value.BackoffUntil)
+                (stale ??= new List<string>()).Add(kv.Key);
+        }
+        if (stale is null) return;
+        foreach (string k in stale) _backoff.Remove(k);
     }
 
     private static string FormatSubtitle(HidBatteryReading r)

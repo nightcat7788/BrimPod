@@ -1866,6 +1866,7 @@ public sealed class IslandWindow : Window
     private bool _clickThrough = false;
     /// <summary>全屏时自动隐藏。</summary>
     private bool _hideFullscreen = true;
+    private bool _hideInScreenshots = false;
 
     private readonly HotKeyClient _hotKeys = new(action => Dispatcher.UIThread.Post(action));
 
@@ -1953,6 +1954,7 @@ public sealed class IslandWindow : Window
             _alwaysOnTop = st.AlwaysOnTop;
             _clickThrough = st.ClickThrough;
             _hideFullscreen = st.HideFullscreen;
+            _hideInScreenshots = st.HideInScreenshots;
             _canvas.DecorNotch = st.DecorNotch;
             _canvas.DecorLetters = st.DecorLetters;
             _canvas.ComboNumericHero = st.ComboNumericHero;
@@ -2084,6 +2086,7 @@ public sealed class IslandWindow : Window
                     MacInterop.SetWindowLevel(h, MacInterop.NsNormalWindowLevel, 0);
                     Console.Error.WriteLine("[mac] window level -> normal(0)");
                 }
+                MacInterop.SetWindowSharingType(h, _hideInScreenshots);
             }
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] alwaysOnTop: {ex.Message}"); }
@@ -2972,6 +2975,7 @@ public sealed class IslandWindow : Window
                 },
                 SetAlwaysOnTop = on => { _alwaysOnTop = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.AlwaysOnTop = on); },
                 SetHideFullscreen = on => { _hideFullscreen = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideFullscreen = on); },
+                SetHideInScreenshots = on => { _hideInScreenshots = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideInScreenshots = on); },
                 SetClickThrough = on => { _clickThrough = on; ApplyClickThrough(); UpdateSetting(s => s.ClickThrough = on); },
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
                 McpChanged = () =>

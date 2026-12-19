@@ -186,4 +186,18 @@ internal static class MacInterop
         }
         catch (Exception ex) { Console.Error.WriteLine($"[mac] setLevel: {ex.Message}"); }
     }
+
+    private static IntPtr _selSetSharingType;
+
+    /// <summary>设置 macOS 截图中隐藏（NSWindowSharingNone = 0；恢复 NSWindowSharingReadOnly = 1）。</summary>
+    public static void SetWindowSharingType(IntPtr window, bool excludeFromCapture)
+    {
+        if (!OperatingSystem.IsMacOS() || window == IntPtr.Zero) return;
+        try
+        {
+            if (_selSetSharingType == IntPtr.Zero) _selSetSharingType = sel_registerName("setSharingType:");
+            objc_msgSend_ULong(window, _selSetSharingType, excludeFromCapture ? 0UL : 1UL);
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[mac] setSharingType: {ex.Message}"); }
+    }
 }

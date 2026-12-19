@@ -67,6 +67,7 @@ RunSuite(nameof(PeripheralAlertTests), () => PeripheralAlertTests.Run(Check));
 RunSuite(nameof(BatteryHistoryTests), () => BatteryHistoryTests.Run(Check));
 RunSuite(nameof(McpAndUxTests), () => McpAndUxTests.Run(Check));
 RunSuite(nameof(RenderModeTests), () => RenderModeTests.Run(Check));
+RunSuite(nameof(FeatureSuiteTests), () => FeatureSuiteTests.Run(Check));
 
 if (failures.Count > 0)
 {

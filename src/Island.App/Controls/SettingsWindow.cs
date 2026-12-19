@@ -57,6 +57,8 @@ public sealed class SettingsWindow : Window
         public ISecretStore? AiSecrets;
         public Action ApplyAiQuotaConfig = () => { };
         public Action McpChanged = () => { };
+        public Action BehaviorOptionsChanged = () => { };
+        public Action<string, bool> ScheduleUpdate = (_, _) => { };
         public bool IsElevated = true;
     }
 
@@ -74,6 +76,10 @@ public sealed class SettingsWindow : Window
     private readonly TextBlock _statusText;
     // 「全部重置」的两段式确认计时器：提成字段，窗口关闭时能停掉
     private readonly System.Windows.Threading.DispatcherTimer _resetTimer;
+    private readonly System.Windows.Threading.DispatcherTimer _flashTimer;
+    private System.Threading.CancellationTokenSource? _updateDownloadCts;
+    private TextBlock? _flashTarget;
+    private string? _flashOrigKey;
     private Button? _resetButton;
     private bool _resetArmed;
     // 天气下拉内部改选中项时的重入保护
@@ -227,7 +233,16 @@ public sealed class SettingsWindow : Window
         // 否则关窗后计时器还会持有闭包跑满 3 秒（DispatcherTimer 是强引用，不会随窗口释放）。
         _resetTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _resetTimer.Tick += (_, _) => DisarmReset();
-        Closed += (_, _) => DisarmReset();
+        _flashTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _flashTimer.Tick += (_, _) => RestoreFlashButton();
+        Closed += (_, _) =>
+        {
+            DisarmReset();
+            RestoreFlashButton();
+            try { _updateDownloadCts?.Cancel(); } catch { }
+            _updateDownloadCts?.Dispose();
+            _updateDownloadCts = null;
+        };
         // 打开窗口时把"上一次写盘失败"摆出来（可能是本次会话早先的失败）
         Loaded += (_, _) => ShowSaveError();
 
@@ -459,6 +474,15 @@ public sealed class SettingsWindow : Window
     }
 
     /// <summary>取消「全部重置」的待确认状态（计时器到点或窗口关闭时调用）。</summary>
+    private void RestoreFlashButton()
+    {
+        _flashTimer.Stop();
+        if (_flashTarget is not null && _flashOrigKey is not null)
+            _flashTarget.Text = I18n.T(_flashOrigKey) + " ›";
+        _flashTarget = null;
+        _flashOrigKey = null;
+    }
+
     private void DisarmReset()
     {
         _resetTimer.Stop();
@@ -753,8 +777,60 @@ public sealed class SettingsWindow : Window
         // 渲染模式在创建窗口之前就定了，所以只写设置、重启后才生效
         behavior.Add(ToggleRow("软件渲染（更省 CPU 和内存，重启后生效）", _settings.SoftwareRender,
             v => { _settings.SoftwareRender = v; _settings.RequestSave(); }));
+        behavior.Add(ToggleRow("截图中隐藏（防截图/录屏入镜）", _settings.HideInScreenshots,
+            v => { _settings.HideInScreenshots = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        behavior.Add(ToggleRow("顶部胶囊避让窗口关闭按钮", _settings.AvoidWindowButtons,
+            v => { _settings.AvoidWindowButtons = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        behavior.Add(ToggleRow("允许拖入底部任务栏空隙吸附（零注入）", _settings.TaskbarDockEnabled,
+            v => { _settings.TaskbarDockEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+
+        var fsWlBox = MakeDarkTextBox(_settings.FullscreenWhitelist, "逗号分隔的进程名（如 chrome.exe, code.exe），命中时不隐藏");
+        fsWlBox.Width = 220;
+        fsWlBox.LostFocus += (_, _) => { _settings.FullscreenWhitelist = fsWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        behavior.Add(Row("全屏隐藏白名单", fsWlBox));
+
+        var maxWlBox = MakeDarkTextBox(_settings.MaximizeWhitelist, "逗号分隔的进程名（如 chrome.exe），命中时不缩成小黑条");
+        maxWlBox.Width = 220;
+        maxWlBox.LostFocus += (_, _) => { _settings.MaximizeWhitelist = maxWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        behavior.Add(Row("最大化缩条白名单", maxWlBox));
+
         behavior.Add(Row(alwaysVisLabel, alwaysVisToggle, last: true));
         panel.Children.Add(behavior);
+
+        var assistant = Card("系统通知与划词翻译");
+        assistant.Add(ToggleRow("监听 Windows 通知并汇总到灵动岛（不拦截系统横幅）", _settings.NotificationsEnabled,
+            v => { _settings.NotificationsEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        var notifFilterBox = MakeDarkTextBox(_settings.NotificationsAppFilter, "留空监听全部应用，否则填逗号分隔的应用名关键字");
+        notifFilterBox.Width = 220;
+        notifFilterBox.LostFocus += (_, _) => { _settings.NotificationsAppFilter = notifFilterBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        assistant.Add(Row("通知应用过滤", notifFilterBox));
+
+        assistant.Add(ToggleRow("启用划词翻译（拖选文字后光标旁浮出「译」按钮）", _settings.TranslateEnabled,
+            v => { _settings.TranslateEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        assistant.Add(Row("翻译目标语言", Combo(
+            new[] { ("zh-CN", "简体中文"), ("zh-TW", "繁體中文"), ("en", "English"), ("ja", "日本語") },
+            _settings.TranslateTargetLang,
+            v => { _settings.TranslateTargetLang = v; _settings.RequestSave(); })));
+        var transUrlBox = MakeDarkTextBox(_settings.TranslateApiUrl, "留空使用免费 MyMemory；可填 OpenAI 兼容 HTTPS 接口地址");
+        transUrlBox.Width = 220;
+        transUrlBox.LostFocus += (_, _) => { _settings.TranslateApiUrl = transUrlBox.Text.Trim(); _settings.RequestSave(); };
+        assistant.Add(Row("自定义翻译接口（可选）", transUrlBox));
+        var transKeyBox = new PasswordBox
+        {
+            Width = 220, Height = 28, Padding = new Thickness(6, 3, 6, 3),
+            Foreground = BrushOf(_p.Text), Background = BrushOf(_p.SurfaceAlt),
+            BorderBrush = BrushOf(_p.Track), BorderThickness = new Thickness(1),
+            ToolTip = "API Key 加密保存在系统凭据库，不会明文写入 settings.json",
+        };
+        transKeyBox.Password = _host.AiSecrets?.Get("translate_api_key") ?? "";
+        transKeyBox.LostFocus += (_, _) =>
+        {
+            string val = transKeyBox.Password.Trim();
+            if (string.IsNullOrEmpty(val)) _host.AiSecrets?.Delete("translate_api_key");
+            else _host.AiSecrets?.Set("translate_api_key", val);
+        };
+        assistant.Add(Row("翻译 API Key（加密存储）", transKeyBox, last: true));
+        panel.Children.Add(assistant);
 
         // 监控：刷新率 + 高温告警（阈值可调）
         var monitor = Card("监控");
@@ -799,10 +875,12 @@ public sealed class SettingsWindow : Window
         void FlashCopied(Border btn, string origKey)
         {
             if (btn.Child is not TextBlock tb) return;
+            RestoreFlashButton();
+            _flashTarget = tb;
+            _flashOrigKey = origKey;
             tb.Text = I18n.T("已复制") + " ✓";
-            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
-            t.Tick += (_, _) => { t.Stop(); tb.Text = I18n.T(origKey) + " ›"; };
-            t.Start();
+            _flashTimer.Stop();
+            _flashTimer.Start();
         }
         Border? copyCfgBtn = null;
         copyCfgBtn = GhostLink("复制 MCP 配置", () =>
@@ -1335,6 +1413,9 @@ public sealed class SettingsWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         string latestUrl = UpdateChecker.ReleasesPageUrl;
+        UpdateAsset? latestAsset = null;
+        string? downloadedPkgPath = null;
+
         var openRelBtn = OutlineButton("前往下载", _p.Accent);
         openRelBtn.Margin = new Thickness(6, 0, 0, 0);
         openRelBtn.Visibility = Visibility.Collapsed;
@@ -1347,6 +1428,85 @@ public sealed class SettingsWindow : Window
             }
             catch { }
         };
+        var dlProgress = new ProgressBar
+        {
+            Height = 4, Minimum = 0, Maximum = 100, Value = 0,
+            Margin = new Thickness(0, 6, 0, 2),
+            Visibility = Visibility.Collapsed,
+        };
+        var dlBtn = OutlineButton("下载更新", _p.Accent);
+        dlBtn.Margin = new Thickness(6, 0, 0, 0);
+        dlBtn.Visibility = Visibility.Collapsed;
+        var cancelDlBtn = OutlineButton("取消下载", _p.Warning);
+        cancelDlBtn.Margin = new Thickness(6, 0, 0, 0);
+        cancelDlBtn.Visibility = Visibility.Collapsed;
+        var restartUpdBtn = PrimaryButton("立即重启更新");
+        restartUpdBtn.Margin = new Thickness(6, 0, 0, 0);
+        restartUpdBtn.Visibility = Visibility.Collapsed;
+        var exitUpdBtn = OutlineButton("退出时更新", _p.TextDim);
+        exitUpdBtn.Margin = new Thickness(6, 0, 0, 0);
+        exitUpdBtn.Visibility = Visibility.Collapsed;
+
+        cancelDlBtn.Click += (_, _) => { try { _updateDownloadCts?.Cancel(); } catch { } };
+        dlBtn.Click += async (_, _) =>
+        {
+            if (latestAsset is null) return;
+            dlBtn.Visibility = Visibility.Collapsed;
+            cancelDlBtn.Visibility = Visibility.Visible;
+            dlProgress.Visibility = Visibility.Visible;
+            dlProgress.Value = 0;
+            try { _updateDownloadCts?.Cancel(); } catch { }
+            _updateDownloadCts?.Dispose();
+            var cts = new System.Threading.CancellationTokenSource();
+            _updateDownloadCts = cts;
+            string dest = System.IO.Path.Combine(System.IO.Path.GetTempPath(), latestAsset.Name);
+            var prog = new Progress<UpdateDownloadProgress>(p =>
+            {
+                dlProgress.Value = p.Ratio * 100.0;
+                double mb = p.BytesRead / 1048576.0;
+                double tot = p.TotalBytes / 1048576.0;
+                double spd = p.BytesPerSecond / 1048576.0;
+                updStatus.Text = p.TotalBytes > 0
+                    ? $"下载中：{mb:F1}/{tot:F1} MB（{spd:F1} MB/s）"
+                    : $"下载中：{mb:F1} MB（{spd:F1} MB/s）";
+            });
+            var (ok, err) = await UpdateChecker.DownloadAssetAsync(latestAsset, dest, prog, cts.Token);
+            if (!IsLoaded) return;
+            cancelDlBtn.Visibility = Visibility.Collapsed;
+            if (ok)
+            {
+                downloadedPkgPath = dest;
+                dlProgress.Value = 100;
+                updStatus.Text = $"已就绪：{latestAsset.Name}（校验通过）";
+                updStatus.Foreground = BrushOf(_p.Accent);
+                restartUpdBtn.Visibility = Visibility.Visible;
+                exitUpdBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                updStatus.Text = err;
+                updStatus.Foreground = BrushOf(_p.Warning);
+                dlBtn.Visibility = Visibility.Visible;
+            }
+        };
+        restartUpdBtn.Click += (_, _) =>
+        {
+            if (downloadedPkgPath is null || latestAsset is null) return;
+            string? script = UpdateChecker.ScheduleWindowsUpdate(downloadedPkgPath, latestAsset.IsInstaller, restartAfter: true, Environment.ProcessId);
+            if (script is not null) { _host.ScheduleUpdate(script, true); Close(); }
+        };
+        exitUpdBtn.Click += (_, _) =>
+        {
+            if (downloadedPkgPath is null || latestAsset is null) return;
+            string? script = UpdateChecker.ScheduleWindowsUpdate(downloadedPkgPath, latestAsset.IsInstaller, restartAfter: false, Environment.ProcessId);
+            if (script is not null)
+            {
+                _host.ScheduleUpdate(script, false);
+                updStatus.Text = "已安排在退出时自动更新";
+                exitUpdBtn.IsEnabled = false;
+            }
+        };
+
         var checkBtn = OutlineButton("检查更新", _p.TextDim);
         checkBtn.Click += async (_, _) =>
         {
@@ -1356,21 +1516,28 @@ public sealed class SettingsWindow : Window
             updStatus.Text = I18n.T("正在连接 GitHub 检查最新版本…");
             var res = await UpdateChecker.CheckLatestAsync(Settings.AppVersion);
             latestUrl = res.ReleaseUrl;
+            latestAsset = res.PreferredAsset;
             updStatus.Text = res.Message;
             updStatus.Foreground = BrushOf(!res.Success ? _p.Warning : (res.HasUpdate ? _p.Accent : _p.Text));
-            openRelBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
+            openRelBtn.Content = res.HasUpdate ? I18n.T($"发布页 v{res.LatestVersion}") : I18n.T("查看发布页");
             openRelBtn.Visibility = (res.HasUpdate || !res.Success) ? Visibility.Visible : Visibility.Collapsed;
+            dlBtn.Visibility = (res.HasUpdate && latestAsset is not null) ? Visibility.Visible : Visibility.Collapsed;
             checkBtn.Content = I18n.T("检查更新");
             checkBtn.IsEnabled = true;
         };
-        var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        var updBtns = new WrapPanel { Orientation = Orientation.Horizontal };
         updBtns.Children.Add(checkBtn);
+        updBtns.Children.Add(dlBtn);
+        updBtns.Children.Add(cancelDlBtn);
+        updBtns.Children.Add(restartUpdBtn);
+        updBtns.Children.Add(exitUpdBtn);
         updBtns.Children.Add(openRelBtn);
         var updDock = new DockPanel { MinHeight = 30 };
         DockPanel.SetDock(updBtns, Dock.Right);
         updDock.Children.Add(updBtns);
         updDock.Children.Add(updStatus);
         upd.Add(updDock);
+        upd.Add(dlProgress);
         panel.Children.Add(upd);
 
         if (!_host.IsElevated)
