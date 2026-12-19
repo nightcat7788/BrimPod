@@ -65,15 +65,13 @@ public sealed class NotificationListenerService : IDisposable
             bool firstSeed;
             lock (_seenIds) firstSeed = _seenIds.Count == 0;
 
+            var activeIds = new HashSet<uint>(items.Count);
             var newItems = new List<ToastDigest>();
             foreach (var n in items)
             {
+                activeIds.Add(n.Id);
                 bool isNew;
-                lock (_seenIds)
-                {
-                    if (_seenIds.Count > 512) _seenIds.Clear();
-                    isNew = _seenIds.Add(n.Id);
-                }
+                lock (_seenIds) isNew = _seenIds.Add(n.Id);
                 if (!isNew || firstSeed) continue;
 
                 string app = n.AppInfo?.DisplayInfo?.DisplayName ?? "";
@@ -88,6 +86,8 @@ public sealed class NotificationListenerService : IDisposable
                 string body = texts.Length > 1 ? string.Join(" · ", texts.Skip(1)) : "";
                 newItems.Add(new ToastDigest(n.Id, string.IsNullOrWhiteSpace(app) ? "通知" : app, title, body));
             }
+
+            lock (_seenIds) _seenIds.IntersectWith(activeIds);
 
             foreach (var d in newItems)
                 NotificationReceived?.Invoke(d);

@@ -2296,10 +2296,10 @@ public partial class IslandWindow : Window
         }
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
 
-        // 更新前景贴顶窗口右上角按钮区（供顶部胶囊避让关闭按钮使用，零每帧 Win32 调用）
+        // 更新前景贴顶窗口右上角按钮区（仅顶部停靠时探测，零每帧 Win32 调用）
         bool nearTop = false;
         double fgRightDip = 0, fgTopDip = 0;
-        if (_settings.AvoidWindowButtons && ctx.Handle != IntPtr.Zero && ctx.Kind is ForegroundKind.Maximized or ForegroundKind.Other)
+        if (_settings.Edge == "top" && _settings.AvoidWindowButtons && ctx.Handle != IntPtr.Zero && ctx.Kind is ForegroundKind.Maximized or ForegroundKind.Other)
         {
             double scale = Math.Max(0.5, DpiScale);
             if (GetWindowRect(ctx.Handle, out RECT fr))
@@ -2319,7 +2319,14 @@ public partial class IslandWindow : Window
         // 前台窗口最大化时缩成指示条（命中最大化白名单或正在弹出提醒时保持展开胶囊）
         SetIndicator(_settings.IndicatorOnMaximize && !_expanded && ctx.Kind == ForegroundKind.Maximized && !maxWhitelisted && !activityShowing);
 
-        if ((avoidChanged || (_settings.TaskbarDocked && !_lastTaskbarDockedPos)) && !_expanded && !_dockMoving)
+        // 任务栏回退态：仅在空隙真的恢复/坐标变化时才重定位，避免每 2.5s 无意义 SetWindowPos 抖动
+        bool taskbarSlotMoved = false;
+        if (_settings.Edge == "bottom" && _settings.TaskbarDockEnabled && _settings.TaskbarDocked && !_expanded && !_indicatorMode && !_dockMoving)
+        {
+            var nextBody = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+            taskbarSlotMoved = Math.Abs(nextBody.X - _bodyRect.X) > 1.5 || Math.Abs(nextBody.Y - _bodyRect.Y) > 1.5;
+        }
+        if ((avoidChanged || taskbarSlotMoved) && !_expanded && !_dockMoving)
         {
             _lastAvoidActive = nearTop;
             PositionOnEdge();
@@ -2750,7 +2757,7 @@ public partial class IslandWindow : Window
             HideTaskbarDropPreview();
             return;
         }
-        string? side = Services.TaskbarDockService.HitTestSide(cursorDip, scale, out var gaps);
+        string? side = Services.TaskbarDockService.HitTestSide(cursorDip, scale, out var gaps, force: true);
         if (side is null || !gaps.HasTaskbar)
         {
             HideTaskbarDropPreview();
@@ -2788,10 +2795,17 @@ public partial class IslandWindow : Window
         }
         if (_taskbarPreviewWin.Content is System.Windows.Controls.Border border)
         {
-            var tint = slot.DockedInTaskbar ? _palette.Accent : _palette.Warning;
-            border.Background = RenderKit.Faint(tint, slot.DockedInTaskbar ? 0.24 : 0.16);
-            border.BorderBrush = RenderKit.Faint(tint, 0.88);
-            border.CornerRadius = new CornerRadius(Math.Min(16, bh / 2));
+            bool? prevDocked = border.Tag as bool?;
+            if (prevDocked != slot.DockedInTaskbar)
+            {
+                border.Tag = slot.DockedInTaskbar;
+                var tint = slot.DockedInTaskbar ? _palette.Accent : _palette.Warning;
+                border.Background = RenderKit.Faint(tint, slot.DockedInTaskbar ? 0.24 : 0.16);
+                border.BorderBrush = RenderKit.Faint(tint, 0.88);
+            }
+            double r = Math.Min(16, bh / 2);
+            if (Math.Abs(border.CornerRadius.TopLeft - r) > 0.5)
+                border.CornerRadius = new CornerRadius(r);
         }
         _taskbarPreviewWin.Left = slot.Left;
         _taskbarPreviewWin.Top = slot.Top;

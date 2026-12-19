@@ -48,20 +48,19 @@ public sealed class SelectionTranslateService : IDisposable
         {
             if (enabled && !_disposed)
             {
-                _pollTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+                if (_pollTimer is null)
                 {
-                    Interval = TimeSpan.FromMilliseconds(90),
-                };
-                _pollTimer.Tick += OnPollTick;
+                    _pollTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+                    {
+                        Interval = TimeSpan.FromMilliseconds(120),
+                    };
+                    _pollTimer.Tick += OnPollTick;
+                }
                 _pollTimer.Start();
             }
             else
             {
-                if (_pollTimer is not null)
-                {
-                    _pollTimer.Stop();
-                    _pollTimer.Tick -= OnPollTick;
-                }
+                _pollTimer?.Stop();
                 HideTrigger();
             }
         }));

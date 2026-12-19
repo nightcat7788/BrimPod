@@ -18,9 +18,26 @@ public readonly record struct TaskbarGaps(
 /// </summary>
 public static class TaskbarDockService
 {
-    public static TaskbarGaps DetectPrimaryGaps(double dpiScale)
+    private static long _cacheTick;
+    private static double _cacheScale;
+    private static TaskbarGaps _cachedGaps;
+
+    public static TaskbarGaps DetectPrimaryGaps(double dpiScale, bool force = false)
     {
         double scale = Math.Max(0.5, dpiScale);
+        long nowTick = Environment.TickCount64;
+        if (!force && Math.Abs(scale - _cacheScale) < 0.01 && nowTick - _cacheTick < 500)
+            return _cachedGaps;
+
+        var result = DetectPrimaryGapsCore(scale);
+        _cacheScale = scale;
+        _cacheTick = nowTick;
+        _cachedGaps = result;
+        return result;
+    }
+
+    private static TaskbarGaps DetectPrimaryGapsCore(double scale)
+    {
         IntPtr tray = FindWindow("Shell_TrayWnd", null);
         if (tray == IntPtr.Zero || !GetWindowRect(tray, out RECT tr))
             return default;
@@ -85,9 +102,9 @@ public static class TaskbarDockService
     }
 
     /// <summary>检测物理光标是否落入任务栏左/右空隙附近（用于拖拽吸附预览）。</summary>
-    public static string? HitTestSide(Point cursorDip, double dpiScale, out TaskbarGaps gaps)
+    public static string? HitTestSide(Point cursorDip, double dpiScale, out TaskbarGaps gaps, bool force = false)
     {
-        gaps = DetectPrimaryGaps(dpiScale);
+        gaps = DetectPrimaryGaps(dpiScale, force);
         if (!gaps.HasTaskbar) return null;
         if (cursorDip.Y < gaps.TaskbarRect.Top - 12 || cursorDip.Y > gaps.TaskbarRect.Bottom + 4)
             return null;
