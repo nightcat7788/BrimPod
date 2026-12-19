@@ -34,6 +34,7 @@ public sealed class MacSettingsWindow : Window
         public Action<bool> SetDecorNotch = _ => { };
         public Action<bool> SetDecorLetters = _ => { };
         public Action<bool> SetComboNumericHero = _ => { };
+        public Action<string> SetGlassReflection = _ => { };
         public Action<string> SetClipRetention = _ => { };
         public Action<string> SetWeatherCity = _ => { };
         public Action<bool> SetAlwaysOnTop = _ => { };
@@ -74,6 +75,11 @@ public sealed class MacSettingsWindow : Window
     private static readonly (string Id, string Label)[] ExpandModes =
     {
         ("hover", "悬停展开"), ("always", "常驻展开"), ("never", "仅点击展开"),
+    };
+
+    private static readonly (string Id, string Label)[] GlassReflections =
+    {
+        ("soft", "自然融合（默认）"), ("subtle", "低调微光"), ("crystal", "晶莹通透"), ("off", "关闭（经典纯色）"),
     };
 
     private static readonly (string Id, string Label)[] Retentions =
@@ -192,6 +198,7 @@ public sealed class MacSettingsWindow : Window
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
         appear.Children.Add(Row("小形象配色", Combo(PetFaceAv.ColorThemes, settings.PetColor, host.SetPetColor)));
+        appear.Children.Add(Row("液态玻璃折光质感", Combo(GlassReflections, settings.GlassReflection, host.SetGlassReflection)));
         appear.Children.Add(Row("刘海融合造型（顶部凹弧贴边）", Switch(settings.DecorNotch, host.SetDecorNotch)));
         appear.Children.Add(Row("字母标识环 C / M / G / D", Switch(settings.DecorLetters, host.SetDecorLetters)));
         appear.Children.Add(Row("信息胶囊：数字主角大字版", Switch(settings.ComboNumericHero, host.SetComboNumericHero)));

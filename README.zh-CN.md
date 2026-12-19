@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.5.8** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.5.9** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,13 +33,13 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.5.8（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.8>
+**最新版本 v1.5.9（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.9>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.5.8.exe` | Windows (x64) | 官方自包含安装包（默认装入 `Program Files`、配置免 UAC 管理员开机自启，并自动平滑迁移旧版 `MyIsland` 数据与配置） |
-| `BrimPod-1.5.8-portable.zip` | Windows (x64) | 自包含便携版，解压即用（放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持开启免 UAC 管理员自启） |
-| `BrimPod-1.5.8-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.9.exe` | Windows (x64) | 官方自包含单文件安装包（约 60 MB；默认装入 `Program Files`、配置免 UAC 管理员自启，覆盖升级自动清理旧版散落 DLL） |
+| `BrimPod-1.5.9-portable.zip` | Windows (x64) | 精简自包含便携版（约 60 MB，解压仅 7 个文件；放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持免 UAC 管理员自启） |
+| `BrimPod-1.5.9-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
@@ -50,6 +50,10 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 核心特性
+
+- **双端分层液态玻璃 UI、全原生 `pdh.dll` 低占用与 67% 体积瘦身**：
+  - **分层液态玻璃交互**：预冻结 `145°` 双峰折光胶囊倒角、顶栏 6 页签连续弹性拉伸滑块（支持滚轮打断与按住横滑）、媒体页吸收专辑封面主色的可微拖回弹播控镜片与水滴拉伸滑杆/开关（内置 `自然融合` / `低调微光` / `晶莹通透` / `关闭` 四档可调，静止态 `0%` 额外 CPU）。
+  - **极速低占与精简单文件**：Windows 采用纯原生 `pdh.dll` 批量采样（稳态 CPU 直降约 `50%`）与单文件压缩裁剪，安装目录由 `215 MB`（`285` 文件）缩减至 **`70.8 MB`（仅 `7` 个文件）**。
 
 - **双端四语言免重启实时切换（`简体中文` / `English` / `日本語` / `繁體中文`）**：
   - 默认自动跟随系统语言，支持在设置中心「外观 → 界面语言」或托盘/菜单栏子菜单一键实时热切换，绝不改动用户剪贴板与歌曲原文。

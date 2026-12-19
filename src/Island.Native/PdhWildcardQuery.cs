@@ -438,12 +438,144 @@ internal sealed class PdhWildcardQuery : IDisposable
     private static readonly int ItemSize = 24;
     private static readonly int StatusOffset = 8;
     private static readonly int ValueOffset = 16;
-    private const uint FormatDouble = 0x00000200, FormatNoCap100 = 0x00008000;
-    private const uint MoreData = 0x800007D2, ValidData = 0, NewData = 1;
+    private const uint FormatDouble = PdhNative.FormatDouble, FormatNoCap100 = PdhNative.FormatNoCap100;
+    private const uint MoreData = 0x800007D2, ValidData = PdhNative.ValidData, NewData = PdhNative.NewData;
 
-    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query);
-    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr userData, out IntPtr counter);
-    [DllImport("pdh.dll")] private static extern uint PdhCollectQueryData(IntPtr query);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME_RAW
+    {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_RAW_COUNTER
+    {
+        public uint CStatus;
+        public FILETIME_RAW TimeStamp;
+        public long FirstValue;
+        public long SecondValue;
+        public uint MultiCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_RAW_COUNTER_ITEM_W
+    {
+        public IntPtr szName;
+        public PDH_RAW_COUNTER RawValue;
+    }
+
+    /// <summary>通过单次轻量 PDH 通配符原始数组读取枚举实例名（单次采集即可返回，无需速率差分，且免除 PerformanceCounterCategory 加载 40MB HKEY_PERFORMANCE_DATA 字符串表）。</summary>
+    public static List<string> EnumerateInstances(string wildcardPath)
+    {
+        var names = new List<string>();
+        using var q = new PdhWildcardQuery();
+        if (!q.Open(wildcardPath)) return names;
+        int rawItemSize = Marshal.SizeOf<PDH_RAW_COUNTER_ITEM_W>();
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            uint size = q._capacity;
+            uint status = PdhGetRawCounterArrayW(q._counter, ref size, out uint count, q._buffer);
+            if (status == MoreData) { q.Grow(size + 4096); continue; }
+            if (status != 0) break;
+            for (uint i = 0; i < count; i++)
+            {
+                IntPtr namePtr = Marshal.ReadIntPtr(q._buffer, (int)(i * rawItemSize));
+                if (namePtr == IntPtr.Zero) continue;
+                string? s = Marshal.PtrToStringUni(namePtr);
+                if (!string.IsNullOrEmpty(s)) names.Add(s);
+            }
+            break;
+        }
+        return names;
+    }
+
+    private static uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query) => PdhNative.PdhOpenQueryW(dataSource, userData, out query);
+    private static uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr userData, out IntPtr counter) => PdhNative.PdhAddEnglishCounterW(query, path, userData, out counter);
+    private static uint PdhCollectQueryData(IntPtr query) => PdhNative.PdhCollectQueryData(query);
+    private static uint PdhCloseQuery(IntPtr query) => PdhNative.PdhCloseQuery(query);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr buffer);
-    [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetRawCounterArrayW(IntPtr counter, ref uint bufferSize, out uint itemCount, IntPtr buffer);
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+internal static class PdhNative
+{
+    internal const uint FormatDouble = 0x00000200, FormatNoCap100 = 0x00008000;
+    internal const uint ValidData = 0, NewData = 1;
+
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    internal struct PDH_FMT_COUNTERVALUE
+    {
+        [FieldOffset(0)] public uint CStatus;
+        [FieldOffset(8)] public double doubleValue;
+    }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] internal static extern uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] internal static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr userData, out IntPtr counter);
+    [DllImport("pdh.dll")] internal static extern uint PdhCollectQueryData(IntPtr query);
+    [DllImport("pdh.dll")] internal static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr counterType, out PDH_FMT_COUNTERVALUE value);
+    [DllImport("pdh.dll")] internal static extern uint PdhCloseQuery(IntPtr query);
+}
+
+/// <summary>
+/// 单查询多计数器原生 PDH 读取器（一次 PdhCollectQueryData 批量采集磁盘总计/分盘/主频，
+/// 彻底摆脱 .NET PerformanceCounter 加载 ~40MB Perflib 计数表与逐计数器独立 collect 的开销）。
+/// </summary>
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+internal sealed class PdhCounterGroup : IDisposable
+{
+    private IntPtr _query;
+    private IntPtr[] _counters = Array.Empty<IntPtr>();
+
+    public bool IsOpen => _query != IntPtr.Zero && _counters.Length > 0;
+
+    public bool Open(IReadOnlyList<string> englishCounterPaths)
+    {
+        Dispose();
+        if (englishCounterPaths.Count == 0) return false;
+        if (PdhNative.PdhOpenQueryW(null, IntPtr.Zero, out _query) != 0 || _query == IntPtr.Zero)
+        {
+            _query = IntPtr.Zero;
+            return false;
+        }
+
+        var handles = new IntPtr[englishCounterPaths.Count];
+        for (int i = 0; i < englishCounterPaths.Count; i++)
+        {
+            if (PdhNative.PdhAddEnglishCounterW(_query, englishCounterPaths[i], IntPtr.Zero, out handles[i]) != 0 || handles[i] == IntPtr.Zero)
+            {
+                PdhNative.PdhCloseQuery(_query);
+                _query = IntPtr.Zero;
+                return false;
+            }
+        }
+        _counters = handles;
+        PdhNative.PdhCollectQueryData(_query);
+        return true;
+    }
+
+    public bool CollectAndRead(Span<double> values)
+    {
+        if (!IsOpen || values.Length < _counters.Length) return false;
+        if (PdhNative.PdhCollectQueryData(_query) != 0) return false;
+        for (int i = 0; i < _counters.Length; i++)
+        {
+            uint st = PdhNative.PdhGetFormattedCounterValue(_counters[i], PdhNative.FormatDouble | PdhNative.FormatNoCap100, IntPtr.Zero, out var val);
+            values[i] = (st == 0 && val.CStatus is PdhNative.ValidData or PdhNative.NewData && double.IsFinite(val.doubleValue))
+                ? val.doubleValue
+                : 0;
+        }
+        return true;
+    }
+
+    public void Dispose()
+    {
+        if (_query != IntPtr.Zero)
+        {
+            PdhNative.PdhCloseQuery(_query);
+            _query = IntPtr.Zero;
+        }
+        _counters = Array.Empty<IntPtr>();
+    }
 }

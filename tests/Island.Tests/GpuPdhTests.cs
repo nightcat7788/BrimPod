@@ -56,6 +56,29 @@ internal static class GpuPdhTests
             new[] { GpuA, GpuAOtherPid }, new[] { 30.0, 40.0 }, "engtype_3D", 3);
         check("连续采样不会把上一轮累加进来（旧的恒 100% 根因）",
             rounds.Length == 3 && Near(rounds[0], 40.0) && Near(rounds[1], 40.0) && Near(rounds[2], 40.0));
+
+        if (OperatingSystem.IsWindows())
+        {
+            var procInstances = PdhWildcardQuery.EnumerateInstances(@"\Processor(*)\% Processor Time");
+            var diskInstances = PdhWildcardQuery.EnumerateInstances(@"\PhysicalDisk(*)\% Disk Time");
+            check("PdhWildcardQuery.EnumerateInstances 原生枚举 Processor 与 PhysicalDisk 实例成功（零 PerformanceCounter 依赖）",
+                procInstances.Count >= 2 && procInstances.Contains("_Total")
+                && diskInstances.Count >= 1 && diskInstances.Contains("_Total"));
+
+            using var group = new PdhCounterGroup();
+            bool opened = group.Open(new[]
+            {
+                @"\Processor(_Total)\% Processor Time",
+                @"\PhysicalDisk(_Total)\% Disk Time",
+            });
+            Span<double> vals = stackalloc double[2];
+            bool readOk = opened && group.CollectAndRead(vals)
+                && double.IsFinite(vals[0]) && vals[0] >= 0
+                && double.IsFinite(vals[1]) && vals[1] >= 0;
+            group.Dispose();
+            check("PdhCounterGroup 单查询批量读取多路计数器并安全释放句柄",
+                readOk && !group.IsOpen);
+        }
     }
 
     private static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 1e-9;

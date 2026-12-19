@@ -45,7 +45,12 @@ public sealed class ThermalService : IDisposable
     private Computer? _computer;
     private readonly object _gate = new();
     private readonly object _stateGate = new();
-    private static readonly HardwareProbeGuard ProbeGuard = new();
+    private static HardwareProbeGuard? _probeGuard;
+    private static readonly object _storageProbeGate = new();
+    private static readonly HashSet<string> VerifiedStorageProbes = new(StringComparer.OrdinalIgnoreCase);
+    private static (string Path, int PropId)? _workingStorageIoctl;
+    private static HardwareProbeGuard GetProbeGuard()
+        => System.Threading.LazyInitializer.EnsureInitialized(ref _probeGuard, static () => new HardwareProbeGuard());
     private ThermalSnapshot _last = new();
     private System.Threading.Timer? _timer;
     private bool _wanted;
@@ -54,6 +59,21 @@ public sealed class ThermalService : IDisposable
     private bool _disposed;
     private double? _cachedMbTemp;
     private double? _cachedCpuFan;
+    private readonly HashSet<IHardware> _sleepingSecondaryGpus = new();
+    private static readonly bool IsProcessElevated = App.IsElevated();
+
+    private static readonly string[] CpuTempNames = { "Core (Tctl/Tdie)", "Tctl/Tdie", "Tctl", "Tdie", "CPU Die", "CPU Package", "Core Average", "Package", "Core Max", "P-Core", "CCD1" };
+    private static readonly string[] CpuPowerNames = { "CPU Package", "Package", "Core + SoC", "Cores" };
+    private static readonly string[] CpuPlatformPowerNames = { "CPU Platform", "Platform" };
+    private static readonly string[] CpuCoreVoltNames = { "CPU Core", "Vcore", "Core (SVI" };
+    private static readonly string[] GpuTempNames = { "GPU Core", "GPU Hot Spot", "GPU VR", "GPU" };
+    private static readonly string[] GpuPowerNames = { "GPU Package", "GPU Chip Power", "GPU Core", "GPU Power" };
+    private static readonly string[] GpuMemUsedNames = { "GPU Memory Used", "D3D Dedicated Memory Used", "D3D Shared Memory Used" };
+    private static readonly string[] GpuMemTotalNames = { "GPU Memory Total", "D3D Dedicated Memory Total", "D3D Shared Memory Total" };
+    private static readonly string[] GpuClockNames = { "GPU Core" };
+    private static readonly string[] GpuLoadNames = { "GPU Core", "D3D 3D" };
+    private static readonly string[] SsdTempNames = { "Composite Temperature", "Temperature", "Drive Temperature", "NAND", "Temperature 1" };
+    private static readonly string[] MbFanNames = { "CPU", "CPU #1", "Fan #1" };
 
     public event Action<ThermalSnapshot>? Updated;
     public ThermalSnapshot Current => _last;
@@ -115,6 +135,7 @@ public sealed class ThermalService : IDisposable
                 lock (_stateGate) { if (_disposed) return; }
                 try { _computer?.Close(); } catch { }
                 _computer = null;
+                _sleepingSecondaryGpus.Clear();
                 _cachedSsdTemp = null;
                 _cpuHold.Reset();
                 _gpuHold.Reset();
@@ -171,27 +192,8 @@ public sealed class ThermalService : IDisposable
             if (_computer is null) return;
             try { _computer.Close(); } catch { }
             _computer = null;
+            _sleepingSecondaryGpus.Clear();
         }
-    }
-
-    /// <summary>启动后台预采样一次（不阻塞 UI 线程）。</summary>
-    public void PrimeOnce()
-    {
-        _ = System.Threading.Tasks.Task.Run(() =>
-        {
-            lock (_gate)
-            {
-                lock (_stateGate) { if (_disposed) return; }
-                if (!EnsureComputerOpenLocked()) return;
-                SampleCore();
-                // 启动在 pet/clock 等不需要温度的视图：SetWanted(false) 不会触发（状态没变），这里补排一次空闲关闭
-                lock (_stateGate)
-                {
-                    if (!_wanted && !_disposed && _idleCloseTimer is null)
-                        _idleCloseTimer = new System.Threading.Timer(_ => CloseIfIdle(), null, IdleCloseMs, System.Threading.Timeout.Infinite);
-                }
-            }
-        });
     }
 
     private bool EnsureComputerOpenLocked()
@@ -294,12 +296,21 @@ public sealed class ThermalService : IDisposable
                         cpuFan ??= _cachedCpuFan;
                         continue;
                     }
+                    // 双显卡笔记本省电：收起态下对已确认处于休眠/低优先级的次级独显降频至每 6 轮（~30s）探测一次，
+                    // 防止每 5s 调 NVAPI/ADL 阻止 Optimus/Enduro 独显进入 D3cold 深度休眠；展开监控页时恢复每 2s 全量刷新。
+                    bool isGpu = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel;
+                    if (isGpu && !dump && !_highFreq && _sleepingSecondaryGpus.Contains(hw) && (_sampleCount % 6 != 0))
+                        continue;
+
                     try
                     {
                         hw.Update();
-                        foreach (IHardware sub in hw.SubHardware)
+                        if (!isGpu || _highFreq || dump)
                         {
-                            try { sub.Update(); } catch { }
+                            foreach (IHardware sub in hw.SubHardware)
+                            {
+                                try { sub.Update(); } catch { }
+                            }
                         }
                     }
                     catch { continue; }
@@ -320,12 +331,10 @@ public sealed class ThermalService : IDisposable
                         if (string.IsNullOrEmpty(cpuHwName)) cpuHwName = hw.Name;
                         // 统一通过 LHM 0.9.6 + PawnIO 签名驱动读取：覆盖 AMD Ryzen (Tctl/Tdie/CCD) 与 Intel (CPU Package/Core Average/P-Core)，
                         // 显式排除 Distance to TjMax 差值传感器（参考 LiteMonitor SensorMap）
-                        cpuTemp ??= Pick(hw, SensorType.Temperature,
-                            "Core (Tctl/Tdie)", "Tctl/Tdie", "Tctl", "Tdie", "CPU Die",
-                            "CPU Package", "Core Average", "Package", "Core Max", "P-Core", "CCD1")
+                        cpuTemp ??= Pick(hw, SensorType.Temperature, CpuTempNames)
                             ?? FirstOf(hw, SensorType.Temperature);
-                        cpuPower = Pick(hw, SensorType.Power, "CPU Package", "Package", "Core + SoC", "Cores") ?? cpuPower;
-                        platformPower = Pick(hw, SensorType.Power, "CPU Platform", "Platform") ?? platformPower;
+                        cpuPower = Pick(hw, SensorType.Power, CpuPowerNames) ?? cpuPower;
+                        platformPower = Pick(hw, SensorType.Power, CpuPlatformPowerNames) ?? platformPower;
                         cpuFan ??= FirstOf(hw, SensorType.Fan);
 
                         // 真实 CPU 核心主频（取 P-Core / Core 有效主频最高值，排除 Bus Speed）
@@ -340,7 +349,7 @@ public sealed class ThermalService : IDisposable
                         if (maxClk > 0) cpuClockMHz = maxClk;
 
                         // CPU 核心电压（优先 CPU Core/Vcore，否则取有效核心电压均值）
-                        double? directV = Pick(hw, SensorType.Voltage, "CPU Core", "Vcore", "Core (SVI");
+                        double? directV = Pick(hw, SensorType.Voltage, CpuCoreVoltNames);
                         if (ThermalSensorGuard.IsValidVoltage(directV))
                         {
                             cpuVoltage = directV;
@@ -361,17 +370,14 @@ public sealed class ThermalService : IDisposable
                     }
                     else if (hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)
                     {
-                        var t = Pick(hw, SensorType.Temperature, "GPU Core", "GPU Hot Spot", "GPU VR", "GPU");
-                        var p = Pick(hw, SensorType.Power, "GPU Package", "GPU Chip Power", "GPU Core", "GPU Power");
-                        var f = FirstOf(hw, SensorType.Fan);
-                        var memU = Pick(hw, SensorType.SmallData,
-                            "GPU Memory Used", "D3D Dedicated Memory Used", "D3D Shared Memory Used");
-                        var memT = Pick(hw, SensorType.SmallData,
-                            "GPU Memory Total", "D3D Dedicated Memory Total", "D3D Shared Memory Total");
-                        var clk = Pick(hw, SensorType.Clock, "GPU Core");
-                        // LHM GPU 负载兜底：优先 GPU Core，其次取 D3D 各引擎最大值（适配 Intel Arc / 核显）
-                        double? ld = Pick(hw, SensorType.Load, "GPU Core", "D3D 3D");
-                        if (ld is null)
+                        var t = Pick(hw, SensorType.Temperature, GpuTempNames);
+                        var p = Pick(hw, SensorType.Power, GpuPowerNames);
+                        var f = _highFreq ? FirstOf(hw, SensorType.Fan) : null;
+                        var memU = _highFreq ? Pick(hw, SensorType.SmallData, GpuMemUsedNames) : null;
+                        var memT = _highFreq ? Pick(hw, SensorType.SmallData, GpuMemTotalNames) : null;
+                        var clk = _highFreq ? Pick(hw, SensorType.Clock, GpuClockNames) : null;
+                        double? ld = Pick(hw, SensorType.Load, GpuLoadNames);
+                        if (ld is null && _highFreq)
                         {
                             double maxD3d = -1;
                             foreach (ISensor s in hw.Sensors)
@@ -388,11 +394,18 @@ public sealed class ThermalService : IDisposable
                         // 多 GPU 综合优先级评分（参考 LiteMonitor SensorMap）：独显/在用功耗/有温度/高负载优先
                         bool isDiscrete = hw.HardwareType is HardwareType.GpuNvidia
                             || (hw.HardwareType == HardwareType.GpuAmd && !hw.Name.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase));
+                        bool activePower = p is not null && p > 0.5;
+                        bool activeLoad = ld is not null && ld > 1.0;
                         int score = ThermalSensorGuard.GpuPriorityScore(
                             isDiscrete,
                             t is not null,
-                            p is not null && p > 0.5,
-                            ld is not null && ld > 1.0);
+                            activePower,
+                            activeLoad);
+                        if (!activePower && !activeLoad && (t is null || bestGpuScore > score))
+                            _sleepingSecondaryGpus.Add(hw);
+                        else
+                            _sleepingSecondaryGpus.Remove(hw);
+
                         if (score > bestGpuScore)
                         {
                             bestGpuScore = score;
@@ -410,8 +423,7 @@ public sealed class ThermalService : IDisposable
                     {
                         if (string.IsNullOrEmpty(storageHwName)) storageHwName = hw.Name;
                         // SSD/NVMe 温度：优先 Composite/主温度，多盘取较高或首个有效读数
-                        var st = Pick(hw, SensorType.Temperature,
-                            "Composite Temperature", "Temperature", "Drive Temperature", "NAND", "Temperature 1")
+                        var st = Pick(hw, SensorType.Temperature, SsdTempNames)
                             ?? FirstOf(hw, SensorType.Temperature);
                         if (st is { } sv)
                             ssdTemp = ssdTemp is { } prev ? Math.Max(prev, sv) : sv;
@@ -422,7 +434,7 @@ public sealed class ThermalService : IDisposable
                         foreach (IHardware sub in hw.SubHardware)
                         {
                             mbTemp ??= FirstOf(sub, SensorType.Temperature);
-                            cpuFan ??= Pick(sub, SensorType.Fan, "CPU", "CPU #1", "Fan #1");
+                            cpuFan ??= Pick(sub, SensorType.Fan, MbFanNames);
                         }
                         _cachedMbTemp = mbTemp;
                         _cachedCpuFan = cpuFan;
@@ -431,22 +443,7 @@ public sealed class ThermalService : IDisposable
                 if (dump)
                 {
                     _dumped = true;
-                    string driverNote = $"PawnIO: {PawnIoDetector.Probe().Summary}";
-                    try
-                    {
-                        lock (DeviceService.DiagLogGate)
-                        {
-                            string dir = System.IO.Path.Combine(Environment.GetFolderPath(
-                                Environment.SpecialFolder.LocalApplicationData), "MyIsland");
-                            System.IO.Directory.CreateDirectory(dir);
-                            string path = System.IO.Path.Combine(dir, "thermal-diag.log");
-                            var info = new System.IO.FileInfo(path);
-                            if (info.Exists && info.Length > DiagLogLimit) System.IO.File.Delete(path);
-                            System.IO.File.AppendAllText(path,
-                                $"[{DateTime.Now:HH:mm:ss}] {driverNote}\n{diag}\n");
-                        }
-                    }
-                    catch { }
+                    DeviceService.Log($"PawnIO: {PawnIoDetector.Probe().Summary}\n{diag}");
                 }
 
             if (sampleStorage)
@@ -458,9 +455,9 @@ public sealed class ThermalService : IDisposable
                 ssdTemp ??= _cachedSsdTemp;
             }
 
-            // CPU 温度读取链：① LHM 0.9.6（通过微软签名 PawnIO 驱动统一支持 Intel MSR 与 AMD Ryzen SMN）
-            //               ② WMI 热区兜底（部分笔记本不支持，失败后自动冷却 5 分钟）
-            if (cpuTemp is null)
+            // root\WMI\MSAcpi_ThermalZoneTemperature 在 Windows 上严格要求管理员权限：
+            // 非提权进程调用必耗时 ~335ms 加载 WMI COM 后返回 AccessDenied，故仅在提权态下作兜底探测。
+            if (cpuTemp is null && IsProcessElevated)
             {
                 cpuTemp = ReadWmiThermal();
             }
@@ -581,8 +578,7 @@ public sealed class ThermalService : IDisposable
         byte[] lpInBuffer, int nInBufferSize, byte[] lpOutBuffer, int nOutBufferSize,
         out int lpBytesReturned, IntPtr lpOverlapped);
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr hObject);
+    private static bool CloseHandle(IntPtr hObject) => Island.Native.NativeMethods.CloseHandle(hObject);
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static double? ReadStorageTempIoctlWindows()
@@ -590,25 +586,22 @@ public sealed class ThermalService : IDisposable
         const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
         const uint FILE_SHARE_READ_WRITE = 0x3;
         const uint OPEN_EXISTING = 3;
-        string sysDrive = (System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\").TrimEnd('\\');
-        string[] targets = [$"\\\\.\\{sysDrive}", @"\\.\PhysicalDrive0", @"\\.\PhysicalDrive1"];
         byte[] query = new byte[12];
         byte[] output = new byte[512];
 
-        foreach (string path in targets)
+        (string Path, int PropId)? cached;
+        lock (_storageProbeGate) cached = _workingStorageIoctl;
+        if (cached is { } c)
         {
-            string probeId = $"storage:{path}";
-            if (!ProbeGuard.BeginProbe(probeId))
-                continue;
-            IntPtr h = IntPtr.Zero;
+            // 本次会话已安全验证过的驱动目标直读 IOCTL（~0.04ms），免除每 10s 一次的 WriteThrough + FlushFileBuffers 磁盘落盘
+            IntPtr hc = IntPtr.Zero;
             try
             {
-                h = CreateFileW(path, 0, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-                if (h == IntPtr.Zero || h == new IntPtr(-1)) continue;
-                foreach (int propId in new[] { 50 /* StorageDeviceTemperatureProperty */, 49 /* StorageAdapterTemperatureProperty */ })
+                hc = CreateFileW(c.Path, 0, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (hc != IntPtr.Zero && hc != new IntPtr(-1))
                 {
-                    BitConverter.TryWriteBytes(query.AsSpan(0, 4), propId);
-                    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, query, query.Length, output, output.Length, out int ret, IntPtr.Zero)
+                    BitConverter.TryWriteBytes(query.AsSpan(0, 4), c.PropId);
+                    if (DeviceIoControl(hc, IOCTL_STORAGE_QUERY_PROPERTY, query, query.Length, output, output.Length, out int ret, IntPtr.Zero)
                         && ret >= 40)
                     {
                         var parsed = ThermalSensorGuard.ParseStorageTemperatureDescriptor(output.AsSpan(0, ret));
@@ -619,15 +612,65 @@ public sealed class ThermalService : IDisposable
             catch { }
             finally
             {
+                if (hc != IntPtr.Zero && hc != new IntPtr(-1)) CloseHandle(hc);
+            }
+            lock (_storageProbeGate) _workingStorageIoctl = null;
+        }
+
+        string sysDrive = (System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\").TrimEnd('\\');
+        string[] targets = [$"\\\\.\\{sysDrive}", @"\\.\PhysicalDrive0", @"\\.\PhysicalDrive1"];
+        var guard = GetProbeGuard();
+
+        foreach (string path in targets)
+        {
+            string probeId = $"storage:{path}";
+            bool alreadyVerified;
+            lock (_storageProbeGate) alreadyVerified = VerifiedStorageProbes.Contains(probeId);
+            if (!alreadyVerified && !guard.BeginProbe(probeId))
+                continue;
+            IntPtr h = IntPtr.Zero;
+            bool completedCleanly = false;
+            try
+            {
+                h = CreateFileW(path, 0, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) { completedCleanly = true; continue; }
+                foreach (int propId in new[] { 50 /* StorageDeviceTemperatureProperty */, 49 /* StorageAdapterTemperatureProperty */ })
+                {
+                    BitConverter.TryWriteBytes(query.AsSpan(0, 4), propId);
+                    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, query, query.Length, output, output.Length, out int ret, IntPtr.Zero)
+                        && ret >= 40)
+                    {
+                        var parsed = ThermalSensorGuard.ParseStorageTemperatureDescriptor(output.AsSpan(0, ret));
+                        if (parsed is not null)
+                        {
+                            completedCleanly = true;
+                            lock (_storageProbeGate)
+                            {
+                                VerifiedStorageProbes.Add(probeId);
+                                _workingStorageIoctl = (path, propId);
+                            }
+                            return parsed;
+                        }
+                    }
+                }
+                completedCleanly = true;
+            }
+            catch { }
+            finally
+            {
                 if (h != IntPtr.Zero && h != new IntPtr(-1)) CloseHandle(h);
-                ProbeGuard.EndProbe(probeId);
+                if (!alreadyVerified)
+                {
+                    guard.EndProbe(probeId);
+                    if (completedCleanly)
+                    {
+                        lock (_storageProbeGate) VerifiedStorageProbes.Add(probeId);
+                    }
+                }
             }
         }
         return null;
     }
-
-    /// <summary>诊断日志上限（约 1MB）：超过就删掉旧文件重开一份，免得日志无限膨胀（同 App.WriteLog 的做法）。</summary>
-    private const long DiagLogLimit = 1_048_576;
 
     /// <summary>
     /// 读数是否可信：
@@ -650,7 +693,7 @@ public sealed class ThermalService : IDisposable
         return value.Value > 0.01;
     }
 
-    private static double? Pick(IHardware hw, SensorType type, params string[] names)
+    private static double? Pick(IHardware hw, SensorType type, ReadOnlySpan<string> names)
     {
         ISensor[] sensors = hw.Sensors;
         for (int ni = 0; ni < names.Length; ni++)

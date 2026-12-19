@@ -12,11 +12,14 @@ namespace Island.App.Animation;
 public sealed class PetFace
 {
     private static readonly Dictionary<uint, RadialGradientBrush> _glowBrushes = new();
+    private static readonly Dictionary<(string Style, string MoodKey, int Scale20), StreamGeometry> _mouthGeos = new();
+
     private static RadialGradientBrush GlowBrush(Color glow)
     {
-        uint k = (uint)(glow.A << 24 | glow.R << 16 | glow.G << 8 | glow.B);
+        byte qa = (byte)(glow.A & 0xF8);
+        uint k = (uint)(qa << 24 | glow.R << 16 | glow.G << 8 | glow.B);
         if (_glowBrushes.TryGetValue(k, out var b)) return b;
-        b = new RadialGradientBrush(glow, Colors.Transparent)
+        b = new RadialGradientBrush(Color.FromArgb(qa, glow.R, glow.G, glow.B), Colors.Transparent)
         {
             Center = new Point(0.5, 0.5),
             RadiusX = 0.5,
@@ -155,18 +158,18 @@ public sealed class PetFace
         _near = near;
         if (near) _lastAttention = now;
 
-        // 安静时偶尔做一次短促扫视，然后自然回到正前方，避免一直机械地左右摆动。
+        // 安静时偶尔做一次短促扫视，然后自然回到正前方，避免一直机械地左右摆动（放宽远距待机扫视间隔以延长 10fps 省电态占比）。
         if (!near && now >= _nextIdleGlance)
         {
             _idleLookX = Random.Shared.NextDouble() * 1.2 - 0.6;
             _idleLookY = Random.Shared.NextDouble() * 0.56 - 0.28;
-            _idleGlanceUntil = now + 0.22 + Random.Shared.NextDouble() * 0.28;
-            _nextIdleGlance = now + 3.0 + Random.Shared.NextDouble() * 4.0;
+            _idleGlanceUntil = now + 0.20 + Random.Shared.NextDouble() * 0.24;
+            _nextIdleGlance = now + 5.0 + Random.Shared.NextDouble() * 6.0;
         }
         if (!near && now >= _nextIdleWink)
         {
-            _idleWinkUntil = now + 0.42;
-            _nextIdleWink = now + 11.0 + Random.Shared.NextDouble() * 15.0;
+            _idleWinkUntil = now + 0.40;
+            _nextIdleWink = now + 14.0 + Random.Shared.NextDouble() * 16.0;
         }
 
         string m = CurrentMood(now, near);
@@ -202,7 +205,7 @@ public sealed class PetFace
             else
             {
                 _doubleBlink = false;
-                double gap = 2.4 + (Math.Sin(now * 12.9898) * 0.5 + 0.5) * 3.2;
+                double gap = 3.2 + (Math.Sin(now * 12.9898) * 0.5 + 0.5) * 3.8;
                 _blinkAt = now + gap * (_tired.Value > 0.3 ? 1.6 : 1.0);
             }
         }
@@ -678,41 +681,58 @@ public sealed class PetFace
             dc.DrawEllipse(null, pen, new Point(mx, my + 1.2 * s), 1.6 * s, (1.0 + 1.4 * yawn) * s);
             return;
         }
-        var mouth = new StreamGeometry();
-        using (var ctx = mouth.Open())
+        string moodKey = m switch
         {
-            double mw = Style == "frog" ? 13 * s : 7 * s;
-            if (m == "pout")
+            "pout" => "pout",
+            "hot" or "dizzy" => "wave",
+            "laugh" => "laugh",
+            _ when Style == "cat" && m is "default" or "happy" or "shy" or "wink" => "cat",
+            _ when Style == "frog" && m is "default" or "shy" => "frog",
+            _ => "smile",
+        };
+        int s20 = Math.Max(1, (int)Math.Round(s * 20));
+        double qs = s20 * 0.05;
+        var mk = (Style, moodKey, s20);
+        if (!_mouthGeos.TryGetValue(mk, out var mouth))
+        {
+            if (_mouthGeos.Count > 64) _mouthGeos.Clear();
+            mouth = new StreamGeometry();
+            using (var ctx = mouth.Open())
             {
-                ctx.BeginFigure(new Point(mx - mw * 0.45, my + 2 * s), false, false);
-                ctx.QuadraticBezierTo(new Point(mx, my - 2.2 * s), new Point(mx + mw * 0.45, my + 2 * s), true, false);
+                double mw = Style == "frog" ? 13 * qs : 7 * qs;
+                switch (moodKey)
+                {
+                    case "pout":
+                        ctx.BeginFigure(new Point(-mw * 0.45, 2 * qs), false, false);
+                        ctx.QuadraticBezierTo(new Point(0, -2.2 * qs), new Point(mw * 0.45, 2 * qs), true, false);
+                        break;
+                    case "wave":
+                        ctx.BeginFigure(new Point(-mw * 0.5, 0.5 * qs), false, false);
+                        ctx.QuadraticBezierTo(new Point(-mw * 0.25, -1.5 * qs), new Point(0, 0.5 * qs), true, false);
+                        ctx.QuadraticBezierTo(new Point(mw * 0.25, 2.5 * qs), new Point(mw * 0.5, 0.5 * qs), true, false);
+                        break;
+                    case "cat":
+                        ctx.BeginFigure(new Point(-mw * 0.52, -0.3 * qs), false, false);
+                        ctx.QuadraticBezierTo(new Point(-mw * 0.26, 3.2 * qs), new Point(0, 0.2 * qs), true, false);
+                        ctx.QuadraticBezierTo(new Point(mw * 0.26, 3.2 * qs), new Point(mw * 0.52, -0.3 * qs), true, false);
+                        break;
+                    case "frog":
+                        ctx.BeginFigure(new Point(-mw / 2, 0), false, false);
+                        ctx.LineTo(new Point(mw / 2, 0), true, false);
+                        break;
+                    default:
+                        double depth = moodKey == "laugh" ? 7.8 * qs : 4.2 * qs;
+                        ctx.BeginFigure(new Point(-mw / 2, 0), false, false);
+                        ctx.QuadraticBezierTo(new Point(0, depth), new Point(mw / 2, 0), true, false);
+                        break;
+                }
             }
-            else if (m is "hot" or "dizzy")
-            {
-                ctx.BeginFigure(new Point(mx - mw * 0.5, my + 0.5 * s), false, false);
-                ctx.QuadraticBezierTo(new Point(mx - mw * 0.25, my - 1.5 * s), new Point(mx, my + 0.5 * s), true, false);
-                ctx.QuadraticBezierTo(new Point(mx + mw * 0.25, my + 2.5 * s), new Point(mx + mw * 0.5, my + 0.5 * s), true, false);
-            }
-            else if (Style == "cat" && m is "default" or "happy" or "shy" or "wink")
-            {
-                ctx.BeginFigure(new Point(mx - mw * 0.52, my - 0.3 * s), false, false);
-                ctx.QuadraticBezierTo(new Point(mx - mw * 0.26, my + 3.2 * s), new Point(mx, my + 0.2 * s), true, false);
-                ctx.QuadraticBezierTo(new Point(mx + mw * 0.26, my + 3.2 * s), new Point(mx + mw * 0.52, my - 0.3 * s), true, false);
-            }
-            else if (Style == "frog" && m is "default" or "shy")
-            {
-                ctx.BeginFigure(new Point(mx - mw / 2, my), false, false);
-                ctx.LineTo(new Point(mx + mw / 2, my), true, false);
-            }
-            else
-            {
-                double depth = m == "laugh" ? 7.8 * s : 4.2 * s;
-                ctx.BeginFigure(new Point(mx - mw / 2, my), false, false);
-                ctx.QuadraticBezierTo(new Point(mx, my + depth), new Point(mx + mw / 2, my), true, false);
-            }
+            mouth.Freeze();
+            _mouthGeos[mk] = mouth;
         }
-        mouth.Freeze();
+        dc.PushTransform(RenderKit.TranslateOf(mx, my));
         dc.DrawGeometry(null, pen, mouth);
+        dc.Pop();
     }
 
     private void DrawGhost(DrawingContext dc, double cx, double cy, double baseW, double baseH,

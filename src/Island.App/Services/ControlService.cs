@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -185,7 +185,7 @@ public static class ControlService
 
             var hMonitors = new List<IntPtr>();
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
-                (IntPtr hMon, IntPtr hdcMon, ref RECT rectMon, IntPtr dataMon) =>
+                (IntPtr hMon, IntPtr hdcMon, ref Island.Native.NativeMethods.RECT rectMon, IntPtr dataMon) =>
                 {
                     hMonitors.Add(hMon);
                     return true;
@@ -319,7 +319,7 @@ public static class ControlService
 
         var hMonitors = new List<IntPtr>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
-            (IntPtr hMon, IntPtr hdcMon, ref RECT rectMon, IntPtr dataMon) =>
+            (IntPtr hMon, IntPtr hdcMon, ref Island.Native.NativeMethods.RECT rectMon, IntPtr dataMon) =>
             {
                 hMonitors.Add(hMon);
                 return true;
@@ -446,77 +446,7 @@ public static class ControlService
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PHYSICAL_MONITOR { public IntPtr hPhysicalMonitor; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string desc; }
 
-    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, ref RECT rect, IntPtr data);
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT { public int L, T, R, B; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT { public int X, Y; }
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
-
-    private static IntPtr GetPrimaryMonitorHandle()
-        => MonitorFromPoint(default, 1 /* MONITOR_DEFAULTTOPRIMARY */);
-
-    /// <summary>当前亮度 0..100（优先笔记本内建屏 WMI，再退外接屏 DDC/CI；均不支持返回 null）。</summary>
-    public static uint? GetBrightness()
-    {
-        if (TryGetWmiBrightness(out uint wmiPct)) return wmiPct;
-        if (!_ddcGate.Wait(1500)) return null;
-        try
-        {
-            IntPtr mon = GetPrimaryMonitorHandle();
-            if (mon == IntPtr.Zero) return null;
-            uint count = 0;
-            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(mon, ref count) || count == 0) return null;
-            var mons = new PHYSICAL_MONITOR[count];
-            if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons)) return null;
-            try
-            {
-                uint min = 0, cur = 0, max = 0;
-                bool ok = GetMonitorBrightness(mons[0].hPhysicalMonitor, ref min, ref cur, ref max);
-                if (!ok || max <= min || cur < min) return null;
-                return Math.Min(100u, (cur - min) * 100 / (max - min));
-            }
-            finally
-            {
-                DestroyPhysicalMonitors(count, mons);
-            }
-        }
-        catch { return null; }
-        finally { _ddcGate.Release(); }
-    }
-
-    public static bool SetBrightness(uint percent)
-    {
-        percent = Math.Min(100u, percent);
-        if (TrySetWmiBrightness(percent)) return true;
-        if (!_ddcGate.Wait(1500)) return false;
-        try
-        {
-            IntPtr mon = GetPrimaryMonitorHandle();
-            if (mon == IntPtr.Zero) return false;
-            uint count = 0;
-            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(mon, ref count) || count == 0) return false;
-            var mons = new PHYSICAL_MONITOR[count];
-            if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons)) return false;
-            try
-            {
-                uint min = 0, cur = 0, max = 0;
-                bool ok = GetMonitorBrightness(mons[0].hPhysicalMonitor, ref min, ref cur, ref max);
-                if (ok && max > min)
-                    return SetMonitorBrightness(mons[0].hPhysicalMonitor, min + (max - min) * percent / 100);
-                return false;
-            }
-            finally
-            {
-                DestroyPhysicalMonitors(count, mons);
-            }
-        }
-        catch { return false; }
-        finally { _ddcGate.Release(); }
-    }
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, ref Island.Native.NativeMethods.RECT rect, IntPtr data);
 
     private static bool TryGetWmiBrightness(out uint percent)
     {
@@ -745,91 +675,107 @@ public static class ControlService
         return conn;
     }
 
-    /// <summary>跑一条 netsh 命令并取回输出（带超时）；超时/失败返回 null。
-    /// 先启动异步读取再 WaitForExit：同步 ReadToEnd 会把超时架空，管道写满时还会互相死等。</summary>
+    /// <summary>跑一条 netsh 命令并取回输出（带超时）；超时/失败返回 null。</summary>
     private static string? RunNetsh(string args, int timeoutMs = 3000)
     {
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo("netsh", args)
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = ConsoleEncoding,
-                StandardErrorEncoding = ConsoleEncoding,
-                CreateNoWindow = true,
-            };
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(timeoutMs))
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
-                p.WaitForExit(1000);
-                return null;    // 超时：当作没拿到输出
-            }
-            string outp = outTask.Wait(1000) ? outTask.Result : "";
-            _ = errTask.Wait(500) ? errTask.Result : "";   // stderr 只为及时收干管道
-            return outp.Length == 0 ? null : outp;
-        }
-        catch { return null; }
+        var r = Island.Core.Monitoring.ProcessRunner.Run("netsh", args, timeoutMs, useLocalCodePage: true);
+        return r.TimedOut || r.Output.Length == 0 ? null : r.Output;
     }
 
-    // ---------- 蓝牙服务（服务级：bthserv） ----------
-    /// <summary>
-    /// 蓝牙服务（bthserv）是否在运行。
-    /// ⚠️ 这不是 Windows 11 的"蓝牙无线电开关"：无线电关掉时 bthserv 照样在跑。
-    /// 工程没引用 WinRT 投影，读不到真正的无线电状态，所以这里只报服务状态，
-    /// 界面文案也按"蓝牙服务"说，别宣称是无线电开关。
-    /// </summary>
+    // ---------- 蓝牙服务（服务级：bthserv，直调 advapi32 SCM 免除 ServiceController 包依赖） ----------
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_STATUS
+    {
+        public uint dwServiceType, dwCurrentState, dwControlsAccepted, dwWin32ExitCode, dwServiceSpecificExitCode, dwCheckPoint, dwWaitHint;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint dwAccess);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatus(IntPtr hService, out SERVICE_STATUS lpServiceStatus);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool StartServiceW(IntPtr hService, uint dwNumServiceArgs, IntPtr lpServiceArgVectors);
+    [DllImport("advapi32.dll", EntryPoint = "ControlService", SetLastError = true)]
+    private static extern bool ControlWin32Service(IntPtr hService, uint dwControl, out SERVICE_STATUS lpServiceStatus);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+    private const uint ScManagerConnect = 0x0001, ServiceQueryStatus = 0x0004, ServiceStart = 0x0010, ServiceStop = 0x0020;
+    private const uint ServiceStopped = 1, ServiceRunning = 4, ServiceControlStop = 1;
+
     public static bool BluetoothEnabled
     {
         get
         {
+            IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
+            if (scm == IntPtr.Zero) return false;
             try
             {
-                using var svc = new System.ServiceProcess.ServiceController("bthserv");
-                return svc.Status == System.ServiceProcess.ServiceControllerStatus.Running;
+                IntPtr svc = OpenServiceW(scm, "bthserv", ServiceQueryStatus);
+                if (svc == IntPtr.Zero) return false;
+                try { return QueryServiceStatus(svc, out var st) && st.dwCurrentState == ServiceRunning; }
+                finally { CloseServiceHandle(svc); }
             }
-            catch { return false; }
+            finally { CloseServiceHandle(scm); }
         }
     }
 
-    /// <summary>
-    /// 开关蓝牙服务（bthserv）。返回 (是否成功, 提示文案)。
-    /// 以前失败被静默吞掉，用户以为按钮坏了；现在明确回报成功/失败原因。
-    /// ⚠️ 停服务要管理员权限，普通权限下会 Access Denied——
-    /// 这时引导用户用管理员模式运行，或点"打开蓝牙设置"交给系统设置处理。
-    /// </summary>
     public static (bool Ok, string Message) SetBluetooth(bool enable)
     {
+        IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
+        if (scm == IntPtr.Zero)
+            return (false, "开关蓝牙服务失败：无法连接服务管理器");
         try
         {
-            using var svc = new System.ServiceProcess.ServiceController("bthserv");
-            bool running = svc.Status == System.ServiceProcess.ServiceControllerStatus.Running;
-            if (enable && !running)
+            IntPtr svc = OpenServiceW(scm, "bthserv", ServiceQueryStatus | (enable ? ServiceStart : ServiceStop));
+            if (svc == IntPtr.Zero)
             {
-                svc.Start();
-                try { svc.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Running, TimeSpan.FromSeconds(3)); } catch { }
-                return (true, "蓝牙服务已启动");
+                int err = Marshal.GetLastWin32Error();
+                return err == 5
+                    ? (false, "需要管理员权限才能开关蓝牙服务（可改用系统设置）")
+                    : (false, $"开关蓝牙服务失败（错误码 {err}）");
             }
-            if (!enable && running)
+            try
             {
-                svc.Stop();
-                try { svc.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(3)); } catch { }
-                return (true, "蓝牙服务已停止");
+                bool running = QueryServiceStatus(svc, out var st) && st.dwCurrentState == ServiceRunning;
+                if (enable && !running)
+                {
+                    if (!StartServiceW(svc, 0, IntPtr.Zero))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (err == 5) return (false, "需要管理员权限才能开关蓝牙服务（可改用系统设置）");
+                        if (err != 1056) return (false, $"启动蓝牙服务失败（错误码 {err}）");
+                    }
+                    WaitForServiceState(svc, ServiceRunning, 3000);
+                    return (true, "蓝牙服务已启动");
+                }
+                if (!enable && running)
+                {
+                    if (!ControlWin32Service(svc, ServiceControlStop, out _))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (err == 5) return (false, "需要管理员权限才能开关蓝牙服务（可改用系统设置）");
+                        if (err != 1062) return (false, $"停止蓝牙服务失败（错误码 {err}）");
+                    }
+                    WaitForServiceState(svc, ServiceStopped, 3000);
+                    return (true, "蓝牙服务已停止");
+                }
+                return (true, enable ? "蓝牙服务已在运行" : "蓝牙服务已停止");
             }
-            return (true, enable ? "蓝牙服务已在运行" : "蓝牙服务已停止");
+            finally { CloseServiceHandle(svc); }
         }
-        catch (UnauthorizedAccessException)
+        finally { CloseServiceHandle(scm); }
+    }
+
+    private static void WaitForServiceState(IntPtr svc, uint targetState, int timeoutMs)
+    {
+        long deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
         {
-            return (false, "需要管理员权限才能开关蓝牙服务（可改用系统设置）");
-        }
-        catch (Exception ex)
-        {
-            return (false, "开关蓝牙服务失败：" + ex.Message);
+            if (QueryServiceStatus(svc, out var st) && st.dwCurrentState == targetState) return;
+            System.Threading.Thread.Sleep(100);
         }
     }
 
@@ -978,104 +924,30 @@ public static class ControlService
     /// <summary>打开指定系统设置页（ms-settings: 协议）。</summary>
     // ---------- 电源计划（YASB PowerPlan 同款：powercfg 枚举/切换，免管理员） ----------
 
-    // ---------- 控制台输出编码（powercfg 的中文输出按本机代码页，不是 UTF-8） ----------
-
-    /// <summary>
-    /// 本机控制台输出编码（ANSI/OEM 代码页，如 936=GBK）。
-    /// powercfg /LIST 走管道时输出的是本机代码页字节，.NET 默认按 UTF-8 解码
-    /// → 中文电源计划名（"平衡"）全变乱码。
-    /// .NET 8 不内置 GBK：Encoding.GetEncoding(936) 会抛 ArgumentException，
-    /// 必须先注册 CodePagesEncodingProvider（见 csproj 里的 System.Text.Encoding.CodePages）。
-    /// </summary>
-    internal static readonly Encoding ConsoleEncoding = ResolveConsoleEncoding();
-
-    /// <summary>取本机 ANSI 代码页：注册表 ACP → 当前 UI 语言的 ANSICodePage → Encoding.Default。</summary>
-    private static Encoding ResolveConsoleEncoding()
-    {
-        // 只注册一次：重复注册无副作用，但放在这里保证后面 GetEncoding(936) 能用
-        try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); }
-        catch { /* 已注册或本机不支持 */ }
-
-        // ① 注册表里的 ANSI 代码页（HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage\ACP）
-        try
-        {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                @"SYSTEM\CurrentControlSet\Control\Nls\CodePage", writable: false);
-            if (key?.GetValue("ACP") is string s && int.TryParse(s, out int cp) && cp > 0)
-                return Encoding.GetEncoding(cp);
-        }
-        catch { /* 取不到就退下一档 */ }
-
-        // ② 当前 UI 语言的 ANSI 代码页
-        try
-        {
-            int cp = System.Globalization.CultureInfo.InstalledUICulture.TextInfo.ANSICodePage;
-            if (cp > 0) return Encoding.GetEncoding(cp);
-        }
-        catch { }
-
-        // ③ 兜底
-        try { return Encoding.Default; } catch { return Encoding.UTF8; }
-    }
-
     /// <summary>所有电源计划（Guid + 名称）+ 当前激活项索引。</summary>
     public static (List<(string Id, string Name)> Plans, int ActiveIndex) GetPowerPlans()
     {
         var plans = new List<(string Id, string Name)>();
         int active = -1;
-        try
+        var r = Island.Core.Monitoring.ProcessRunner.Run("powercfg.exe", "/LIST", timeoutMs: 3000, useLocalCodePage: true);
+        if (r.Output.Length == 0) return (plans, active);
+        var re = new System.Text.RegularExpressions.Regex(
+            @"GUID:\s*([0-9a-fA-F-]{36})\s*\(([^)]*)\)\s*(\*)?");
+        foreach (System.Text.RegularExpressions.Match m in re.Matches(r.Output))
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("powercfg.exe", "/LIST")
-            {
-                CreateNoWindow = true, UseShellExecute = false,
-                RedirectStandardOutput = true,
-                // 按本机代码页解码，否则"平衡"变成乱码
-                StandardOutputEncoding = ConsoleEncoding,
-            };
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return (plans, active);
-            // 先启动异步读取再等退出：同步 ReadToEnd 会把 WaitForExit 的超时架空，
-            // 管道被写满时还会互相死等（同 RunNetsh 的做法）。
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(3000))
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
-                p.WaitForExit(1000);
-            }
-            string output = outTask.Wait(1000) ? outTask.Result : "";
-            // 行格式：电源方案 GUID: xxxx  (平衡) *   —— 中英文系统都兼容
-            var re = new System.Text.RegularExpressions.Regex(
-                @"GUID:\s*([0-9a-fA-F-]{36})\s*\(([^)]*)\)\s*(\*)?");
-            foreach (System.Text.RegularExpressions.Match m in re.Matches(output))
-            {
-                plans.Add((m.Groups[1].Value, m.Groups[2].Value.Trim()));
-                if (m.Groups[3].Success && m.Groups[3].Value == "*")
-                    active = plans.Count - 1;
-            }
+            plans.Add((m.Groups[1].Value, m.Groups[2].Value.Trim()));
+            if (m.Groups[3].Success && m.Groups[3].Value == "*")
+                active = plans.Count - 1;
         }
-        catch { }
         return (plans, active);
     }
 
     public static bool SetPowerPlan(string guid)
     {
         if (!Guid.TryParse(guid, out var parsed)) return false;
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo("powercfg.exe", $"/SETACTIVE {parsed:D}")
-            { CreateNoWindow = true, UseShellExecute = false };
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return false;
-            if (!p.WaitForExit(3000))
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
-                return false;
-            }
-            return p.ExitCode == 0;
-        }
-        catch { return false; }
+        var r = Island.Core.Monitoring.ProcessRunner.Run("powercfg.exe", $"/SETACTIVE {parsed:D}", timeoutMs: 3000);
+        return !r.TimedOut && r.ExitCode == 0;
     }
-
     // ---------- 内存清理（LiteMonitor 同款：本进程 GC + 尽量清空各进程工作集） ----------
 
     /// <summary>立即清理内存（async 版，不阻塞 UI）：返回释放的可用内存增量（MB，可能为 0）。
@@ -1085,8 +957,22 @@ public static class ControlService
     private static int _cleaning;
 
     /// <summary>
-    /// 轻量自瘦身（不扫描其它进程）：修剪瞬态渲染缓存 + 压缩 LOH/Gen2 GC + 收缩本进程工作集。
-    /// 启动稳定后与长时收起待机时定期调用，可将常驻内存稳定控制在极低水位。
+    /// 后台定时温和自瘦身：保留高频冻结画刷/几何缓存，仅做非阻塞优化回收与工作集修剪，避免周期触发双次阻塞式 LOH 压缩突刺与缓存重建风暴。
+    /// </summary>
+    public static void TrimSelfIdle()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            IntPtr self = new IntPtr(-1);
+            EmptyWorkingSet(self);
+            SetProcessWorkingSetSizeEx(self, new IntPtr(-1), new IntPtr(-1), 0);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 深度自瘦身（用户手动点击「清理内存」时调用）：修剪瞬态渲染缓存 + 压缩 LOH/Gen2 GC + 收缩本进程工作集。
     /// </summary>
     public static void TrimSelfWorkingSet()
     {
@@ -1108,12 +994,6 @@ public static class ControlService
 
     private const uint ProcessSetQuotaAndQueryLimited = 0x0100 | 0x1000;
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
     /// <summary>真正的清理动作（跑在后台线程）：并发防重入 + 自瘦身 + 仅以最小权限 (0x1100) 收缩用户进程工作集，严禁 PROCESS_ALL_ACCESS 触发游戏反作弊。</summary>
     private static long RunMemoryCleanup()
     {
@@ -1132,11 +1012,11 @@ public static class ControlService
                 finally { p.Dispose(); }
 
                 if (pid <= 4 || pid == selfId) continue;
-                IntPtr hProc = OpenProcess(ProcessSetQuotaAndQueryLimited, false, (uint)pid);
+                IntPtr hProc = Island.Native.NativeMethods.OpenProcess(ProcessSetQuotaAndQueryLimited, false, (uint)pid);
                 if (hProc == IntPtr.Zero) continue;
                 try { EmptyWorkingSet(hProc); }
                 catch { }
-                finally { CloseHandle(hProc); }
+                finally { Island.Native.NativeMethods.CloseHandle(hProc); }
             }
             return Math.Max(0, AvailableMB() - before);
         }
@@ -1148,33 +1028,9 @@ public static class ControlService
 
     /// <summary>零分配 Win32 GlobalMemoryStatusEx 读取当前可用物理内存（MB），替代高开销的 PerformanceCounter。</summary>
     private static long AvailableMB()
-    {
-        try
-        {
-            var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-            if (GlobalMemoryStatusEx(ref ms))
-                return (long)(ms.ullAvailPhys / (1024UL * 1024UL));
-        }
-        catch { }
-        return 0;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MEMORYSTATUSEX
-    {
-        public uint dwLength;
-        public uint dwMemoryLoad;
-        public ulong ullTotalPhys;
-        public ulong ullAvailPhys;
-        public ulong ullTotalPageFile;
-        public ulong ullAvailPageFile;
-        public ulong ullTotalVirtual;
-        public ulong ullAvailVirtual;
-        public ulong ullAvailExtendedVirtual;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+        => Island.Native.NativeMethods.TryGetMemoryStatus(out var ms)
+            ? (long)(ms.ullAvailPhys / (1024UL * 1024UL))
+            : 0;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetProcessWorkingSetSizeEx(

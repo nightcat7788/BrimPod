@@ -1,7 +1,7 @@
-MyIsland 第三方开源软件声明 (Third-Party Open Source Notices)
+BrimPod (formerly MyIsland) 第三方开源软件声明 (Third-Party Open Source Notices)
 ================================================================
 
-MyIsland 使用或包含了以下开源软件组件。感谢各上游社区与开发者的贡献。
+BrimPod 使用或包含了以下开源软件组件。感谢各上游社区与开发者的贡献。
 
 ----------------------------------------------------------------
 1. Mozilla Public License 2.0 (MPL-2.0) 组件
@@ -46,7 +46,7 @@ MPL-2.0 许可证全文见：https://mozilla.org/MPL/2.0/
 ----------------------------------------------------------------
 以下组件受 MIT License 约束：
 
-- NAudio (2.2.1)
+- NAudio.Wasapi / NAudio.Core (2.2.1)
   Copyright (c) 2020 Mark Heath
   https://github.com/naudio/NAudio
 
@@ -75,6 +75,10 @@ MPL-2.0 许可证全文见：https://mozilla.org/MPL/2.0/
 - m1ddc（Apple Silicon DDC/CI 后端，提交 7339ceebb03f691b1eaeb8471dca301d215d19c8）
   Copyright (c) 2021 waydabber
   https://github.com/waydabber/m1ddc
+
+- Qyin Liquid Glass (2.0.0)（分层光学折光思路与可中断耦合弹簧参数参考，基于 C# 原生重写）
+  Copyright (c) 2026 Qyin24
+  https://github.com/Qyin24/qyin-liquid-glass (MIT License 2.0 runtime & presets)
 
 MIT License 原文：
 Permission is hereby granted, free of charge, to any person obtaining a copy

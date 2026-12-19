@@ -12,9 +12,10 @@
     <LangVersion>latest</LangVersion>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- 自产代码全部链接进单一 exe：本机 WDAC 策略逐 DLL 检查，
-         合并后只需签一个 exe 即可运行（参考 BrimDeck.Sensors 链接源文件的做法） -->
-    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <!-- 叶子可执行应用无需产出 refint 引用程序集，同时消除 WPF 双阶段编译对 refint\BrimPod.dll 的并发文件锁 -->
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <!-- 应用界面四语种由 I18n.cs 自包含翻译，收敛框架卫星资源语言以消除 17 个无用 zh-Hans/*.resources.dll 子目录 -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <!-- obj\ 下有 publish 生成的 *.g.cs（App.g.cs 等）。默认排除在编译项外；
@@ -41,14 +42,68 @@
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
   </ItemGroup>
 
-  <!-- 发布版（带 RuntimeIdentifier）才开：预编译代码 + 关分层编译。
-       分层编译会在启动几分钟后于后台重编译热方法，表现为首次展开面板时的 CPU 突刺；
-       代价是冷启动略慢一点，对常驻应用是净收益。 -->
+  <!-- 发布版（带 RuntimeIdentifier）：单文件内存按需解压 + 核心启动程序集 ReadyToRun + QuickJIT（无 PGO 突刺）。
+       对未使用的 WinForms/Ribbon/打印及冷门重型库排除 R2R 机器码膨胀，结合 EnableCompressionInSingleFile 大幅缩减磁盘与安装包体积。 -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
-    <TieredCompilation>false</TieredCompilation>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <TieredCompilation>true</TieredCompilation>
+    <TieredCompilationQuickJit>true</TieredCompilationQuickJit>
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
+    <TieredPGO>false</TieredPGO>
     <PublishReadyToRun>true</PublishReadyToRun>
     <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <PublishReadyToRunExclude Include="Microsoft.Windows.SDK.NET.dll" />
+    <PublishReadyToRunExclude Include="WinRT.Runtime.dll" />
+    <PublishReadyToRunExclude Include="System.Windows.Forms.dll" />
+    <PublishReadyToRunExclude Include="System.Windows.Forms.Design.dll" />
+    <PublishReadyToRunExclude Include="System.Windows.Forms.Design.Editors.dll" />
+    <PublishReadyToRunExclude Include="System.Windows.Forms.Primitives.dll" />
+    <PublishReadyToRunExclude Include="WindowsFormsIntegration.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.VisualBasic.Core.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.VisualBasic.Forms.dll" />
+    <PublishReadyToRunExclude Include="System.Design.dll" />
+    <PublishReadyToRunExclude Include="System.Drawing.Common.dll" />
+    <PublishReadyToRunExclude Include="System.Drawing.Design.dll" />
+    <PublishReadyToRunExclude Include="System.Windows.Controls.Ribbon.dll" />
+    <PublishReadyToRunExclude Include="ReachFramework.dll" />
+    <PublishReadyToRunExclude Include="System.Printing.dll" />
+    <PublishReadyToRunExclude Include="System.Private.Xml.dll" />
+    <PublishReadyToRunExclude Include="System.Private.Xml.Linq.dll" />
+    <PublishReadyToRunExclude Include="System.Data.Common.dll" />
+    <PublishReadyToRunExclude Include="System.Linq.Expressions.dll" />
+    <PublishReadyToRunExclude Include="System.Private.DataContractSerialization.dll" />
+    <PublishReadyToRunExclude Include="LibreHardwareMonitorLib.dll" />
+    <PublishReadyToRunExclude Include="HidSharp.dll" />
+  </ItemGroup>
+
+  <!-- 在 ResolveRuntimePackAssets 之后、GenerateDepsFile 与单文件打包之前统一剔除纯 WPF 应用永不加载的
+       WinForms / VisualBasic / Office Ribbon 与转储调试器二进制，确保内嵌 deps.json 与包体 100% 自洽。 -->
+  <Target Name="PruneUnusedWindowsDesktopPackAssets" AfterTargets="ResolveRuntimePackAssets" Condition="'$(RuntimeIdentifier)' != ''">
+    <ItemGroup>
+      <_PrunedDesktopPackAsset Include="@(RuntimePackAsset)"
+                               Condition="$([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('System.Windows.Forms'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('WindowsFormsIntegration'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('Microsoft.VisualBasic'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('System.Design'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('System.Drawing.Design'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('Microsoft.DiaSymReader.Native'))
+                                       Or $([System.String]::Copy('%(RuntimePackAsset.Filename)').StartsWith('mscordaccore'))
+                                       Or '%(RuntimePackAsset.Filename)' == 'mscordbi'
+                                       Or '%(RuntimePackAsset.Filename)' == 'createdump'" />
+      <RuntimePackAsset Remove="@(_PrunedDesktopPackAsset)" />
+      <ReferenceCopyLocalPaths Remove="@(_PrunedDesktopPackAsset)" />
+    </ItemGroup>
+  </Target>
 
   <!-- 以源文件链接方式并入 Core 与 Native（不再 ProjectReference 出 DLL） -->
   <ItemGroup>
@@ -58,30 +113,18 @@
 
   <ItemGroup>
     <PackageReference Include="System.Management" Version="10.0.2" />
-    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
-    <!-- 控制台输出编码：powercfg /LIST 走管道输出的是本机代码页字节（本机 ACP=936=GBK），
-         .NET 默认按 UTF-8 解码会让中文电源计划名变乱码；.NET 8 不内置 GBK，
-         必须引用 CodePagesEncodingProvider 才能 Encoding.GetEncoding(936)。 -->
-    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+    <!-- LibreHardwareMonitorLib 传递引用的 Linux POSIX 辅助库在 Windows 上永不调用，显式排除省去 2MB 原生/托管冗余 -->
+    <PackageReference Include="Mono.Posix.NETStandard" Version="1.0.0" ExcludeAssets="all" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
   <!-- CPU/GPU 温度统一通过 LibreHardwareMonitorLib 0.9.6 + 微软签名 PawnIO 驱动读取，
        已彻底移除旧的未签名 inpoutx64.dll 物理内存直读路径，安全红线仍保留在打包排除项中。 -->
 
-  <!-- 产品 logo：托盘图标 + 可执行文件图标 -->
+  <!-- 产品可执行文件与托盘内嵌图标（TrayIcon 直接从 PE 资源提取，无需额外随包散落 png/ico） -->
   <ItemGroup>
-    <Content Include="..\..\branding\island-logo-32.png">
-      <Link>island-logo-32.png</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="..\..\branding\island-logo.ico">
-      <Link>island-logo.ico</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
     <None Include="..\..\branding\island-logo.ico">
       <Link>app.ico</Link>
     </None>

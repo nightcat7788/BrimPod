@@ -15,12 +15,12 @@
     另外，产物文件名（BrimPod-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.5.8 —— 全仓深度审查 20 项修复（提权/凭据安全加固、CoreAudio MTA 防死锁、混合 DPI 多屏、macOS 贴边/位图/DDC 与增量解析） -->
-    <Version>1.5.8</Version>
+    <!-- 语义化版本：1.5.9 —— 启动与 CPU/GPU 采样提速、单文件压缩瘦身（-67% 安装体积）与双端分层液态玻璃 UI 升级 -->
+    <Version>1.5.9</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.5.0.0</AssemblyVersion>
-    <FileVersion>1.5.8.0</FileVersion>
-    <InformationalVersion>1.5.8</InformationalVersion>
+    <FileVersion>1.5.9.0</FileVersion>
+    <InformationalVersion>1.5.9</InformationalVersion>
   </PropertyGroup>
 
   <!--

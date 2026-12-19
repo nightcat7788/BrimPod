@@ -80,6 +80,19 @@ internal static class StartupServiceTests
                 && !StartupService.CanSafelyHardenAppDirectory(@"C:\"));
             check("允许对独立命名的便携版目录执行目录 ACL 加固",
                 StartupService.CanSafelyHardenAppDirectory(dedicatedPortableDir));
+
+            const string samplePlan = "电源方案 GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (平衡) *";
+            int acpLen = Island.Core.Monitoring.ProcessRunner.WideCharToMultiByte(0, 0, samplePlan, samplePlan.Length, null, 0, IntPtr.Zero, IntPtr.Zero);
+            byte[] acpBytes = new byte[Math.Max(1, acpLen)];
+            Island.Core.Monitoring.ProcessRunner.WideCharToMultiByte(0, 0, samplePlan, samplePlan.Length, acpBytes, acpBytes.Length, IntPtr.Zero, IntPtr.Zero);
+            check("ProcessRunner.DecodeConsoleBytes 原生解码本机中文代码页字节流且兼容空缓冲",
+                Island.Core.Monitoring.ProcessRunner.DecodeConsoleBytes(ReadOnlySpan<byte>.Empty) == ""
+                && Island.Core.Monitoring.ProcessRunner.DecodeConsoleBytes(acpBytes) == samplePlan);
+
+            check("NativeMethods.TryGetMemoryStatus 原生读取物理内存总量与可用量有效",
+                Island.Native.NativeMethods.TryGetMemoryStatus(out var mem)
+                && mem.ullTotalPhys > 64UL * 1024 * 1024
+                && mem.ullAvailPhys <= mem.ullTotalPhys);
         }
     }
 }

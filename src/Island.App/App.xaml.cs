@@ -49,8 +49,6 @@ public partial class App : Application
 
         base.OnStartup(e);
 
-        try { System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); } catch { }
-
         // 无界面命令行模式：供安装包与设置中心提权助手静默写入/清理开机自启计划任务，不抢实例锁、不建窗口
         if (TryHandleStartupModeCli(e.Args, out int cliExitCode))
         {
@@ -69,17 +67,7 @@ public partial class App : Application
         // 先探测是否已有实例在跑（含管理员高完整性实例导致的 UnauthorizedAccessException）
         if (IsAnotherInstanceRunning())
         {
-            if (TryWakeRunningInstance())
-            {
-                Shutdown();
-                return;
-            }
-            System.Windows.MessageBox.Show(
-                Island.Core.Monitoring.I18n.Pick("BrimPod 已在运行（可通过托盘图标管理）。", "BrimPod is already running (check system tray).", "BrimPod は既に実行中です（システムトレイを確認してください）。", "BrimPod 已在執行（可透過系統匣圖示管理）。"),
-                Island.Core.Monitoring.I18n.BrandName,
-                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
-                System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
-            Shutdown();
+            WakeExistingOrExit();
             return;
         }
 
@@ -118,18 +106,7 @@ public partial class App : Application
         }
         if (!_firstInstance || alreadyRunningRace)
         {
-            // 已有实例在跑：给它发唤起信号，让它把岛体显示出来，然后自己静默退出
-            if (TryWakeRunningInstance())
-            {
-                Shutdown();
-                return;
-            }
-            System.Windows.MessageBox.Show(
-                Island.Core.Monitoring.I18n.Pick("BrimPod 已在运行（可通过托盘图标管理）。", "BrimPod is already running (check system tray).", "BrimPod は既に実行中です（システムトレイを確認してください）。", "BrimPod 已在執行（可透過系統匣圖示管理）。"),
-                Island.Core.Monitoring.I18n.BrandName,
-                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
-                System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
-            Shutdown();
+            WakeExistingOrExit();
             return;
         }
 
@@ -499,6 +476,7 @@ public partial class App : Application
             SetDecorNotch = on => _island?.SetDecorNotch(on),
             SetDecorLetters = on => _island?.SetDecorLetters(on),
             SetComboNumericHero = on => _island?.SetComboNumericHero(on),
+            SetGlassReflection = m => _island?.SetGlassReflection(m),
             SetClipboardRetention = r => Services.ClipboardService.SetRetention(r),
             SetWeatherCity = c => _island?.SetWeatherCity(c),
             ShowDashSettings = () => _island?.ShowDashSettings(),
@@ -522,8 +500,22 @@ public partial class App : Application
         win.ShowDialog();
     }
 
-    private static bool IsElevated()
+    private void WakeExistingOrExit()
     {
+        if (!TryWakeRunningInstance())
+        {
+            System.Windows.MessageBox.Show(
+                Island.Core.Monitoring.I18n.Pick("BrimPod 已在运行（可通过托盘图标管理）。", "BrimPod is already running (check system tray).", "BrimPod は既に実行中です（システムトレイを確認してください）。", "BrimPod 已在執行（可透過系統匣圖示管理）。"),
+                Island.Core.Monitoring.I18n.BrandName,
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information,
+                System.Windows.MessageBoxResult.OK, System.Windows.MessageBoxOptions.DefaultDesktopOnly);
+        }
+        Shutdown();
+    }
+
+    internal static bool IsElevated()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
         try
         {
             using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
@@ -702,23 +694,10 @@ public partial class App : Application
     {
         try
         {
-            string exe = Environment.ProcessPath ?? "";
             int myPid = Environment.ProcessId;
             string extra = enableAdminAutoStart ? $" {EnableAdminAutoStartFlag}" : "";
-            string? targetExe = null;
-            if ((exe.EndsWith("BrimPod.exe", StringComparison.OrdinalIgnoreCase)
-                 || exe.EndsWith("Island.App.exe", StringComparison.OrdinalIgnoreCase))
-                && File.Exists(exe))
-            {
-                targetExe = Path.GetFullPath(exe);
-            }
-            else
-            {
-                string bundledExe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "BrimPod.exe"));
-                if (File.Exists(bundledExe)) targetExe = bundledExe;
-            }
-
-            if (targetExe is not null)
+            string? targetExe = StartupService.ExePath;
+            if (!string.IsNullOrEmpty(targetExe) && File.Exists(targetExe))
             {
                 var psi = new System.Diagnostics.ProcessStartInfo
                 {

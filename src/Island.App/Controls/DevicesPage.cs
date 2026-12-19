@@ -14,7 +14,7 @@ namespace Island.App.Controls;
 /// 顶部状态汇总栏 + 每设备独立圆角卡片（柔和主色底晕 + 大电量环 + 矢量设备剪影
 /// + 零分配冻结闪电角标 + 大号百分比 + 状态胶囊 + 悬停高亮）。
 /// </summary>
-public sealed class DevicesPage : FrameworkElement
+public sealed class DevicesPage : DpiAwareElement
 {
     public Palette? Palette { get; set; }
 
@@ -55,29 +55,6 @@ public sealed class DevicesPage : FrameworkElement
         }
         arc.Freeze();
         return arc;
-    }
-
-    private double _cachedPpd;
-    private double Ppd
-    {
-        get
-        {
-            if (_cachedPpd > 0) return _cachedPpd;
-            try
-            {
-                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
-            }
-            catch { }
-            return 1.0;
-        }
-    }
-
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        base.OnDpiChanged(oldDpi, newDpi);
-        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
-            _cachedPpd = newDpi.PixelsPerDip;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)

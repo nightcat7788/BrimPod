@@ -138,11 +138,11 @@ public static class I18n
         var lang = _current;
         if (!ContainsCjk(text) && !text.Contains("MyIsland", StringComparison.Ordinal)) return text;
 
-        string src = text.Contains("MyIsland", StringComparison.Ordinal) && Dict.ContainsKey(NormalizeBrand(text))
+        string src = text.Contains("MyIsland", StringComparison.Ordinal) && Tables.Dict.ContainsKey(NormalizeBrand(text))
             ? NormalizeBrand(text)
             : text;
         if (lang == AppLanguage.ZhCn)
-            return Dict.ContainsKey(src) ? src : text;
+            return Tables.Dict.ContainsKey(src) ? src : text;
 
         var key = (lang, src, false);
         if (Memo.TryGetValue(key, out string? hit)) return hit;
@@ -171,12 +171,12 @@ public static class I18n
 
     private static string TranslateCore(string src, AppLanguage lang, bool allowZhTwFallback)
     {
-        if (Dict.TryGetValue(src, out var entry))
+        if (Tables.Dict.TryGetValue(src, out var entry))
             return SelectEntry(entry, lang);
 
         // 处理末尾带空格/冒号/箭头的复合按钮或标签（如 "今日 "、"类型 "、"自定义 ›"）
         string trimmed = src.Trim();
-        if (trimmed.Length > 0 && trimmed != src && Dict.TryGetValue(trimmed, out var trimEntry))
+        if (trimmed.Length > 0 && trimmed != src && Tables.Dict.TryGetValue(trimmed, out var trimEntry))
         {
             string core = SelectEntry(trimEntry, lang);
             int lead = src.IndexOf(trimmed, StringComparison.Ordinal);
@@ -187,7 +187,7 @@ public static class I18n
         if (trimmed.EndsWith(" ›", StringComparison.Ordinal))
         {
             string stem = trimmed[..^2].TrimEnd();
-            if (Dict.TryGetValue(stem, out var stemEntry))
+            if (Tables.Dict.TryGetValue(stem, out var stemEntry))
                 return SelectEntry(stemEntry, lang) + " ›";
         }
 
@@ -450,9 +450,11 @@ public static class I18n
             nameof(lang), lang, "ForLang 仅支持 En/Ja/ZhTw；新增语言时必须在此处显式处理"),
     };
 
-    // ==================== 四语言精确界面词典 ====================
+    // ==================== 四语言精确界面词典（嵌套静态类按需延迟初始化，简体中文启动零词典构建开销） ====================
 
-    private static readonly Dictionary<string, (string En, string Ja, string ZhTw)> Dict = new(StringComparer.Ordinal)
+    private static class Tables
+    {
+    internal static readonly Dictionary<string, (string En, string Ja, string ZhTw)> Dict = new(StringComparer.Ordinal)
     {
         // 品牌与窗口标题
         ["BrimPod 设置"] = ("BrimPod Settings", "BrimPod 設定", "BrimPod 設定"),
@@ -700,6 +702,11 @@ public static class I18n
         ["小形象款式"] = ("Pet Style", "ペットスタイル", "小形象款式"),
         ["小形象配色"] = ("Pet Color", "ペットカラー", "小形象配色"),
         ["胶囊造型与装饰（Mac 同款）"] = ("Capsule Shape & Styling", "カプセル形状とスタイル", "膠囊造型與裝飾"),
+        ["液态玻璃折光质感"] = ("Liquid Glass Refraction", "リキッドガラス質感", "液態玻璃折光質感"),
+        ["自然融合（默认）"] = ("Soft Blend (Default)", "ナチュラル（既定）", "自然融合（預設）"),
+        ["低调微光"] = ("Subtle Gleam", "控えめな微光", "低調微光"),
+        ["晶莹通透"] = ("Crystal Clear", "クリスタル高光沢", "晶瑩通透"),
+        ["关闭（经典纯色）"] = ("Off (Classic Solid)", "オフ（クラシック単色）", "關閉（經典純色）"),
         ["贴顶刘海造型（关闭为默认悬浮纯圆角时间胶囊）"] = ("Top Notch Shape (Off = Floating Rounded Pill)", "上端ノッチ形状（オフ＝角丸フローティング）", "貼頂瀏海造型（關閉為預設懸浮純圓角膠囊）"),
         ["刘海融合造型（顶部凹弧贴边）"] = ("Top Notch Blend", "ノッチ融合スタイル", "瀏海融合造型（頂部凹弧貼邊）"),
         ["字母标识环（圆环内显示 C / M / G / D，关闭显示矢量图标）"] = ("Letter Gauge Rings (C / M / G / D inside rings)", "文字ゲージリング（C / M / G / D を表示）", "字母標識環（圓環內顯示 C / M / G / D，關閉顯示圖示）"),
@@ -972,7 +979,7 @@ public static class I18n
 
     // ==================== 繁體中文术语优先替换 + 简繁字表兜底 ====================
 
-    private static readonly (string Cn, string Tw)[] ZhTwTerms =
+    internal static readonly (string Cn, string Tw)[] ZhTwTerms =
     [
         ("内存", "記憶體"), ("显存", "顯存"), ("硬盘", "硬碟"), ("磁盘", "磁碟"),
         ("剪贴板", "剪貼簿"), ("默认", "預設"), ("设置", "設定"), ("网络", "網路"),
@@ -996,7 +1003,7 @@ public static class I18n
     private const string TraditionalChars =
         "萬與專業叢東絲丟兩嚴喪個豐臨爲麗舉麼義烏樂喬習鄉書買亂爭於虧雲亙亞產畝親褻億僅從侖倉儀們價衆優夥會傴傘偉傳傷倫僞佇體餘傭僉俠侶僥偵側僑儈儕儂俁儔儼倆儷儉債傾傺僂僨償儻儐儲儺兒兌兗黨蘭關興茲養獸囅內岡冊再冒冕冗寫軍農冢衝決況凍淨悽涼凌減湊凜幾鳳鳧憑凱擊凼鑿芻劃劉則剛創刪別剗剄劊劌剴劑剮劍剝劇勸辦務勱動勵勁勞勢勳勐勩勻匭匱區醫華協單賣盧滷臥衛卻巹廠廳歷厲壓厭厙廁廂厴廈廚廄廝縣參靉靆雙發變敘疊葉號嘆嘰籲後嚇呂嗎吣噸聽啓吳嘸囈嘔嚦唄員咼嗆嗚詠咔嚨嚀噝吒咴鹹哌響啞噠嘵嗶噦譁噲嚌噥喲嘜嗊嘮啢嗩唣喚唿嘖嗇囀齧囉嘽嘯噴嘍嚳囁呵噯噓嚶囑嚕噼囂嚯團園困囪圍圇國圖圓聖壙場坂壞塊堅壇壢壩塢墳墜壟壠壚壘墾垧堊墊埡墶壋塏堖塒壎堝埝埯塹墮壪牆壯聲殼壺壼處備復夠頭誇夾奪奩奐奮獎奧妝婦媽嫵嫗嬀姍姜婁婭嬈嬌孌娛媧嫺嫿嬰嬋嬸媼嬡嬪嬙嬤孫學孿寧寶實寵審憲宮寬賓寢對尋導壽將爾塵嘗堯尷屍盡層屜屆屬屢屨嶼歲豈嶇崗峴岙嵐島巖嶺嶽崬巋嶨嶧峽嶢嶠崢巒嶗崍峔嶄嶸嶔嵛嶁嵴巔鞏巰幣帥師幃帳簾幟帶幀幫幬幘幗冪幞幹並廣莊慶廬廡庫應廟龐廢廎廩開異棄弒鞏張彌弳彎彈強歸當錄彥徹徑徠御憶懺憂愾懷態慫憮慪悵愴憐總懟懌戀懇惡慟懨愷惻惱惲悅愨懸慳憫驚懼慘懲憊愜慚憚慣惰想惶惹惺憒懾慕慝慢慧慨慮慰慵慶慷憋憎憔憕憧憨憩憬憷憾懂懈懊懋懣懶懍戲戧戰戩戶扎撲扦執擴捫掃揚擾撫拋摶摳掄搶護報擔擬攏揀擁攔擰撥擇掛摯攣掗撾撻挾撓擋撏掙擠揮挼撈損撿換搗據捻擄摑擲撣摻摜揸攬撳攙擱摟攪攜攝攄擺搖擯攤攖撐攆擷擼攛擻攢敵斂數齋斕鬥斬斷無舊時曠暘曇晝曨顯晉曬曉曄暈暉暫曖札術樸機殺雜權條來楊榪傑極構樅樞棗櫪梘棖槍楓梟櫃檸檉梔柵標棧櫛櫳棟櫨櫟欄樹棲樣欒桊桌桎桐桑桓桔桕椏橈楨檔榿橋樺檜槳樁夢檮棶檢欞槨櫝槧欏橢樓欖櫬櫚櫸檻檳櫧橫檣櫻櫫櫥櫓櫞檐檁歡歟歐殲歿殤殘殞殮殫殯毆毀轂畢斃氈毿氌氣氫氬氳匯漢污湯洶沓溝沒灃漚瀝淪滄潙滬濘淚澩瀧瀘濼瀉潑澤涇潔灑窪浹淺漿澆湞濁測澮濟瀏滻渾滸濃潯濤澇淶漣潿渦渙滌潤澗漲澀淵淥漬瀆漸澠漁瀋滲溫遊灣溼潰濺漵溉溏源溜溟溢溥溦溪溯溱溲溴滅滇滋滌滑滓滔滕潷滾滯灩灄滿瀅濾濫灤濱灘澦漓瀟瀲濰潛瀦瀾瀨瀕灝滅燈靈竈灸灼災燦煬爐燉煒熗點煉熾爍爛烴燭煙煩燒燁燴燙燼熱煥燜燾煅煳熘愛爺牘犛牽犧犢犟狀獷獁猶狽狍獮獰獨狹獅獪猙獄猻獫獵獼玀豬貓蝟獻獺璣璵瑒瑪瑋環現瑲璽珉珏琺瓏璫琿璡璉瑣瓊瑤璦璇瓔瓚甕電畫暢畲疇癤療瘧癘瘍癧瘡瘋皰痾癰痙癢瘂癆瘓癇癡癉瘮瘞瘻癟癱癮癭癩癬癲皚皺皸盞鹽監蓋盜盤瞘眥矓着睜睞瞼瞞矚矯磯礬礦碭碼磚硨硯碸礪礱礫礎硜硅碩硤磽磑礄確礆礙磧磣鹼碹禮禕禰禎禱禍稟祿禪離禿稈種積稱穢穠穭稅穌穩穡窮竊竅窯竄窩窺竇窶豎競篤筍筆筧箋籠籩築篳篩簹箏籌籤簡籙簀篋籜籮簞簫簣簍籃籬籪籟糴類秈糶糲粵糞糧糝餱緊縶糹糾紆紅紂纖紇約級紈纊紀紉緯紜紘純紕紗綱納紝縱綸紛紙紋紡紵紖紐紓線紺紲紱練組紳細織終縐絆紱絀紹繹經紿綁絨結絝繞絰絎繪給絢絳絡絕絞統綆綃絹繡綌綏絛繼綈績緒綾緓續綺緋綽鞝緄繩維綿綬繃綢綯綹綣綜綻綰綠綴緇緙緗緘緬纜緹緲緝縕繢緦綞緞緶線緱縋緩締縷編緡緣縉縛縟縝縫縗縞纏縭縊縑繽縹縵縲纓縮繆繅纈繚繕繒繮繾繰繯繳纘罌網羅罰罷羆羈羥羨翹翽翬耮耬聳恥聶聾職聹聯聵聰肅腸膚骯腎腫脹脅胄膽勝朧腖臚脛膠脈膾髒臍腦膿臠腳脫腡臉臘醃膕齶膩靦膃騰臏臌輿舍舐鋪舜艙舷舵舶舨艘朦艱豔藝節羋薌蕪蘆蓯葦藶莧萇蒼苧蘇苘蘋莖蘢蔦塋煢繭荊薦薘莢蕘蓽蕎薈薺蕩榮葷滎犖熒蕁藎蓀蔭蕒葒葤藥蒞莜萊蓮蒔萵薟獲蕕瑩鶯蓴蘀蘿螢營縈蕭薩蔥蕆蕢蔣蔞藍薊蘺蕷鎣驀薔蘞藺藹蘄蘊藪藁藉虜慮蟲虯蟣雖蝦蠆蝕蟻螞蠶蠔蜆蠱蠣蟶蠻蟄蛺蟯螄蠐蛻蝸蠟蠅蟈蟬蠍螻蠑螿蟎蠨釁銜補襯袞襖嫋褘襪襲襏裝襠褌褳襝褲襉褸襤襁襴見觀覎規覓視覘覽覺覬覡覿覥覦覯覲覷觴觸觶譽謄計訂訃認譏訐訌討讓訕訖訓議訊記訒講諱謳詎訝訥許訛論訩訟諷設訪訣證詁訶評詛識詗詐訴診詆謅詞詘詔詖譯詒誆誄試詿詩詰詼誠誅詵話誕詬詮詭詢詣諍該詳詫諢詡譸誡誣語誚誤誥誘誨誑說誦誒請諸諏諾讀諑誹課諉諛誰諗調諂諒諄誶談誼謀諶諜謊諫諧謔謁謂諤諭諼讒諮諳諺諦謎諞諝謨讜謖謝謠謗諡謙謐謹謾謫譾謬譚譖譙讕譜譎讞譴譫讖谷豶貝貞負貟貢財責賢敗賬貨質販貪貧貶購貯貫貳賤賁貰貼貴貺貸貿費賀貽賊贄賈賄貲賃賂贓資賅贐賕賑賚賒賦賭齎贖賞賜贔賙賡賠賧賴賵贅賻賺賽賾贗贊贇贈贍贏贛赤赦赧赫走赳赴趙趕起趁趄超越趨趲躉躍蹌蹠躒踐躂蹺蹕躚躋踊躊蹤躓躑躡蹣躕躥躪躦軀車軋軌軒軑軔轉軛輪軟轟軲軻轤軸軹軼軤軫轢軺輕軾載輊轎輈輇輅較輒輔輛輦輩輝輥輞輬輟輜輳輻輯轀輸轡轅轄輾轆轍轔辭闢辯辮邊遼達遷過邁運還這進遠違連遲邇逕跡適選遜遞邐邏遺遙鄧鄺鄔郵鄒鄴鄰鬱郄郟鄶鄭鄆酈鄖鄲醞醱醬釅釃釀釋裏鉅鑑鑾鏨釓釔針釘釗釙釕釷釺釧釤鈒釩釣鍆釹鍚釵鈃鈣鈈鈦鉅鈍鈔鍾鈉鋇鋼鈑鈐鑰欽鈞鎢鉤鈧鈁鈥鈄鈕鈀鈺錢鉦鉗鈷鉢鈳鉕鈽鈸鉞鑽鉬鉭鉀鈿鈾鐵鉑鈴鑠鉛鉚鈰鉉鉈鉍鈹鐸鉶銬銠鉺銪鋏鋣鐃銍鐺銅鋁銱銦鎧鍘銖銑鋌銩銛鏵銓鉿銚鉻銘錚銫鉸銥鏟銃鐋銨銀銣鑄鐒鋪鋙錸鋱鏈鏗銷鎖鋰鋥鋤鍋鋯鋨鏽銼鋝鋒鋅鋶鐦鐧銳銻鋃鋟鋦錒錆鍺錯錨錡錩錫錮鑼錘錐錦鍁錈錇錟錠鍵鋸錳錙鍥鍈鍇鏘鍶鍔鍤鍬鍾鍛鎪鍠鍰鎄鍍鎂鏤鎡鏌鎮鎛鎘鑷鐫鎳鎿鎦鎬鎊鎰鎔鏢鏜鏍鏰鏞鏡鏑鏃鏇鐔鐐鏷鑥鐓鑭鐠鑹鏹鐙鑊鐳鐶鐲鐮鐿鑔鑣鑞鑲長門閂閃閆閈閉問闖閏闈閒閎間閔閌悶閘鬧閨聞闥閩閭闓閥閣閡閫鬮閱閬闍閾閹閶鬩閿閽閻閼闡闌闃闠闊闋闔闐闒闕闞闤隊陽陰陣階際陸隴陳陘陝隉隕險隨隱隸雋難雛讎靂霧霽黴靄靚靜靨韃鞽韉鞴韋韌韂韓韙韞韜韻頁頂頃頇項順須頊頑顧頓頎頒頌頏預顱領頗頸頡頰頲頜潁熲頦頤頻頮頹頷頴穎顆題顒顎顓顏額顳顢顛顙顥纇顫顬顰顴風颺颭颮颯颶颸颼颻飀飄飆飈飛饗饜飣飢飥餳飩餼飪飫飭飯飲餞飾飽飼飿飴餌饒餉餄餎餃餏餅餑餖餓餘餒餕餜餛餡館餷饋餶餿饞饁饃餺餾饈饉饅饊饌饢馬馭馱馴馳驅馹駁驢駔駛駟駙駒騶駐駝駑駕驛駘驍罵駰驕驊駱駭駢驫驪騁驗騂駸駿騏騎騍騅騌驌驂騙騭騤騷騖驁騮騫騸驃騾驄驏驟驥驦驤髏髖髕鬢魘魎魚魛魢魷魨魯魴魺鮁鮃鮎鱸鮋鮓鮒鮊鮑鱟鮍鮐鮭鮚鮳鮪鮞鮦鰂鮜鱠鱭鮫鮮鮺鯗鱘鯁鱺鰱鰹鯉鰣鰷鯀鯊鯇鮶鯽鯒鯖鯪鯕鯫鯡鯤鯧鯝鯢鯰鯛鯨鰺鯴鯔鱝鰈鰏鱨鯷鰮鰃鰓鱷鰍鰒鰉鰁鱂鯿鰠鰲鰭鰨鰥鰩鰟鰜鰳鰾鱈鱉鰻鰵鱅鰼鱖鱔鱗鱒鱯鱤鱧鱣鳥鳩雞鳶鳴鳲鷗鴉鶬鴇鴆鴣鶇鸕鴨鴞鴦鴒鴟鴝鴛鷽鴕鷥鷙鴯鴰鵂鴴鵃鴿鸞鴻鵐鵓鸝鵑鵠鵝鵒鷳鵜鵡鵲鶓鵪鵾鵯鵬鵮鶉鶊鵷鷫鶘鶚鶻鷀鶥鶩鷊鷂鶲鶹鶺鷁鶼鶴鷖鸚鷓鷚鷯鷦鷲鷸鷺鸇鷹鸌鸏鸛鸘滷鹹鹺鹼鹽麥麩黃黌黷黲黽黿鼉鼴齊齏齒齔齟齡齙齠齜齦齬齪齲齷龍龔龕龜";
 
-    private static readonly Dictionary<char, char> SimpToTrad = BuildCharMap();
+    internal static readonly Dictionary<char, char> SimpToTrad = BuildCharMap();
 
     private static Dictionary<char, char> BuildCharMap()
     {
@@ -1010,12 +1017,13 @@ public static class I18n
         }
         return map;
     }
+    }
 
     public static string ToTraditionalChinese(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;
         string s = text;
-        foreach (var (cn, tw) in ZhTwTerms)
+        foreach (var (cn, tw) in Tables.ZhTwTerms)
         {
             if (s.Contains(cn, StringComparison.Ordinal))
                 s = s.Replace(cn, tw, StringComparison.Ordinal);
@@ -1024,7 +1032,7 @@ public static class I18n
         for (int i = 0; i < s.Length; i++)
         {
             char c = s[i];
-            sb.Append(SimpToTrad.TryGetValue(c, out char tc) ? tc : c);
+            sb.Append(Tables.SimpToTrad.TryGetValue(c, out char tc) ? tc : c);
         }
         return sb.ToString();
     }

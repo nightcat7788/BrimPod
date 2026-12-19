@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
+using Island.App.Animation;
 using Island.App.Services;
 using Island.App.Themes;
 
@@ -13,10 +15,22 @@ namespace Island.App.Controls;
 /// 左侧圆角专辑封面（无封面时自绘高质感黑胶唱片 + 右下播放状态微标）+ 封面主色柔光底晕；
 /// 右侧顶部来源胶囊 + 歌名/歌手 + 独立同步歌词微卡片 + 全宽 20 段律动频谱 + 可拖动时间轴 + 居中播控圆钮。
 /// </summary>
-public sealed class MediaPage : FrameworkElement
+public sealed class MediaPage : DpiAwareElement
 {
     public MediaSnapshot? Media { get; set; }
     public Palette? Palette { get; set; }
+    private string _glassReflection = LiquidGlassStyle.Soft;
+    public string GlassReflection
+    {
+        get => _glassReflection;
+        set
+        {
+            string norm = LiquidGlassStyle.Normalize(value);
+            if (_glassReflection == norm) return;
+            _glassReflection = norm;
+            InvalidateVisual();
+        }
+    }
 
     public Action? OnPrev;
     public Action? OnPlayPause;
@@ -32,11 +46,22 @@ public sealed class MediaPage : FrameworkElement
 
     private Rect _prevRect, _playRect, _nextRect, _seekRect;
     private int _hoverBtn = -1; // 0=prev, 1=play, 2=next
+    private int _activeBtn = -1;
+    private Point _btnDownPos;
+    private long _btnDownTick;
+    private bool _btnDragged;
+    private int _hoverLightQx, _hoverLightQy;
+    private readonly GlassPress[] _btnPress = { new(), new(), new() };
+
     private bool _hoverSeek;
     private bool _draggingSeek;
     private double _dragSeekSec;
+    private double _lastSeekPointerX;
+    private readonly Spring _seekLensSpring = new(0, 26 * 26, 0.80, 0.004);
+    private readonly Spring _seekStretchSpring = new(0, 45 * 45, 0.88, 0.004);
+    private readonly DispatcherTimer _glassAnimTimer;
+    private long _lastGlassTickMs;
 
-    private double _cachedPpd;
     private Rect _cachedCoverRect;
     private RectangleGeometry? _cachedCoverClip;
 
@@ -81,31 +106,82 @@ public sealed class MediaPage : FrameworkElement
             (byte)Math.Clamp(c.B * k, 0, 255));
     }
 
-    private double Ppd
-    {
-        get
-        {
-            if (_cachedPpd > 0) return _cachedPpd;
-            try
-            {
-                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
-            }
-            catch { }
-            return 1.0;
-        }
-    }
-
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        base.OnDpiChanged(oldDpi, newDpi);
-        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
-            _cachedPpd = newDpi.PixelsPerDip;
-    }
-
     public MediaPage()
     {
         Cursor = Cursors.Arrow;
+        _glassAnimTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        _glassAnimTimer.Tick += OnGlassAnimTick;
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible && _glassAnimTimer.IsEnabled)
+            {
+                _glassAnimTimer.Stop();
+                for (int i = 0; i < _btnPress.Length; i++) _btnPress[i].Reset();
+                _seekLensSpring.Snap(0);
+                _seekStretchSpring.Snap(0);
+                _activeBtn = -1;
+            }
+        };
+    }
+
+    private bool IsReducedGlass => _glassReflection == LiquidGlassStyle.Off || (Palette?.SquareCorners ?? false);
+
+    private void WakeGlassAnim()
+    {
+        if (_glassAnimTimer.IsEnabled) return;
+        _lastGlassTickMs = Environment.TickCount64;
+        _glassAnimTimer.Start();
+    }
+
+    private void OnGlassAnimTick(object? sender, EventArgs e)
+    {
+        long now = Environment.TickCount64;
+        double dt = Math.Clamp((now - _lastGlassTickMs) * 0.001, 1.0 / 240.0, 0.05);
+        _lastGlassTickMs = now;
+        bool reduced = IsReducedGlass;
+
+        if (_draggingSeek)
+            _seekStretchSpring.To(_seekStretchSpring.Target * 0.80, 45 * 45, 0.88);
+
+        bool moving = _activeBtn >= 0 || _draggingSeek;
+        for (int i = 0; i < _btnPress.Length; i++)
+        {
+            if (!_btnPress[i].AtRest || _activeBtn == i)
+            {
+                _btnPress[i].Step(dt, reduced);
+                moving = moving || !_btnPress[i].AtRest;
+            }
+        }
+        if (!_seekLensSpring.AtRest)
+        {
+            _seekLensSpring.Step(dt);
+            moving = moving || !_seekLensSpring.AtRest;
+        }
+        if (!_seekStretchSpring.AtRest)
+        {
+            _seekStretchSpring.Step(dt);
+            moving = moving || !_seekStretchSpring.AtRest;
+        }
+
+        InvalidateVisual();
+        if (!moving)
+            _glassAnimTimer.Stop();
+    }
+
+    private Rect ButtonRectOf(int idx) => idx switch { 0 => _prevRect, 1 => _playRect, 2 => _nextRect, _ => default };
+
+    private bool UpdateHoverLight(Point p, int btnIdx)
+    {
+        var r = ButtonRectOf(btnIdx);
+        if (r.Width <= 1 || r.Height <= 1) return false;
+        double lx = Math.Clamp((p.X - (r.X + r.Width * 0.5)) / (r.Width * 0.5), -1.0, 1.0);
+        double ly = Math.Clamp((p.Y - (r.Y + r.Height * 0.5)) / (r.Height * 0.5), -1.0, 1.0);
+        int qx = Math.Clamp((int)Math.Round(lx * 2.5), -3, 3);
+        int qy = Math.Clamp((int)Math.Round(ly * 2.5), -3, 3);
+        if (qx == _hoverLightQx && qy == _hoverLightQy) return false;
+        _hoverLightQx = qx;
+        _hoverLightQy = qy;
+        return true;
     }
 
     private Rect SeekHitBox() => _seekRect.Width > 10
@@ -116,20 +192,45 @@ public sealed class MediaPage : FrameworkElement
     {
         base.OnMouseMove(e);
         var p = e.GetPosition(this);
+        if (_activeBtn >= 0)
+        {
+            double dx = p.X - _btnDownPos.X;
+            double dy = p.Y - _btnDownPos.Y;
+            if (dx * dx + dy * dy >= 16.0) _btnDragged = true;
+            _btnPress[_activeBtn].Move(dx, dy, _activeBtn == 1 ? 44.0 : 36.0, IsReducedGlass);
+            UpdateHoverLight(p, _activeBtn);
+            WakeGlassAnim();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
         if (_draggingSeek && Media is { DurationSec: > 0.5 } ms && _seekRect.Width > 10)
         {
             double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
             _dragSeekSec = frac * ms.DurationSec;
+            double stretch = Math.Clamp(Math.Abs(p.X - _lastSeekPointerX) / 11.0, 0.0, 1.0);
+            _lastSeekPointerX = p.X;
+            if (!IsReducedGlass)
+            {
+                _seekStretchSpring.To(stretch, 55 * 55, 0.90);
+                WakeGlassAnim();
+            }
             InvalidateVisual();
             e.Handled = true;
             return;
         }
         int hit = _prevRect.Contains(p) ? 0 : _playRect.Contains(p) ? 1 : _nextRect.Contains(p) ? 2 : -1;
         bool onSeek = SeekHitBox().Contains(p);
-        if (hit != _hoverBtn || onSeek != _hoverSeek)
+        bool lightChanged = hit >= 0 && !IsReducedGlass && UpdateHoverLight(p, hit);
+        if (hit != _hoverBtn || onSeek != _hoverSeek || lightChanged)
         {
             _hoverBtn = hit;
-            _hoverSeek = onSeek;
+            if (onSeek != _hoverSeek)
+            {
+                _hoverSeek = onSeek;
+                if (IsReducedGlass) _seekLensSpring.Snap(onSeek ? 1.0 : 0.0);
+                else { _seekLensSpring.To(onSeek ? 1.0 : 0.0, 26 * 26, 0.80); WakeGlassAnim(); }
+            }
             Cursor = (hit >= 0 || onSeek) ? Cursors.Hand : Cursors.Arrow;
             InvalidateVisual();
         }
@@ -138,10 +239,12 @@ public sealed class MediaPage : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (!_draggingSeek && (_hoverBtn != -1 || _hoverSeek))
+        if (_activeBtn < 0 && !_draggingSeek && (_hoverBtn != -1 || _hoverSeek))
         {
             _hoverBtn = -1;
             _hoverSeek = false;
+            if (IsReducedGlass) _seekLensSpring.Snap(0.0);
+            else { _seekLensSpring.To(0.0, 24 * 24, 0.78); WakeGlassAnim(); }
             Cursor = Cursors.Arrow;
             InvalidateVisual();
         }
@@ -154,9 +257,28 @@ public sealed class MediaPage : FrameworkElement
         if (Media is { DurationSec: > 0.5 } ms && SeekHitBox().Contains(p))
         {
             _draggingSeek = true;
+            _lastSeekPointerX = p.X;
             CaptureMouse();
             double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
             _dragSeekSec = frac * ms.DurationSec;
+            if (IsReducedGlass) _seekLensSpring.Snap(1.0);
+            else { _seekLensSpring.To(1.0, 28 * 28, 0.78); WakeGlassAnim(); }
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+        int hit = _prevRect.Contains(p) ? 0 : _playRect.Contains(p) ? 1 : _nextRect.Contains(p) ? 2 : -1;
+        if (hit >= 0)
+        {
+            _activeBtn = hit;
+            _hoverBtn = hit;
+            _btnDownPos = p;
+            _btnDownTick = Environment.TickCount64;
+            _btnDragged = false;
+            UpdateHoverLight(p, hit);
+            _btnPress[hit].Touch(IsReducedGlass);
+            CaptureMouse();
+            WakeGlassAnim();
             InvalidateVisual();
             e.Handled = true;
         }
@@ -166,21 +288,51 @@ public sealed class MediaPage : FrameworkElement
     {
         base.OnMouseLeftButtonUp(e);
         var p = e.GetPosition(this);
+        if (_activeBtn >= 0)
+        {
+            int btn = _activeBtn;
+            _activeBtn = -1;
+            ReleaseMouseCapture();
+            bool quickTap = !_btnDragged && (Environment.TickCount64 - _btnDownTick) < 250;
+            _btnPress[btn].Lift(quickTap, IsReducedGlass);
+            WakeGlassAnim();
+
+            // 按住微拖超出 22px 安全边界后松手可取消触发（对齐 Qyin Liquid Glass 手势规范）
+            var cancelZone = ButtonRectOf(btn);
+            cancelZone.Inflate(22, 22);
+            if (cancelZone.Contains(p))
+            {
+                if (btn == 0) OnPrev?.Invoke();
+                else if (btn == 1) OnPlayPause?.Invoke();
+                else if (btn == 2) OnNext?.Invoke();
+            }
+            _hoverBtn = _prevRect.Contains(p) ? 0 : _playRect.Contains(p) ? 1 : _nextRect.Contains(p) ? 2 : -1;
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
         if (_draggingSeek)
         {
             _draggingSeek = false;
             ReleaseMouseCapture();
+            bool stillOver = SeekHitBox().Contains(p);
+            _hoverSeek = stillOver;
+            if (IsReducedGlass) { _seekLensSpring.Snap(stillOver ? 1.0 : 0.0); _seekStretchSpring.Snap(0); }
+            else
+            {
+                _seekLensSpring.To(stillOver ? 1.0 : 0.0, 24 * 24, 0.78);
+                _seekStretchSpring.To(0.0, 28 * 28, 0.82);
+                WakeGlassAnim();
+            }
             if (Media is { DurationSec: > 0.5 } ms && _seekRect.Width > 10)
             {
                 double frac = Math.Clamp((p.X - _seekRect.X) / _seekRect.Width, 0, 1);
                 OnSeek?.Invoke(frac * ms.DurationSec);
             }
+            InvalidateVisual();
             e.Handled = true;
             return;
         }
-        if (_prevRect.Contains(p)) { OnPrev?.Invoke(); e.Handled = true; }
-        else if (_playRect.Contains(p)) { OnPlayPause?.Invoke(); e.Handled = true; }
-        else if (_nextRect.Contains(p)) { OnNext?.Invoke(); e.Handled = true; }
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -196,12 +348,13 @@ public sealed class MediaPage : FrameworkElement
         var m = Media;
         Color rawAccent = m?.AccentColor ?? pal.Accent;
         Color accent = ReadableAccent(rawAccent, pal);
+        double glassGain = LiquidGlassStyle.GainOf(_glassReflection, pal.SquareCorners);
 
-        // 外层 Studio Bento 卡片底板 + 封面主色柔光氛围晕染
+        // 外层 Studio Bento 卡片底板 + 封面主色柔光氛围晕染 + 145° 封面环境色玻璃折光描边
         var cardRect = RenderKit.SafeRect(2, 4, W - 4, H - 8);
         dc.DrawRoundedRectangle(
             RenderKit.Faint(pal.SurfaceAlt, pal.IsDark ? 0.62 : 0.82),
-            RenderKit.PenOf(pal.Track, 0.85, pal.IsDark ? 0.58 : 0.72),
+            RenderKit.GlassRimPen(pal, rawAccent, glassGain * 0.85, 0.9),
             cardRect, 14, 14);
         if (m is { HasMedia: true })
         {
@@ -228,7 +381,7 @@ public sealed class MediaPage : FrameworkElement
             dc.PushClip(_cachedCoverClip);
             dc.DrawImage(m.Cover, coverBox);
             dc.Pop();
-            dc.DrawRoundedRectangle(null, RenderKit.PenOf(pal.Rim, 1, 0.55), coverBox, 15, 15);
+            dc.DrawRoundedRectangle(null, RenderKit.GlassRimPen(pal, rawAccent, Math.Max(0.35, glassGain), 1.05), coverBox, 15, 15);
         }
         else
         {
@@ -371,10 +524,12 @@ public sealed class MediaPage : FrameworkElement
             }
         }
 
-        // 可点击拖动的时间轴进度条
+        // 可点击拖动的时间轴进度条 + 透明看清轨道的液态玻璃滑块镜片（参考 Qyin slider 镜片规范）
+        bool reduced = IsReducedGlass;
         double displayPos = _draggingSeek ? _dragSeekSec : m.PositionSec;
         double frac = m.DurationSec > 0.5 ? Math.Clamp(displayPos / m.DurationSec, 0, 1) : 0;
-        double barH = _hoverSeek || _draggingSeek ? 6.0 : 4.5;
+        double lensA = reduced ? (_hoverSeek || _draggingSeek ? 1.0 : 0.0) : Easing.Clamp(_seekLensSpring.Value, 0.0, 1.2);
+        double barH = 4.5 + 1.5 * Math.Clamp(lensA, 0.0, 1.0);
         _seekRect = RenderKit.SafeRect(rx, seekY, rw, barH);
         dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, pal.IsDark ? 0.85 : 0.9), null, _seekRect, barH / 2, barH / 2);
         if (frac > 0.004)
@@ -386,14 +541,35 @@ public sealed class MediaPage : FrameworkElement
         {
             double thumbX = rx + rw * frac;
             double thumbY = seekY + barH / 2;
-            if (_hoverSeek || _draggingSeek)
+            if (glassGain > 0.02 && lensA > 0.04)
+            {
+                double stretch = Easing.Clamp(_seekStretchSpring.Value, 0.0, 1.0);
+                double tw = (6.5 + 14.5 * lensA) * (1.0 + 0.22 * stretch);
+                double th = (6.5 + 7.0 * lensA) * (1.0 - 0.09 * stretch);
+                var thumbRect = RenderKit.SafeRect(thumbX - tw * 0.5, thumbY - th * 0.5, tw, th);
+                // 中央保持低遮挡透光（0.24~0.34），让已播/未播轨道交界透过玻璃镜片依然清晰可辨
+                RenderKit.DrawGlassLens(
+                    dc,
+                    thumbRect,
+                    cornerRadius: Math.Min(tw, th) * 0.5,
+                    pal: pal,
+                    bodyColor: Colors.White,
+                    bodyOpacity: (pal.IsDark ? 0.24 : 0.52) + 0.08 * Math.Clamp(lensA, 0, 1),
+                    tint: rawAccent,
+                    gain: Math.Min(1.15, glassGain * 1.15),
+                    pressure: Math.Clamp(lensA, 0.0, 1.0),
+                    lightX: _draggingSeek ? 0.25 : 0.0,
+                    lightY: -0.35,
+                    rimThickness: 1.15);
+            }
+            else if (_hoverSeek || _draggingSeek)
             {
                 dc.DrawEllipse(RenderKit.Faint(accent, 0.28), null, new Point(thumbX, thumbY), 7.5, 7.5);
                 dc.DrawEllipse(RenderKit.BrushOf(Colors.White), RenderKit.PenOf(accent, 1.5), new Point(thumbX, thumbY), 4.5, 4.5);
             }
             else
             {
-                dc.DrawEllipse(RenderKit.BrushOf(accent), null, new Point(thumbX, thumbY), 3.0, 3.0);
+                dc.DrawEllipse(RenderKit.BrushOf(accent), null, new Point(thumbX, thumbY), 3.2, 3.2);
             }
         }
         var posT = RenderKit.Text(FormatTime(displayPos), 9.8, pal.TextTertiary, false, ppd);
@@ -401,30 +577,97 @@ public sealed class MediaPage : FrameworkElement
         dc.DrawText(posT, new Point(rx, seekY + 8));
         dc.DrawText(durT, new Point(rx + rw - durT.WidthIncludingTrailingWhitespace, seekY + 8));
 
-        // 播放控制圆钮（居中排布：上一曲 / 播放暂停 / 下一曲）
+        // 播放控制圆钮（居中排布：上一曲 / 播放暂停 / 下一曲，融合封面环境色的可微拖回弹液态玻璃镜片）
         double center = rx + rw / 2;
         Point prevC = new(center - 54, ctrlCenterY);
         Point playC = new(center, ctrlCenterY);
         Point nextC = new(center + 54, ctrlCenterY);
 
+        // 固定命中区（对齐 Qyin interaction.md：镜片随手偏移变形，但基础命中框固定不抖）
         _prevRect = RenderKit.SafeRect(prevC.X - 18, prevC.Y - 18, 36, 36);
         _playRect = RenderKit.SafeRect(playC.X - 22, playC.Y - 22, 44, 44);
         _nextRect = RenderKit.SafeRect(nextC.X - 18, nextC.Y - 18, 36, 36);
 
-        var secBg = RenderKit.Faint(pal.Surface, pal.IsDark ? 0.72 : 0.95);
-        var secHover = RenderKit.Faint(pal.Text, pal.IsDark ? 0.14 : 0.08);
-        var secPen = RenderKit.PenOf(pal.Track, 0.9, 0.65);
+        if (glassGain <= 0.02)
+        {
+            var secBg = RenderKit.Faint(pal.Surface, pal.IsDark ? 0.72 : 0.95);
+            var secHover = RenderKit.Faint(pal.Text, pal.IsDark ? 0.14 : 0.08);
+            var secPen = RenderKit.PenOf(pal.Track, 0.9, 0.65);
 
-        dc.DrawEllipse(_hoverBtn == 0 ? secHover : secBg, secPen, prevC, 16.5, 16.5);
-        DrawSkipGlyph(dc, prevC, forward: false, pal.Text);
+            dc.DrawEllipse(_hoverBtn == 0 ? secHover : secBg, secPen, prevC, 16.5, 16.5);
+            DrawSkipGlyph(dc, prevC, forward: false, pal.Text, 1.0);
 
-        // 主播控钮：柔光外环 + 高对比度纯白图标
-        dc.DrawEllipse(RenderKit.Faint(accent, _hoverBtn == 1 ? 0.30 : 0.18), null, playC, 23, 23);
-        dc.DrawEllipse(RenderKit.BrushOf(accent), null, playC, 19.5, 19.5);
-        DrawPlayPauseGlyph(dc, playC, m.IsPlaying, Colors.White);
+            dc.DrawEllipse(RenderKit.Faint(accent, _hoverBtn == 1 ? 0.30 : 0.18), null, playC, 23, 23);
+            dc.DrawEllipse(RenderKit.BrushOf(accent), null, playC, 19.5, 19.5);
+            DrawPlayPauseGlyph(dc, playC, m.IsPlaying, Colors.White, 1.0);
 
-        dc.DrawEllipse(_hoverBtn == 2 ? secHover : secBg, secPen, nextC, 16.5, 16.5);
-        DrawSkipGlyph(dc, nextC, forward: true, pal.Text);
+            dc.DrawEllipse(_hoverBtn == 2 ? secHover : secBg, secPen, nextC, 16.5, 16.5);
+            DrawSkipGlyph(dc, nextC, forward: true, pal.Text, 1.0);
+            return;
+        }
+
+        double curLx = _hoverLightQx * 0.35;
+        double curLy = _hoverLightQy * 0.35;
+
+        void DrawSecondaryGlassBtn(int idx, Point baseCenter, bool forward)
+        {
+            var g = _btnPress[idx].Geometry(primary: false, reduced);
+            bool hovered = _hoverBtn == idx || _activeBtn == idx;
+            Point drawC = new(baseCenter.X + g.OffsetX * 36.0, baseCenter.Y + g.OffsetY * 36.0);
+            double w = 33.0 * g.ScaleX;
+            double h = 33.0 * g.ScaleY;
+            var box = RenderKit.SafeRect(drawC.X - w * 0.5, drawC.Y - h * 0.5, w, h);
+            Color secTint = Color.FromRgb(
+                (byte)((pal.Surface.R * 5 + rawAccent.R * 2) / 7),
+                (byte)((pal.Surface.G * 5 + rawAccent.G * 2) / 7),
+                (byte)((pal.Surface.B * 5 + rawAccent.B * 2) / 7));
+            RenderKit.DrawGlassLens(
+                dc,
+                box,
+                cornerRadius: Math.Min(w, h) * 0.5,
+                pal: pal,
+                bodyColor: secTint,
+                bodyOpacity: (pal.IsDark ? 0.76 : 0.88) + 0.08 * g.Pressure,
+                tint: rawAccent,
+                gain: glassGain,
+                pressure: Math.Max(hovered ? 0.38 : 0.06, g.Pressure),
+                lightX: hovered ? curLx : -0.35,
+                lightY: hovered ? curLy : -0.35,
+                rimThickness: 1.05);
+            DrawSkipGlyph(dc, drawC, forward, pal.Text, g.GlyphScale);
+        }
+
+        DrawSecondaryGlassBtn(0, prevC, forward: false);
+
+        // 主播控钮：吸收封面主色柔光外环 + 晶莹高反光液态主镜片 + 纯白等比联动图标
+        {
+            var g = _btnPress[1].Geometry(primary: true, reduced);
+            bool hovered = _hoverBtn == 1 || _activeBtn == 1;
+            Point drawC = new(playC.X + g.OffsetX * 44.0, playC.Y + g.OffsetY * 44.0);
+            double w = 39.0 * g.ScaleX;
+            double h = 39.0 * g.ScaleY;
+            var haloRect = RenderKit.SafeRect(drawC.X - w * 0.5 - 3.5, drawC.Y - h * 0.5 - 3.5, w + 7.0, h + 7.0);
+            dc.DrawRoundedRectangle(RenderKit.Faint(rawAccent, (hovered ? 0.28 : 0.17) + 0.10 * g.Pressure),
+                null, haloRect, Math.Min(haloRect.Width, haloRect.Height) * 0.5, Math.Min(haloRect.Width, haloRect.Height) * 0.5);
+
+            var box = RenderKit.SafeRect(drawC.X - w * 0.5, drawC.Y - h * 0.5, w, h);
+            RenderKit.DrawGlassLens(
+                dc,
+                box,
+                cornerRadius: Math.Min(w, h) * 0.5,
+                pal: pal,
+                bodyColor: accent,
+                bodyOpacity: 0.88,
+                tint: Colors.White,
+                gain: Math.Min(1.15, glassGain * 1.25),
+                pressure: Math.Max(hovered ? 0.45 : 0.16, g.Pressure),
+                lightX: hovered ? curLx : -0.35,
+                lightY: hovered ? curLy : -0.35,
+                rimThickness: 1.20);
+            DrawPlayPauseGlyph(dc, drawC, m.IsPlaying, Colors.White, g.GlyphScale);
+        }
+
+        DrawSecondaryGlassBtn(2, nextC, forward: true);
     }
 
     private static readonly StreamGeometry CachedPlayGlyph = BuildTriangle(-3.6, -6.6, 6.8, 0, -3.6, 6.6);
@@ -444,30 +687,30 @@ public sealed class MediaPage : FrameworkElement
         return g;
     }
 
-    private static void DrawPlayPauseGlyph(DrawingContext dc, Point c, bool playing, Color color)
+    private static void DrawPlayPauseGlyph(DrawingContext dc, Point c, bool playing, Color color, double scale)
     {
         var brush = RenderKit.BrushOf(color);
+        dc.PushTransform(RenderKit.MatrixTransformOf(scale, c.X, c.Y));
         if (playing)
         {
-            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X - 5.2, c.Y - 6.2, 3.4, 12.4), 1.2, 1.2);
-            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(c.X + 1.8, c.Y - 6.2, 3.4, 12.4), 1.2, 1.2);
+            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(-5.2, -6.2, 3.4, 12.4), 1.2, 1.2);
+            dc.DrawRoundedRectangle(brush, null, RenderKit.SafeRect(1.8, -6.2, 3.4, 12.4), 1.2, 1.2);
         }
         else
         {
-            dc.PushTransform(RenderKit.TranslateOf(c.X, c.Y));
             dc.DrawGeometry(brush, null, CachedPlayGlyph);
-            dc.Pop();
         }
+        dc.Pop();
     }
 
-    private static void DrawSkipGlyph(DrawingContext dc, Point c, bool forward, Color color)
+    private static void DrawSkipGlyph(DrawingContext dc, Point c, bool forward, Color color, double scale)
     {
         var brush = RenderKit.BrushOf(color);
-        dc.PushTransform(RenderKit.TranslateOf(c.X, c.Y));
+        dc.PushTransform(RenderKit.MatrixTransformOf(scale, c.X, c.Y));
         dc.DrawGeometry(brush, null, forward ? CachedSkipNextGlyph : CachedSkipPrevGlyph);
-        dc.Pop();
         dc.DrawRoundedRectangle(brush, null,
-            RenderKit.SafeRect(forward ? c.X + 3.0 : c.X - 5.0, c.Y - 5.0, 2.0, 10.0), 0.8, 0.8);
+            RenderKit.SafeRect(forward ? 3.0 : -5.0, -5.0, 2.0, 10.0), 0.8, 0.8);
+        dc.Pop();
     }
 
     private static string FormatTime(double sec)

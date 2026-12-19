@@ -26,7 +26,7 @@ public readonly record struct ActiveLyric(string Current, string Translation, st
 /// </summary>
 public sealed class LyricDocument
 {
-    private static readonly Regex TagRegex = new(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]", RegexOptions.Compiled);
+    private static readonly Regex TagRegex = new(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]");
     public IReadOnlyList<LyricLine> Lines { get; }
 
     public LyricDocument(IReadOnlyList<LyricLine> lines) => Lines = lines;

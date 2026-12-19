@@ -4,10 +4,13 @@ using System.Globalization;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Island.App.Animation;
 using Island.App.Services;
 
 namespace Island.App.Controls;
@@ -52,6 +55,33 @@ public partial class ExpandedPanel : UserControl
 
     public int CurrentPageIndex { get; private set; }
     public Island.App.Themes.Palette CurrentPalette { get; set; } = Island.App.Themes.Palette.Dark;
+    private string _glassReflection = LiquidGlassStyle.Soft;
+    public string GlassReflection
+    {
+        get => _glassReflection;
+        set
+        {
+            string norm = LiquidGlassStyle.Normalize(value);
+            if (_glassReflection == norm) return;
+            _glassReflection = norm;
+            mediaPage.GlassReflection = norm;
+            RefreshTabStyles();
+        }
+    }
+
+    // 顶栏连续液态玻璃滑块 + 滑杆水滴弹性拉伸（仅在运动期唤醒 16ms 定时器，静止态 0% 开销）
+    private readonly GlassTabRail _tabRail = new();
+    private readonly DispatcherTimer _liquidTimer;
+    private long _lastLiquidTickMs;
+    private bool _tabNeedsSnap = true;
+    private Point _tabDownPos;
+    private bool _tabPointerDown;
+    private bool _tabScrubbing;
+
+    private ScaleTransform? _activeThumbScale;
+    private readonly Spring _thumbPress = new(0, 28 * 28, 0.78, 0.003);
+    private readonly Spring _thumbStretch = new(0, 41 * 41, 0.88, 0.003);
+    private bool _thumbDragging;
 
     public MonitorPage Monitor => monitorPage;
     public AiQuotaPage AiQuotaView => aiQuotaPage;
@@ -125,6 +155,15 @@ public partial class ExpandedPanel : UserControl
         _pages = new UIElement[] { monitorPage, aiQuotaPage, mediaPage, pageShelf, pageDevices, pageControl };
         aiQuotaPage.SettingsRequested += () => AiQuotaSettingsRequested?.Invoke();
         _filterBtns = new[] { fltAll, fltCommon, fltLink, fltCode };
+
+        _liquidTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        _liquidTimer.Tick += OnLiquidTick;
+        tabGlassLayer.Rail = _tabRail;
+        tabStack.SizeChanged += (_, _) => SyncTabRailTarget(snap: true);
+        AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(OnSliderThumbDragStarted), true);
+        AddHandler(Thumb.DragDeltaEvent, new DragDeltaEventHandler(OnSliderThumbDragDelta), true);
+        AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(OnSliderThumbDragCompleted), true);
+
         SelectPage(0);
         SyncFilterButtons("all");
 
@@ -136,6 +175,7 @@ public partial class ExpandedPanel : UserControl
             {
                 TickClock();
                 if (!_clock.IsEnabled) _clock.Start();
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => SyncTabRailTarget(snap: true)));
                 if (CurrentPageIndex == ControlPageIndex)
                 {
                     RefreshDisplayCards();
@@ -144,9 +184,10 @@ public partial class ExpandedPanel : UserControl
                         btnMic.Content = Island.Core.Monitoring.I18n.T(pd.MicMuted ? "已静音" : "麦克风");
                 }
             }
-            else if (_clock.IsEnabled)
+            else
             {
-                _clock.Stop();
+                if (_clock.IsEnabled) _clock.Stop();
+                if (_liquidTimer.IsEnabled) _liquidTimer.Stop();
             }
         };
         TickClock();
@@ -183,6 +224,8 @@ public partial class ExpandedPanel : UserControl
         aiQuotaPage.InvalidateVisual();
         mediaPage.InvalidateVisual();
         devicesPage.InvalidateVisual();
+        _tabNeedsSnap = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => SyncTabRailTarget(snap: true)));
         if (CurrentPageIndex == ControlPageIndex && IsVisible)
         {
             RefreshDisplayCards();
@@ -197,6 +240,7 @@ public partial class ExpandedPanel : UserControl
     {
         _clock.Stop();
         _builtinRevertTimer.Stop();
+        _liquidTimer.Stop();
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
@@ -1052,6 +1096,7 @@ public partial class ExpandedPanel : UserControl
         }
 
         RefreshTabStyles();
+        SyncTabRailTarget(snap: !IsVisible || !IsLoaded || _tabNeedsSnap);
     }
 
     /// <summary>仅刷新页签高亮画刷（供主题资源更新调用，不重复触发页面数据加载）。</summary>
@@ -1060,19 +1105,265 @@ public partial class ExpandedPanel : UserControl
         var accent = TryFindResource("Accent") as SolidColorBrush;
         var fg = TryFindResource("Fg") as Brush ?? Brushes.White;
         var dim = TryFindResource("FgDim") as Brush ?? Brushes.Gray;
-        SolidColorBrush? activeBg = null;
-        if (accent is not null)
-        {
-            activeBg = new SolidColorBrush(accent.Color) { Opacity = 0.22 };
-            activeBg.Freeze();
-        }
+        tabGlassLayer.Palette = CurrentPalette;
+        tabGlassLayer.GlassReflection = _glassReflection;
+        tabGlassLayer.InvalidateVisual();
+
         for (int i = 0; i < _pageBtns.Length; i++)
         {
             bool on = i == CurrentPageIndex;
-            _pageBtns[i].Background = on && activeBg is not null ? activeBg : Brushes.Transparent;
+            // 选中态底衬统一交给底层连续液态玻璃滑块 tabGlassLayer 渲染，避免双层底色叠脏
+            _pageBtns[i].Background = Brushes.Transparent;
             _pageIcons[i].Stroke = on && accent is not null ? accent : dim;
             _pageLabels[i].Foreground = on ? fg : dim;
             _pageLabels[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
         }
+    }
+
+    private bool TryMeasureTabSlot(int index, out double centerX, out double width, out double avgStride)
+    {
+        centerX = 0; width = 0; avgStride = 56;
+        if (index < 0 || index >= _pageBtns.Length) return false;
+        var btn = _pageBtns[index];
+        if (btn.ActualWidth <= 1 || tabRailHost.ActualWidth <= 1) return false;
+        Point pt = btn.TranslatePoint(new Point(0, 0), tabRailHost);
+        width = btn.ActualWidth;
+        centerX = pt.X + width * 0.5;
+        avgStride = Math.Max(28.0, tabRailHost.ActualWidth / _pageBtns.Length);
+        return true;
+    }
+
+    private void SyncTabRailTarget(bool snap)
+    {
+        if (!TryMeasureTabSlot(CurrentPageIndex, out double cx, out double w, out double stride))
+        {
+            _tabNeedsSnap = true;
+            return;
+        }
+        bool reduced = _glassReflection == LiquidGlassStyle.Off || CurrentPalette.SquareCorners;
+        if (snap || reduced || !_tabRail.IsInitialized)
+        {
+            _tabRail.SnapTo(cx, w, stride);
+            _tabNeedsSnap = false;
+            tabGlassLayer.InvalidateVisual();
+        }
+        else
+        {
+            _tabRail.GlideTo(cx, w, stride, reducedMotion: false);
+            WakeLiquidTimer();
+        }
+    }
+
+    private int ClosestTabIndex(double localX)
+    {
+        int best = CurrentPageIndex;
+        double bestDist = double.MaxValue;
+        for (int i = 0; i < _pageBtns.Length; i++)
+        {
+            if (!TryMeasureTabSlot(i, out double cx, out _, out _)) continue;
+            double d = Math.Abs(localX - cx);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return best;
+    }
+
+    private void OnTabRailMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _tabDownPos = e.GetPosition(tabRailHost);
+        _tabPointerDown = true;
+        _tabScrubbing = false;
+    }
+
+    private void OnTabRailMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_tabPointerDown) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _tabPointerDown = false;
+            if (_tabScrubbing)
+            {
+                _tabScrubbing = false;
+                tabRailBorder.ReleaseMouseCapture();
+                SyncTabRailTarget(snap: false);
+            }
+            return;
+        }
+        Point p = e.GetPosition(tabRailHost);
+        if (!_tabScrubbing && Math.Abs(p.X - _tabDownPos.X) >= 5.0)
+        {
+            if (TryMeasureTabSlot(CurrentPageIndex, out double cx, out double w, out double stride))
+            {
+                _tabScrubbing = true;
+                tabRailBorder.CaptureMouse();
+                _tabRail.BeginDrag(cx, w, stride);
+                WakeLiquidTimer();
+            }
+        }
+        if (_tabScrubbing
+            && TryMeasureTabSlot(0, out double minCx, out _, out _)
+            && TryMeasureTabSlot(_pageBtns.Length - 1, out double maxCx, out _, out _))
+        {
+            int near = ClosestTabIndex(p.X);
+            TryMeasureTabSlot(near, out _, out double nearW, out _);
+            _tabRail.DragTo(p.X, minCx, maxCx, nearW);
+            if (near != CurrentPageIndex)
+            {
+                CurrentPageIndex = near;
+                for (int i = 0; i < _pages.Length; i++)
+                    _pages[i].Visibility = i == near ? Visibility.Visible : Visibility.Collapsed;
+                RefreshTabStyles();
+            }
+            WakeLiquidTimer();
+            e.Handled = true;
+        }
+    }
+
+    private void OnTabRailMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_tabPointerDown) return;
+        _tabPointerDown = false;
+        if (!_tabScrubbing) return;
+        _tabScrubbing = false;
+        tabRailBorder.ReleaseMouseCapture();
+        Point p = e.GetPosition(tabRailHost);
+        int picked = ClosestTabIndex(p.X);
+        SelectPage(picked);
+        PageSelected?.Invoke(picked);
+        if (TryMeasureTabSlot(picked, out double cx, out double w, out _))
+        {
+            bool reduced = _glassReflection == LiquidGlassStyle.Off || CurrentPalette.SquareCorners;
+            _tabRail.EndDrag(cx, w, reduced);
+            WakeLiquidTimer();
+        }
+        e.Handled = true;
+    }
+
+    // ---------- 滑杆水滴滑块弹性拉伸（音量与全部显示器 DDC 滑杆共享单组路由监听器） ----------
+    private void OnSliderThumbDragStarted(object sender, DragStartedEventArgs e)
+    {
+        if (_glassReflection == LiquidGlassStyle.Off || CurrentPalette.SquareCorners) return;
+        if (e.OriginalSource is Thumb thumb && thumb.Parent is Track && thumb.RenderTransform is ScaleTransform st)
+        {
+            if (_activeThumbScale is not null && !ReferenceEquals(_activeThumbScale, st))
+            {
+                _activeThumbScale.ScaleX = 1.0;
+                _activeThumbScale.ScaleY = 1.0;
+            }
+            _activeThumbScale = st;
+            _thumbDragging = true;
+            _thumbPress.To(1.0, 28 * 28, 0.78);
+            _thumbStretch.To(0.0, 41 * 41, 0.88);
+            WakeLiquidTimer();
+        }
+    }
+
+    private void OnSliderThumbDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        if (!_thumbDragging || _activeThumbScale is null) return;
+        double stretch = Math.Clamp(Math.Abs(e.HorizontalChange) / 14.0, 0.0, 1.0);
+        _thumbStretch.To(stretch, 55 * 55, 0.90);
+        WakeLiquidTimer();
+    }
+
+    private void OnSliderThumbDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (_activeThumbScale is null) return;
+        _thumbDragging = false;
+        _thumbPress.To(0.0, 24 * 24, 0.74);
+        _thumbStretch.To(0.0, 28 * 28, 0.82);
+        WakeLiquidTimer();
+    }
+
+    private void WakeLiquidTimer()
+    {
+        if (_liquidTimer.IsEnabled) return;
+        _lastLiquidTickMs = Environment.TickCount64;
+        _liquidTimer.Start();
+    }
+
+    private void OnLiquidTick(object? sender, EventArgs e)
+    {
+        long now = Environment.TickCount64;
+        double dt = Math.Clamp((now - _lastLiquidTickMs) * 0.001, 1.0 / 240.0, 0.05);
+        _lastLiquidTickMs = now;
+        bool reduced = _glassReflection == LiquidGlassStyle.Off || CurrentPalette.SquareCorners;
+
+        bool tabMoving = !_tabRail.AtRest;
+        if (tabMoving || _tabRail.IsDragging)
+        {
+            _tabRail.Step(dt, reduced);
+            tabGlassLayer.InvalidateVisual();
+            tabMoving = !_tabRail.AtRest;
+        }
+
+        bool thumbMoving = false;
+        if (_activeThumbScale is not null)
+        {
+            if (_thumbDragging)
+                _thumbStretch.To(_thumbStretch.Target * 0.82, 41 * 41, 0.88);
+            _thumbPress.Step(dt);
+            _thumbStretch.Step(dt);
+            double a = Easing.Clamp(_thumbPress.Value, 0.0, 1.2);
+            double st = Easing.Clamp(_thumbStretch.Value, 0.0, 1.0);
+            _activeThumbScale.ScaleX = Easing.Clamp(1.0 + 0.14 * a + 0.18 * st, 0.9, 1.38);
+            _activeThumbScale.ScaleY = Easing.Clamp(1.0 + 0.12 * a - 0.10 * st, 0.86, 1.22);
+            thumbMoving = _thumbDragging || !_thumbPress.AtRest || !_thumbStretch.AtRest;
+            if (!thumbMoving)
+            {
+                _activeThumbScale.ScaleX = 1.0;
+                _activeThumbScale.ScaleY = 1.0;
+                _activeThumbScale = null;
+            }
+        }
+
+        if (!tabMoving && !thumbMoving)
+            _liquidTimer.Stop();
+    }
+}
+
+/// <summary>展开面板顶栏底层连续液态玻璃选中滑块层（参考 Qyin Liquid Glass 2.0 tabs 镜片, MIT）。</summary>
+public sealed class LiquidTabPillLayer : DpiAwareElement
+{
+    public GlassTabRail? Rail { get; set; }
+    public Island.App.Themes.Palette? Palette { get; set; }
+    public string GlassReflection { get; set; } = LiquidGlassStyle.Soft;
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        if (Rail is not { IsInitialized: true } rail) return;
+        double H = ActualHeight;
+        if (H <= 4 || ActualWidth <= 10) return;
+
+        var pal = Palette ?? Island.App.Themes.Palette.Dark;
+        bool reduced = GlassReflection == LiquidGlassStyle.Off || pal.SquareCorners;
+        var g = rail.Geometry(reduced);
+        if (g.Width <= 1) return;
+
+        double pw = Math.Max(12, g.Width * g.ScaleX);
+        double ph = Math.Max(10, H * g.ScaleY);
+        var rect = RenderKit.SafeRect(g.CenterX - pw * 0.5, (H - ph) * 0.5, pw, ph);
+        double gain = LiquidGlassStyle.GainOf(GlassReflection, pal.SquareCorners);
+        double corner = pal.SquareCorners ? 2.5 : Math.Min(7.5, ph * 0.5);
+
+        if (gain <= 0.02)
+        {
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, 0.22), null, rect, corner, corner);
+            return;
+        }
+
+        RenderKit.DrawGlassLens(
+            dc,
+            rect,
+            cornerRadius: corner,
+            pal: pal,
+            bodyColor: pal.Accent,
+            bodyOpacity: (pal.IsDark ? 0.22 : 0.16) + 0.06 * g.Pressure,
+            tint: pal.Accent,
+            gain: gain,
+            pressure: 0.22 + 0.78 * g.Pressure,
+            lightX: g.LightShiftX,
+            lightY: -0.25,
+            rimThickness: 0.95,
+            drawShadow: false);
     }
 }

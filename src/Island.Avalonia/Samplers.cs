@@ -182,27 +182,8 @@ public sealed class MacSampler : ISampler
     /// </summary>
     private string? QueryThermalDaemon(string probePath)
     {
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo(probePath)
-            {
-                CreateNoWindow = true, UseShellExecute = false,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            };
-            // 不带参数 = 一次性模式：打印一行后退出
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(2500)) { try { p.Kill(entireProcessTree: true); } catch { } try { p.WaitForExit(300); } catch { } }
-            string text = outTask.Wait(500) ? outTask.Result : "";
-            errTask.Wait(100);
-            return text.Trim();
-        }
-        catch
-        {
-            return null;
-        }
+        var r = Island.Core.Monitoring.ProcessRunner.Run(probePath, "", timeoutMs: 2500);
+        return r.TimedOut ? null : r.Output.Trim();
     }
 
     private Temps SampleTemps(double intervalSec = 3)

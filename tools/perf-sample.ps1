@@ -14,8 +14,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (Get-Process -Name 'Island.App' -ErrorAction SilentlyContinue) {
-    throw "已有 Island.App 在运行，请先退出再采样（单实例互斥）"
+if (Get-Process -Name 'BrimPod', 'Island.App' -ErrorAction SilentlyContinue) {
+    throw "已有 BrimPod 在运行，请先退出再采样（单实例互斥）"
 }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "找不到 $Exe" }
 

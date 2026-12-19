@@ -258,7 +258,7 @@ public static class ClipboardService
         return ("common", lines, null);
     }
 
-    private static readonly Regex ColorHexRegex = new(@"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", RegexOptions.Compiled);
+    private static readonly Regex ColorHexRegex = new(@"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");
 
     private static string NormalizeHexColor(string hex)
     {
@@ -710,7 +710,7 @@ public static class ClipboardService
         {
             IntPtr owner = GetClipboardOwner();
             if (owner == IntPtr.Zero) return null;
-            if (GetWindowThreadProcessId(owner, out uint pid) == 0 || pid == 0) return null;
+            if (Island.Native.NativeMethods.GetWindowThreadProcessId(owner, out uint pid) == 0 || pid == 0) return null;
             using var proc = Process.GetProcessById((int)pid);
             return proc.ProcessName;
         }
@@ -723,8 +723,6 @@ public static class ClipboardService
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll")]
     private static extern IntPtr GetClipboardOwner();
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 }

@@ -52,6 +52,7 @@ public sealed record Palette
     public Color Down { get; init; }
 
     public bool IsDark => (Surface.R * 299 + Surface.G * 587 + Surface.B * 114) / 1000 < 140;
+    public bool SquareCorners { get; init; }
 
     // =====================================================================
     // 主题定义
@@ -259,6 +260,7 @@ public sealed record Palette
         Warning = Color.FromRgb(0xFF, 0x7A, 0x00),
         Up = Color.FromRgb(0xFF, 0x44, 0x00),
         Down = Color.FromRgb(0x00, 0xE5, 0x5A),
+        SquareCorners = true,
     };
 
     /// <summary>海岛假日日夜切换时刻（本地时间）。</summary>

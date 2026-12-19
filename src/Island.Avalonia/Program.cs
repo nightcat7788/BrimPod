@@ -181,7 +181,15 @@ internal static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+    {
+        var builder = AppBuilder.Configure<App>()
+            .UsePlatformDetect()
+            .With(new SkiaOptions { MaxGpuResourceSizeBytes = 32 * 1024 * 1024 });
+#if DEBUG
+        builder = builder.LogToTrace();
+#endif
+        return builder;
+    }
 
     // ---------- 显示器唤醒 ----------
     private const string IOPMAssertionName = "BrimPod wake display";

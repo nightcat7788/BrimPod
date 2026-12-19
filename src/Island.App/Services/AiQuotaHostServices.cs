@@ -119,17 +119,27 @@ public sealed class WinSecretStore : ISecretStore
     private static extern IntPtr LocalFree(IntPtr hMem);
 
     private static byte[]? Protect(byte[] data)
+        => TransformDpapi(data, zeroInput: true, zeroOutput: false,
+            static (ref DataBlob inp, ref DataBlob outp) =>
+                CryptProtectData(ref inp, "BrimPod.AiQuota", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref outp));
+
+    private static byte[]? Unprotect(byte[] data)
+        => TransformDpapi(data, zeroInput: false, zeroOutput: true,
+            static (ref DataBlob inp, ref DataBlob outp) =>
+                CryptUnprotectData(ref inp, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref outp));
+
+    private delegate bool DpapiOp(ref DataBlob input, ref DataBlob output);
+
+    private static byte[]? TransformDpapi(byte[] data, bool zeroInput, bool zeroOutput, DpapiOp op)
     {
         if (data.Length == 0) return null;
         var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
-        var output = new DataBlob();     // ref 语义：调用方负责初始化，失败路径保持全零
+        var output = new DataBlob();
         bool succeeded = false;
         try
         {
             Marshal.Copy(data, 0, input.pbData, data.Length);
-            if (!CryptProtectData(ref input, "BrimPod.AiQuota", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    CryptProtectUiForbidden, ref output))
-                return null;
+            if (!op(ref input, ref output)) return null;
             succeeded = true;
             if (output.pbData == IntPtr.Zero || output.cbData <= 0) return null;
             byte[] res = new byte[output.cbData];
@@ -140,38 +150,12 @@ public sealed class WinSecretStore : ISecretStore
         {
             if (input.pbData != IntPtr.Zero)
             {
-                ZeroNative(input.pbData, input.cbData);
+                if (zeroInput) ZeroNative(input.pbData, input.cbData);
                 Marshal.FreeHGlobal(input.pbData);
             }
-            // 仅在 API 成功返回后才释放系统分配的缓冲区，避免对未初始化指针调 LocalFree
-            if (succeeded && output.pbData != IntPtr.Zero) LocalFree(output.pbData);
-        }
-    }
-
-    private static byte[]? Unprotect(byte[] data)
-    {
-        if (data.Length == 0) return null;
-        var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
-        var output = new DataBlob();
-        bool succeeded = false;
-        try
-        {
-            Marshal.Copy(data, 0, input.pbData, data.Length);
-            if (!CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    CryptProtectUiForbidden, ref output))
-                return null;
-            succeeded = true;
-            if (output.pbData == IntPtr.Zero || output.cbData <= 0) return null;
-            byte[] res = new byte[output.cbData];
-            Marshal.Copy(output.pbData, res, 0, output.cbData);
-            return res;
-        }
-        finally
-        {
-            if (input.pbData != IntPtr.Zero) Marshal.FreeHGlobal(input.pbData);
             if (succeeded && output.pbData != IntPtr.Zero)
             {
-                ZeroNative(output.pbData, output.cbData);
+                if (zeroOutput) ZeroNative(output.pbData, output.cbData);
                 LocalFree(output.pbData);
             }
         }

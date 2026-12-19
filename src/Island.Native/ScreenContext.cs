@@ -139,18 +139,8 @@ public static class ForegroundDetector
 
     private static string TryGetProcessName(uint pid)
     {
-        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
-        if (h != IntPtr.Zero)
-        {
-            try
-            {
-                var sb = new StringBuilder(512);
-                int size = sb.Capacity;
-                if (QueryFullProcessImageNameW(h, 0, sb, ref size) && size > 0)
-                    return Path.GetFileNameWithoutExtension(sb.ToString(0, size));
-            }
-            finally { CloseHandle(h); }
-        }
+        string path = NativeMethods.QueryProcessImagePath((int)pid);
+        if (path.Length > 0) return Path.GetFileNameWithoutExtension(path);
         try
         {
             using var p = Process.GetProcessById((int)pid);
@@ -158,13 +148,4 @@ public static class ForegroundDetector
         }
         catch { return ""; }
     }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
 }

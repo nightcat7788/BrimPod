@@ -223,15 +223,15 @@ internal static class FluentChrome
             ? RenderKit.Faint(tint, 0.86)
             : (customTint is { } ct2 ? RenderKit.Faint(ct2, p.IsDark ? 0.24 : 0.18) : RenderKit.Faint(p.Text, p.IsDark ? 0.12 : 0.08));
         var borderBrush = primary
-            ? RenderKit.BrushOf(tint)
-            : RenderKit.Faint(customTint ?? p.Track, customTint.HasValue ? 0.65 : 0.72);
+            ? RenderKit.GlassRimBrush(p, tint, 0.56)
+            : RenderKit.GlassRimBrush(p, customTint ?? p.Accent, customTint.HasValue ? 0.52 : 0.40);
 
         var tpl = new ControlTemplate(typeof(Button));
         var bd = new FrameworkElementFactory(typeof(Border), "bd");
         bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
         bd.SetValue(Border.BackgroundProperty, normalBg);
         bd.SetValue(Border.BorderBrushProperty, borderBrush);
-        bd.SetValue(Border.BorderThicknessProperty, new Thickness(primary ? 0 : 1));
+        bd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
 
         var cp = new FrameworkElementFactory(typeof(ContentPresenter));

@@ -33,7 +33,8 @@ public sealed record WeatherInfo(
 /// </summary>
 public sealed class WeatherService : IDisposable
 {
-    private static readonly HttpClient _http = CreateHttpClient();
+    private static HttpClient? _http;
+    private static HttpClient Http => System.Threading.LazyInitializer.EnsureInitialized(ref _http, CreateHttpClient)!;
 
     private static HttpClient CreateHttpClient()
     {
@@ -196,7 +197,7 @@ public sealed class WeatherService : IDisposable
     }
 
     private Task<string> GetStringAsync(string url, CancellationToken cancellationToken)
-        => HttpGetForTest is { } testGet ? testGet(url, cancellationToken) : _http.GetStringAsync(url, cancellationToken);
+        => HttpGetForTest is { } testGet ? testGet(url, cancellationToken) : Http.GetStringAsync(url, cancellationToken);
 
     /// <summary>
     /// 安排一次退避后的自动重试：按当前退避时长（60 秒起，逐次翻倍，封顶 10 分钟）重拉一次。

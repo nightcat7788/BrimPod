@@ -5,6 +5,9 @@
     <UserControl.Resources>
         <SolidColorBrush x:Key="CardBg" Color="#252527"/>
         <SolidColorBrush x:Key="CardBorder" Color="#553A3A3C"/>
+        <SolidColorBrush x:Key="GlassBorder" Color="#77586880"/>
+        <SolidColorBrush x:Key="GlassThumbFill" Color="#E6FFFFFF"/>
+        <SolidColorBrush x:Key="GlassThumbBorder" Color="#CCFFFFFF"/>
         <SolidColorBrush x:Key="SubtleBg" Color="#18FFFFFF"/>
         <SolidColorBrush x:Key="HoverBg" Color="#1EFFFFFF"/>
         <SolidColorBrush x:Key="PressBg" Color="#30FFFFFF"/>
@@ -44,11 +47,11 @@
             </Setter>
         </Style>
 
-        <!-- 实体微胶囊操作按钮（控制页/剪贴板操作统一视觉语言） -->
+        <!-- 实体微胶囊操作按钮（控制页/剪贴板操作统一液态折光描边与按压微缩反馈） -->
         <Style x:Key="PillBtn" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource SubtleBg}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}"/>
-            <Setter Property="BorderThickness" Value="0.8"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassBorder}"/>
+            <Setter Property="BorderThickness" Value="0.9"/>
             <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -57,7 +60,8 @@
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}" CornerRadius="7">
+                                Padding="{TemplateBinding Padding}" CornerRadius="8"
+                                RenderTransformOrigin="0.5,0.5">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -66,6 +70,11 @@
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter Property="Background" Value="{DynamicResource PressBg}" TargetName="bd"/>
+                                <Setter Property="RenderTransform" TargetName="bd">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.965" ScaleY="0.965"/>
+                                    </Setter.Value>
+                                </Setter>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45"/>
@@ -76,27 +85,87 @@
             </Setter>
         </Style>
 
-        <!-- 现代 iOS/macOS 风格胶囊开关（自动接管面板及动态卡片内全部 CheckBox） -->
+        <!-- 液态玻璃水滴胶囊开关（带 180ms 弹性横向拉丝过渡，FillBehavior=Stop 释放动画时钟零驻留） -->
         <Style TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <Border x:Name="track" Width="36" Height="20" CornerRadius="10"
-                                Background="{DynamicResource Track}" SnapsToDevicePixels="True">
-                            <Border x:Name="knob" Width="16" Height="16" CornerRadius="8"
-                                    Background="White" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                    Margin="2,0,0,0" BorderBrush="#26000000" BorderThickness="0.5"/>
+                        <Border x:Name="track" Width="38" Height="21" CornerRadius="10.5"
+                                Background="{DynamicResource Track}"
+                                BorderBrush="{DynamicResource GlassBorder}" BorderThickness="0.8"
+                                SnapsToDevicePixels="True">
+                            <Border x:Name="knob" Width="17" Height="17" CornerRadius="8.5"
+                                    Background="{DynamicResource GlassThumbFill}"
+                                    BorderBrush="{DynamicResource GlassThumbBorder}" BorderThickness="1.0"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    Margin="2,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                <Border.RenderTransform>
+                                    <TransformGroup>
+                                        <ScaleTransform ScaleX="1" ScaleY="1"/>
+                                        <TranslateTransform X="0"/>
+                                    </TransformGroup>
+                                </Border.RenderTransform>
+                            </Border>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="track" Property="Background" Value="{DynamicResource Accent}"/>
-                                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
-                                <Setter TargetName="knob" Property="Margin" Value="0,0,2,0"/>
+                                <Setter TargetName="knob" Property="Margin" Value="19,0,0,0"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard FillBehavior="Stop">
+                                            <DoubleAnimation Storyboard.TargetName="knob"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)"
+                                                             From="-17" To="0" Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut"/>
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="knob"
+                                                                           Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)">
+                                                <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1.0"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.07" Value="1.22"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.18" Value="1.0"/>
+                                            </DoubleAnimationUsingKeyFrames>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="knob"
+                                                                           Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)">
+                                                <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1.0"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.07" Value="0.90"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.18" Value="1.0"/>
+                                            </DoubleAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard FillBehavior="Stop">
+                                            <DoubleAnimation Storyboard.TargetName="knob"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)"
+                                                             From="17" To="0" Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut"/>
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="knob"
+                                                                           Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)">
+                                                <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1.0"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.07" Value="1.20"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.18" Value="1.0"/>
+                                            </DoubleAnimationUsingKeyFrames>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="knob"
+                                                                           Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)">
+                                                <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1.0"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.07" Value="0.91"/>
+                                                <EasingDoubleKeyFrame KeyTime="0:0:0.18" Value="1.0"/>
+                                            </DoubleAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="track" Property="Opacity" Value="0.92"/>
+                                <Setter TargetName="track" Property="Opacity" Value="0.94"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45"/>
@@ -107,24 +176,24 @@
             </Setter>
         </Style>
 
-        <!-- 现代 Apple Control Center 风格滑杆（自动接管系统音量及全部显示器 DDC/CI 滑杆） -->
+        <!-- 液态玻璃胶囊滑杆（接管系统音量与全部显示器 DDC/CI 亮度/对比度滑杆，拖动时由路由弹簧驱动速度拉伸） -->
         <Style TargetType="Slider">
-            <Setter Property="Height" Value="20"/>
+            <Setter Property="Height" Value="22"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="IsMoveToPointEnabled" Value="True"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Slider">
                         <Grid VerticalAlignment="Center" Background="Transparent">
-                            <Border Height="5" CornerRadius="2.5" Background="{DynamicResource Track}"
-                                    VerticalAlignment="Center" Margin="2,0"/>
+                            <Border Height="5.5" CornerRadius="2.75" Background="{DynamicResource Track}"
+                                    VerticalAlignment="Center" Margin="3,0"/>
                             <Track x:Name="PART_Track" VerticalAlignment="Center">
                                 <Track.DecreaseRepeatButton>
                                     <RepeatButton Command="Slider.DecreaseLarge">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="5" CornerRadius="2.5" Background="{DynamicResource Accent}"
-                                                        VerticalAlignment="Center" Margin="2,0,-6,0"/>
+                                                <Border Height="5.5" CornerRadius="2.75" Background="{DynamicResource Accent}"
+                                                        VerticalAlignment="Center" Margin="3,0,-8,0"/>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
@@ -133,21 +202,26 @@
                                     <RepeatButton Command="Slider.IncreaseLarge">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="14" Background="Transparent"/>
+                                                <Border Height="16" Background="Transparent"/>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
                                 </Track.IncreaseRepeatButton>
                                 <Track.Thumb>
-                                    <Thumb Width="14" Height="14">
+                                    <Thumb Width="20" Height="14" RenderTransformOrigin="0.5,0.5">
+                                        <Thumb.RenderTransform>
+                                            <ScaleTransform ScaleX="1" ScaleY="1"/>
+                                        </Thumb.RenderTransform>
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Border x:Name="dot" Width="14" Height="14" CornerRadius="7"
-                                                        Background="White" BorderBrush="#33000000" BorderThickness="0.8"/>
+                                                <Border x:Name="dot" Width="20" Height="14" CornerRadius="7"
+                                                        Background="{DynamicResource GlassThumbFill}"
+                                                        BorderBrush="{DynamicResource GlassThumbBorder}"
+                                                        BorderThickness="1.15"/>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
                                                         <Setter TargetName="dot" Property="BorderBrush" Value="{DynamicResource Accent}"/>
-                                                        <Setter TargetName="dot" Property="BorderThickness" Value="1.4"/>
+                                                        <Setter TargetName="dot" Property="BorderThickness" Value="1.35"/>
                                                     </Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>
@@ -210,12 +284,17 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- 顶栏：左 矢量图标+中文页签胶囊（支持滚轮快速切页）｜ 右 实时时间 + 设置 + 收起 -->
+            <!-- 顶栏：左 矢量图标+中文页签连续液态玻璃滑轨（支持点击、滚轮切页与按住横滑）｜ 右 实时时间 + 设置 + 收起 -->
             <Grid Grid.Row="0" Margin="0,0,0,9" MouseWheel="OnTabBarWheel">
-                <Border HorizontalAlignment="Left" VerticalAlignment="Center"
-                        Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}"
-                        BorderThickness="0.8" CornerRadius="10" Padding="3,2">
-                    <StackPanel Orientation="Horizontal">
+                <Border x:Name="tabRailBorder" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource GlassBorder}"
+                        BorderThickness="0.85" CornerRadius="10" Padding="3,2"
+                        PreviewMouseLeftButtonDown="OnTabRailMouseDown"
+                        PreviewMouseMove="OnTabRailMouseMove"
+                        PreviewMouseLeftButtonUp="OnTabRailMouseUp">
+                    <Grid x:Name="tabRailHost">
+                        <controls:LiquidTabPillLayer x:Name="tabGlassLayer" IsHitTestVisible="False"/>
+                        <StackPanel x:Name="tabStack" Orientation="Horizontal">
                         <!-- 0: 监控 -->
                         <Button x:Name="btnMonitor" Tag="0" Click="OnPage" ToolTip="系统监控（快捷键 1）"
                                 Height="25" Padding="6,0" Style="{StaticResource FlatBtn}">
@@ -288,7 +367,8 @@
                                            VerticalAlignment="Center" Foreground="{DynamicResource FgDim}"/>
                             </StackPanel>
                         </Button>
-                    </StackPanel>
+                        </StackPanel>
+                    </Grid>
                 </Border>
 
                 <!-- 右上角：时间 + 设置齿轮 + 收起按钮 -->

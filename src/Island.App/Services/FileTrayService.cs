@@ -48,7 +48,5 @@ public static class FileTrayService
     }
     public static void Clear() { lock (_gate) _items.Clear(); }
 
-    public static string FormatBytes(long b) =>
-        b < 1024 ? $"{b} B" : b < 1 << 20 ? $"{b / 1024.0:F1} KB" :
-        b < 1 << 30 ? $"{b / 1048576.0:F1} MB" : $"{b / 1073741824.0:F2} GB";
+    public static string FormatBytes(long b) => Island.Core.Monitoring.MonitorSnapshot.FormatBytes(b);
 }

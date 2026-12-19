@@ -17,7 +17,7 @@ namespace Island.App.Controls;
 ///   浅色自适应语义进度条与嵌入式「今日 / 7 日」统计盒，与底部「模型明细 ›」零重叠。
 /// - 模型明细子页：分段周期切换 + 逐模型比例占比条 + 行悬停高亮 + 合计底栏。
 /// </summary>
-public sealed class AiQuotaPage : FrameworkElement
+public sealed class AiQuotaPage : DpiAwareElement
 {
     private const int ColumnsPerPage = 4;
     private static readonly Typeface HintTypeface =
@@ -47,29 +47,6 @@ public sealed class AiQuotaPage : FrameworkElement
     private string? _hoverCardId;
     private string? _hoverBtnId;
     private int _hoverDetailRow = -1;
-
-    private double _cachedPpd;
-    private double Ppd
-    {
-        get
-        {
-            if (_cachedPpd > 0) return _cachedPpd;
-            try
-            {
-                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
-            }
-            catch { }
-            return 1.0;
-        }
-    }
-
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        base.OnDpiChanged(oldDpi, newDpi);
-        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
-            _cachedPpd = newDpi.PixelsPerDip;
-    }
 
     public AiQuotaPage()
     {

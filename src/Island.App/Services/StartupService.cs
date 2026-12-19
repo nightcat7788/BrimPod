@@ -121,9 +121,10 @@ public static class StartupService
     {
         try
         {
+            if (!MayTaskExistInRegistryCache(TaskName) && !MayTaskExistInRegistryCache(LegacyTaskName))
+                return false;
             string? exe = ExePath;
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
-            if (!IsAdminProtectedLocation(exe)) return false;
             if (!TryGetValidAdminTaskCommand(out string? taskExe, out string activeTask) || string.IsNullOrEmpty(taskExe))
                 return false;
             if (!string.Equals(Path.GetFullPath(taskExe), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
@@ -250,16 +251,10 @@ public static class StartupService
         try
         {
             var di = new DirectoryInfo(directoryPath);
-            if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-            var security = di.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
-            if (!IsTrustedOwnerSid(security.GetOwner(typeof(SecurityIdentifier)))) return false;
-            return ValidateSecurityRulesAdminOnlyWrite(
-                security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
+            return di.Exists && (di.Attributes & FileAttributes.ReparsePoint) == 0
+                && IsAdminOnlyWriteSecurity(di.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner));
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 
     public static bool HasAdminOnlyWriteFileAcl(string filePath)
@@ -267,17 +262,16 @@ public static class StartupService
         try
         {
             var fi = new FileInfo(filePath);
-            if (!fi.Exists || (fi.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-            var security = fi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
-            if (!IsTrustedOwnerSid(security.GetOwner(typeof(SecurityIdentifier)))) return false;
-            return ValidateSecurityRulesAdminOnlyWrite(
-                security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
+            return fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0
+                && IsAdminOnlyWriteSecurity(fi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner));
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
+
+    private static bool IsAdminOnlyWriteSecurity(FileSystemSecurity security)
+        => IsTrustedOwnerSid(security.GetOwner(typeof(SecurityIdentifier)))
+           && ValidateSecurityRulesAdminOnlyWrite(
+               security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)));
 
     private static bool IsTrustedOwnerSid(IdentityReference? owner)
     {
@@ -449,12 +443,7 @@ public static class StartupService
                 }
                 var dsec = sdi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
                 dsec.SetOwner(adminsSid);
-                dsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
-                foreach (AuthorizationRule raw in dsec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
-                {
-                    if (raw is FileSystemAccessRule explicitRule)
-                        dsec.RemoveAccessRuleSpecific(explicitRule);
-                }
+                ClearExplicitRulesAndEnableInheritance(dsec);
                 sdi.SetAccessControl(dsec);
             }
 
@@ -468,12 +457,7 @@ public static class StartupService
                 }
                 var fsec = fi.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
                 fsec.SetOwner(adminsSid);
-                fsec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
-                foreach (AuthorizationRule raw in fsec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
-                {
-                    if (raw is FileSystemAccessRule explicitRule)
-                        fsec.RemoveAccessRuleSpecific(explicitRule);
-                }
+                ClearExplicitRulesAndEnableInheritance(fsec);
                 fi.SetAccessControl(fsec);
             }
             return HasAdminOnlyWriteAcl(directoryPath);
@@ -495,15 +479,20 @@ public static class StartupService
             var di = new DirectoryInfo(dir!);
             if (!di.Exists) return;
             var sec = di.GetAccessControl(AccessControlSections.Access);
-            sec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
-            foreach (AuthorizationRule raw in sec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
-            {
-                if (raw is FileSystemAccessRule explicitRule)
-                    sec.RemoveAccessRuleSpecific(explicitRule);
-            }
+            ClearExplicitRulesAndEnableInheritance(sec);
             di.SetAccessControl(sec);
         }
         catch { }
+    }
+
+    private static void ClearExplicitRulesAndEnableInheritance(FileSystemSecurity sec)
+    {
+        sec.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+        foreach (AuthorizationRule raw in sec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+        {
+            if (raw is FileSystemAccessRule explicitRule)
+                sec.RemoveAccessRuleSpecific(explicitRule);
+        }
     }
 
     private static string EnsureTrailingSeparator(string p)
@@ -729,8 +718,25 @@ public static class StartupService
     private static bool TaskExistsRaw()
         => NamedTaskExistsRaw(TaskName) || NamedTaskExistsRaw(LegacyTaskName);
 
+    private static bool MayTaskExistInRegistryCache(string name)
+    {
+        try
+        {
+            using var treeRoot = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree", writable: false);
+            if (treeRoot is null) return true;
+            using var taskKey = treeRoot.OpenSubKey(name, writable: false);
+            return taskKey is not null;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     private static bool NamedTaskExistsRaw(string name)
     {
+        if (!MayTaskExistInRegistryCache(name)) return false;
         var (code, output, _) = RunSchtasks($"/Query /TN \"{name}\"");
         return code == 0 && output.Contains(name, StringComparison.OrdinalIgnoreCase);
     }
@@ -754,6 +760,7 @@ public static class StartupService
     private static bool TryQueryTaskCommand(string name, out string? commandPath)
     {
         commandPath = null;
+        if (!MayTaskExistInRegistryCache(name)) return false;
         var (code, output, _) = RunSchtasks($"/Query /TN \"{name}\" /XML");
         if (code != 0 || string.IsNullOrWhiteSpace(output)) return false;
         if (!TryParseTaskXml(output, out bool enabled, out string? path) || !enabled || string.IsNullOrEmpty(path))
@@ -849,47 +856,10 @@ public static class StartupService
         return null;
     }
 
-    private static Encoding ResolveConsoleEncoding()
-    {
-        try
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            int cp = System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
-            return cp > 0 ? Encoding.GetEncoding(cp) : Encoding.UTF8;
-        }
-        catch { return Encoding.UTF8; }
-    }
-
     private static (int Code, string Output, string Error) RunSchtasks(string args)
     {
-        try
-        {
-            var enc = ResolveConsoleEncoding();
-            var psi = new ProcessStartInfo("schtasks.exe", args)
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = enc,
-                StandardErrorEncoding = enc,
-            };
-            using var p = Process.Start(psi);
-            if (p is null) return (-1, "", "无法启动 schtasks");
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(10000))
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
-                p.WaitForExit(2000);
-            }
-            string output = outTask.Wait(2000) ? outTask.Result : "";
-            string error = errTask.Wait(2000) ? errTask.Result : "";
-            return (p.ExitCode, output, error);
-        }
-        catch (Exception ex)
-        {
-            return (-1, "", ex.Message);
-        }
+        var r = Island.Core.Monitoring.ProcessRunner.Run(
+            "schtasks.exe", args, timeoutMs: 10_000, useLocalCodePage: true, useOemCodePage: true);
+        return (r.ExitCode, r.Output, r.Error);
     }
 }

@@ -39,6 +39,7 @@ public sealed class SettingsWindow : Window
         public Action<bool> SetDecorNotch = _ => { };
         public Action<bool> SetDecorLetters = _ => { };
         public Action<bool> SetComboNumericHero = _ => { };
+        public Action<string> SetGlassReflection = _ => { };
         public Action<string> SetClipboardRetention = _ => { };
         public Action<string> SetWeatherCity = _ => { };
         public Action ShowDashSettings = () => { };
@@ -110,6 +111,10 @@ public sealed class SettingsWindow : Window
         ("ice", "冰晶蓝"), ("mint", "薄荷绿"), ("amber", "琥珀金"),
         ("violet", "霓虹紫"), ("coral", "珊瑚橙"), ("white", "极简纯白"),
     };
+    private static readonly (string Id, string Label)[] GlassReflections =
+    {
+        ("soft", "自然融合（默认）"), ("subtle", "低调微光"), ("crystal", "晶莹通透"), ("off", "关闭（经典纯色）"),
+    };
     private static readonly string[] Cities =
         { "北京", "上海", "广州", "深圳", "杭州", "成都", "重庆", "西安", "武汉", "南京", "苏州", "厦门", "长沙", "青岛" };
 
@@ -152,7 +157,7 @@ public sealed class SettingsWindow : Window
             BorderBrush = WithOpacity(_p.Track, _p.IsDark ? 0.85 : 0.72),
             BorderThickness = new Thickness(1),
         };
-        shadowHalo.Resources.Add(typeof(ScrollBar), BuildThinScrollBarStyle());
+        shadowHalo.Resources.Add(typeof(ScrollBar), FluentChrome.ThinScrollBarStyle(_p));
         shadowHalo.Child = shell;
         var shellGrid = new Grid();
         shellGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });              // 标题栏
@@ -519,6 +524,7 @@ public sealed class SettingsWindow : Window
         _settings.DecorNotch = false;
         _settings.DecorLetters = true;
         _settings.ComboNumericHero = true;
+        _settings.GlassReflection = "soft";
         _settings.AlwaysVisible = false;
         _settings.SoftwareRender = true;   // 渲染模式重启后才生效，这里只写回设置
         _settings.DashItems = "";
@@ -566,6 +572,7 @@ public sealed class SettingsWindow : Window
         _host.SetDecorNotch(false);
         _host.SetDecorLetters(true);
         _host.SetComboNumericHero(true);
+        _host.SetGlassReflection("soft");
         _host.ApplyItemFilters();
         _host.SetMonitorInterval(1000);
         _host.SetPreferredNic("");
@@ -641,6 +648,8 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(card);
 
         var decor = Card("胶囊造型与装饰（Mac 同款）");
+        decor.Add(Row("液态玻璃折光质感", Combo(GlassReflections, _settings.GlassReflection,
+            v => { _settings.GlassReflection = v; _settings.RequestSave(); _host.SetGlassReflection(v); })));
         decor.Add(ToggleRow("贴顶刘海造型（关闭为默认悬浮纯圆角时间胶囊）", _settings.DecorNotch,
             v => { _settings.DecorNotch = v; _settings.RequestSave(); _host.SetDecorNotch(v); }));
         decor.Add(ToggleRow("字母标识环（圆环内显示 C / M / G / D，关闭显示矢量图标）", _settings.DecorLetters,
@@ -1542,46 +1551,6 @@ public sealed class SettingsWindow : Window
             BorderThickness = new Thickness(0, 0, 0, 0.75),
             Child = dock,
         };
-    }
-
-    /// <summary>5px 圆角细滚动条样式（与展开面板视觉统一，告别系统 17px 灰色粗滚动条）。</summary>
-    private Style BuildThinScrollBarStyle()
-    {
-        string thumbColor = _p.IsDark ? "#4DFFFFFF" : "#3D000000";
-        string thumbHover = _p.IsDark ? "#80FFFFFF" : "#66000000";
-        string xaml = $@"
-<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
-       xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
-       TargetType=""ScrollBar"">
-    <Setter Property=""Width"" Value=""6""/>
-    <Setter Property=""MinWidth"" Value=""6""/>
-    <Setter Property=""Background"" Value=""Transparent""/>
-    <Setter Property=""Template"">
-        <Setter.Value>
-            <ControlTemplate TargetType=""ScrollBar"">
-                <Grid Background=""Transparent"">
-                    <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
-                        <Track.Thumb>
-                            <Thumb>
-                                <Thumb.Template>
-                                    <ControlTemplate TargetType=""Thumb"">
-                                        <Border x:Name=""bar"" CornerRadius=""3"" Margin=""0.5,2"" Background=""{thumbColor}""/>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property=""IsMouseOver"" Value=""True"">
-                                                <Setter TargetName=""bar"" Property=""Background"" Value=""{thumbHover}""/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Thumb.Template>
-                            </Thumb>
-                        </Track.Thumb>
-                    </Track>
-                </Grid>
-            </ControlTemplate>
-        </Setter.Value>
-    </Setter>
-</Style>";
-        return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
     }
 
     private FrameworkElement ToggleRow(string label, bool current, Action<bool> apply, bool last = false)

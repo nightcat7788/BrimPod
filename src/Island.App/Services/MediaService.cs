@@ -46,7 +46,8 @@ public sealed class MediaService : IDisposable
     private string _cachedCoverKey = "";
     private BitmapSource? _cachedCover;
     private Color? _cachedAccent;
-    private readonly LyricsClient _lyrics = new();
+    private LyricsClient? _lyrics;
+    private LyricsClient Lyrics => System.Threading.LazyInitializer.EnsureInitialized(ref _lyrics, static () => new LyricsClient())!;
     private readonly TrackDebounce _debounce = new();
     private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
     private string _lyricTrackKey = "";
@@ -73,11 +74,7 @@ public sealed class MediaService : IDisposable
     }
 
     private bool _wanted;
-
-    public void Start()
-    {
-        // 按需启用：SMTC 轮询由 SetWanted(true) 驱动，媒体胶囊/媒体页不可见时零后台 WinRT IPC 轮询
-    }
+    private static readonly Guid IeeeFloatSubtype = new(0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
     /// <summary>声明是否需要媒体会话数据：仅媒体胶囊或展开媒体页可见时才轮询 SMTC，隐藏后停表省电。</summary>
     public void SetWanted(bool wanted)
@@ -196,7 +193,7 @@ public sealed class MediaService : IDisposable
                 {
                     try
                     {
-                        var doc = await _lyrics.FetchAsync(title, artist, album, dur, token).ConfigureAwait(false);
+                        var doc = await Lyrics.FetchAsync(title, artist, album, dur, token).ConfigureAwait(false);
                         if (doc is not null && !token.IsCancellationRequested)
                         {
                             MediaSnapshot? republished = null;
@@ -418,7 +415,7 @@ public sealed class MediaService : IDisposable
             if (bytesPerSample is not (2 or 3 or 4)) return;
             bool isFloat = wf.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat
                 || (wf is NAudio.Wave.WaveFormatExtensible ext
-                    && ext.SubFormat == NAudio.Dmo.AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT);
+                    && ext.SubFormat == IeeeFloatSubtype);
             int totalSamples = e.BytesRecorded / bytesPerSample;
             int bands = _bars.Length;
             int perBand = Math.Max(1, totalSamples / bands);
@@ -482,7 +479,7 @@ public sealed class MediaService : IDisposable
             StopLoopbackLocked();
         }
         try { cts?.Cancel(); cts?.Dispose(); } catch { }
-        try { _lyrics.Dispose(); } catch { }
+        try { _lyrics?.Dispose(); } catch { }
         t?.Dispose();
     }
 }

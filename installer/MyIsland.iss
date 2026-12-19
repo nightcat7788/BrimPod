@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.5.8"
+#define MyAppVersion "1.5.9"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "BrimPod.exe"
 
@@ -63,9 +63,11 @@ zh_TW.LaunchNowUser=立即啟動 {#MyAppName}
 
 [InstallDelete]
 Type: files; Name: "{app}\Island.App.exe"
-Type: files; Name: "{app}\Island.App.dll"
-Type: files; Name: "{app}\Island.App.deps.json"
-Type: files; Name: "{app}\Island.App.runtimeconfig.json"
+Type: files; Name: "{app}\createdump.exe"
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\*.json"
+Type: files; Name: "{app}\island-logo*"
+Type: filesandordirs; Name: "{app}\zh-Hans"
 
 [Files]
 Source: "..\publish\win-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "inpout*.dll,*.pdb,LhmProbe*.exe,LhmProbe*.dll,*.sys"

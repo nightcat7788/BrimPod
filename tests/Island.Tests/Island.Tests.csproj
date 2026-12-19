@@ -45,8 +45,8 @@
     <Compile Include="..\..\src\Island.App\Animation\Spring.cs" Link="Merged\App\Spring.cs" />
     <!-- 渲染矩形夹紧 RenderKit.SafeRect（依赖 Spring + Theme，测试工程已启用 WPF） -->
     <Compile Include="..\..\src\Island.App\Controls\RenderKit.cs" Link="Merged\App\RenderKit.cs" />
-    <!-- 注意：Island.Native 依赖 System.Management / System.Diagnostics.PerformanceCounter 两个 NuGet 包，
-         测试项目保持零包依赖，故不链接 Native 的源文件 -->
+    <!-- 注意：Island.Native 依赖 System.Management NuGet 包，
+         测试项目保持零包依赖，故仅链接纯 P/Invoke 源文件 -->
     <!-- PDH 通配符读取器与前台全屏分类（纯 P/Invoke，无 NuGet 依赖，可链进测试工程） -->
     <Compile Include="..\..\src\Island.Native\PdhWildcardQuery.cs" Link="Merged\PdhWildcardQuery.cs" />
     <Compile Include="..\..\src\Island.Native\NativeMethods.cs" Link="Merged\NativeMethods.cs" />

@@ -4,6 +4,7 @@ using Island.App.Animation;
 using Island.App.Services;
 using Island.App.Themes;
 using Island.Core.Monitoring;
+using static Island.App.Controls.RenderKit;
 
 namespace Island.App.Controls;
 
@@ -16,7 +17,7 @@ namespace Island.App.Controls;
 /// - 仪表盘（dash）：CPU 历史蓝青频谱柱 │ 剪贴板条数 │ 温度组 │ 占用环组 │ 电池 │ 设备电量环 │ 网速；
 /// - 同时保留 Windows 端扩展收起视图（pet / monitor / devices / clipboard / window）与音量/高温活动浮条。
 /// </summary>
-public sealed class IslandCanvas : FrameworkElement
+public sealed class IslandCanvas : DpiAwareElement
 {
     // ============ 收起态统一四级字号阶梯（与 macOS 版一致） ============
     private const double FontHero = 22;      // 主数值：时间胶囊的大号时间
@@ -26,7 +27,6 @@ public sealed class IslandCanvas : FrameworkElement
 
     private const double ClockPadX = 18;
     private const double ClockColGap = 14;
-    private const double ClockCityMaxW = 132;
 
     private const double ComboPadX = 16;
     private const double CompactIconBox = 12 * 0.9;
@@ -62,8 +62,6 @@ public sealed class IslandCanvas : FrameworkElement
 
     // 宿主注入的形态与装饰参数
     public Rect BodyRect { get; set; }              // 窗口 DIP 坐标
-    public double NeckStrength { get; set; } = 1;
-    public double NeckStretch { get; set; }
     public double DripRadius { get; set; }
     public double Squash { get; set; } = 1;
     public string Edge { get; set; } = "top";
@@ -73,6 +71,8 @@ public sealed class IslandCanvas : FrameworkElement
 
     /// <summary>收起态贴顶刘海造型（默认 false = 与 macOS 时间胶囊一致的悬浮纯圆角胶囊；true = 贴顶肩角刘海）。</summary>
     public bool DecorNotch { get; set; } = false;
+    /// <summary>液态玻璃反光档位（soft / subtle / crystal / off）。</summary>
+    public string GlassReflection { get; set; } = LiquidGlassStyle.Soft;
     /// <summary>环内显示 C/M/G/D 字母标识（关=12×12 矢量图标）。</summary>
     public bool DecorLetters { get; set; } = true;
     /// <summary>信息胶囊数字主角样式（true=17px 粗体数字主角；false=经典同级版）。</summary>
@@ -105,44 +105,6 @@ public sealed class IslandCanvas : FrameworkElement
 
     private readonly PetFace _pet = new();
     public PetFace Pet => _pet;
-
-    private double _cachedPpd;
-    private double Ppd
-    {
-        get
-        {
-            if (_cachedPpd > 0) return _cachedPpd;
-            try
-            {
-                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (double.IsFinite(v) && v > 0)
-                {
-                    _cachedPpd = v;
-                    return v;
-                }
-            }
-            catch { }
-            return 1.0;
-        }
-    }
-
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        base.OnDpiChanged(oldDpi, newDpi);
-        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
-            _cachedPpd = newDpi.PixelsPerDip;
-    }
-
-    private static Color LevelColor(double pct, Color normal, Palette pal) => RenderKit.LevelColor(pct, normal, pal);
-    private static SolidColorBrush BrushOf(Color c) => RenderKit.BrushOf(c);
-    private static SolidColorBrush Faint(Color c, double opacity) => RenderKit.Faint(c, opacity);
-    private static Pen PenOf(Color c, double thickness, double opacity = 1) => RenderKit.PenOf(c, thickness, opacity);
-    private static FormattedText Text(string s, double size, Color color, bool strong = false, double ppd = 1)
-        => RenderKit.Text(s, size, color, strong, ppd);
-    private static FormattedText Trimmed(string s, double size, Color color, double width, bool strong, double ppd)
-        => RenderKit.Trimmed(s, size, color, width, strong, ppd);
-    private static void Baseline(DrawingContext dc, FormattedText t, double x, double baseline)
-        => RenderKit.Baseline(dc, t, x, baseline);
 
     // ---- 资源色与浅色主题 WCAG 对比度校正（与 macOS 版一致） ----
     private static readonly Color CpuC = Color.FromRgb(0x2E, 0x9B, 0xFF);
@@ -245,19 +207,28 @@ public sealed class IslandCanvas : FrameworkElement
         double squeezed = r.Height * Easing.Clamp(Squash, 0.5, 1.2);
         r = RenderKit.SafeRect(r.X, r.Y + (r.Height - squeezed) / 2, r.Width, squeezed);
 
+        double glassGain = LiquidGlassStyle.GainOf(GlassReflection, pal.SquareCorners);
+
         // 展开态 / 指示条模式（对齐 macOS DrawExpanded：独立悬浮圆角面板，不带刘海耳翼）
         if (IsExpanded)
         {
             double expCorner = pal.SquareCorners ? 3 : 20;
             dc.DrawRoundedRectangle(Faint(Colors.Black, 0.24), null,
                 RenderKit.SafeRect(r.X, r.Y + 2, r.Width, r.Height), expCorner + 1, expCorner + 1);
-            dc.DrawRoundedRectangle(BrushOf(pal.Surface), PenOf(pal.Rim, 1.0, 0.50), r, expCorner, expCorner);
+            dc.DrawRoundedRectangle(BrushOf(pal.Surface), null, r, expCorner, expCorner);
+            if (glassGain > 0.02)
+            {
+                var expSheen = GlassSheenBrush(pal, pal.Accent, glassGain, 0.55);
+                if (expSheen is not null)
+                    dc.DrawRoundedRectangle(expSheen, null, r, expCorner, expCorner);
+            }
+            dc.DrawRoundedRectangle(null, GlassRimPen(pal, pal.Accent, glassGain, 1.05), r, expCorner, expCorner);
             return;
         }
         if (IsIndicator)
         {
             double indCorner = pal.SquareCorners ? 2 : r.Height / 2;
-            dc.DrawRoundedRectangle(Faint(pal.Surface, 0.92), PenOf(pal.Rim, 1.0, 0.5), r, indCorner, indCorner);
+            dc.DrawRoundedRectangle(Faint(pal.Surface, 0.92), GlassRimPen(pal, pal.Accent, glassGain, 1.0), r, indCorner, indCorner);
             return;
         }
 
@@ -267,19 +238,26 @@ public sealed class IslandCanvas : FrameworkElement
         if (!notchDrawn)
         {
             double corner = pal.SquareCorners ? Math.Min(3, r.Height / 2) : r.Height / 2;
-            // 柔和底影 + 不透明纯圆角药丸胶囊（1:1 复刻 macOS 时间胶囊立体悬浮质感）
+            // 柔和底影 + 不透明纯圆角药丸胶囊 + 145° 双峰液态玻璃折光倒角
             if (!pal.SquareCorners)
             {
                 dc.DrawRoundedRectangle(Faint(Colors.Black, 0.26), null,
                     RenderKit.SafeRect(r.X, r.Y + 1.5, r.Width, r.Height), corner, corner);
             }
-            dc.DrawRoundedRectangle(BrushOf(pal.Surface), PenOf(pal.Rim, 1.0, 0.50), r, corner, corner);
-            if (!pal.SquareCorners && r.Width > 24 && r.Height > 16)
+            dc.DrawRoundedRectangle(BrushOf(pal.Surface), null, r, corner, corner);
+            if (glassGain > 0.02 && r.Width > 24 && r.Height > 16)
+            {
+                var pillSheen = GlassSheenBrush(pal, pal.Accent, glassGain, 0.72);
+                if (pillSheen is not null)
+                    dc.DrawRoundedRectangle(pillSheen, null, r, corner, corner);
+            }
+            else if (!pal.SquareCorners && r.Width > 24 && r.Height > 16)
             {
                 dc.DrawRoundedRectangle(Faint(Colors.White, 0.038), null,
                     RenderKit.SafeRect(r.X + 1, r.Y + 1, Math.Max(4, r.Width - 2), Math.Max(2, r.Height * 0.34)),
                     Math.Max(1, corner - 1), Math.Max(1, corner - 1));
             }
+            dc.DrawRoundedRectangle(null, GlassRimPen(pal, pal.Accent, glassGain, 1.05), r, corner, corner);
             if ( DripRadius > 0.2 )
             {
                 (double line, double centerU) = Edge switch
@@ -406,7 +384,7 @@ public sealed class IslandCanvas : FrameworkElement
         {
             "volume" => act.Muted ? "✕" : "♪",
             "music" => "♫",
-            "battery" => "⚡",
+            "battery" => "!",
             "temp" => "!",
             "quota" => "◈",
             _ => "●",
@@ -1085,7 +1063,7 @@ public sealed class IslandCanvas : FrameworkElement
         {
             string dn = MonitorSnapshot.FormatSpeedFixed(snap?.DownloadSpeed ?? 0).Trim();
             string up = MonitorSnapshot.FormatSpeedFixed(snap?.UploadSpeed ?? 0).Trim();
-            double minSpeedSlot = Math.Ceiling(Text("99.9K", style.FigureFont, pal.Text, true, ppd).WidthIncludingTrailingWhitespace);
+            double minSpeedSlot = Math.Ceiling(Text("999.9K", style.FigureFont, pal.Text, true, ppd).WidthIncludingTrailingWhitespace);
             l.NetDownArrow = Text("↓", style.FigureFont, ReadableCached(NetDownArrowC, pal), true, ppd);
             l.NetDownVal = Text(dn, style.FigureFont, pal.Text, true, ppd);
             l.NetDownValSlotW = Math.Max(l.NetDownVal.WidthIncludingTrailingWhitespace, minSpeedSlot);
@@ -1702,7 +1680,7 @@ public sealed class IslandCanvas : FrameworkElement
 
     private enum Glyph
     {
-        Cpu, Gpu, Mem, Down, Up, Battery, Disk, Ssd,
+        Cpu, Gpu, Mem, Battery, Disk, Ssd,
         Sun, Cloud, Rain, Snow, Fog, Bolt, ClipBox,
     }
 
@@ -1817,14 +1795,6 @@ public sealed class IslandCanvas : FrameworkElement
                 case Glyph.Mem:
                     Box(1, 4, 10, 4);
                     for (int i = 0; i < 4; i++) Seg(2.5 + i * 2.2, 8, 2.5 + i * 2.2, 10);
-                    break;
-                case Glyph.Down:
-                    Seg(6, 1, 6, 10);
-                    PolyLine(false, (2.5, 6.5), (6, 10), (9.5, 6.5));
-                    break;
-                case Glyph.Up:
-                    Seg(6, 11, 6, 2);
-                    PolyLine(false, (2.5, 5.5), (6, 2), (9.5, 5.5));
                     break;
                 case Glyph.Battery:
                     Box(1, 3, 9, 6);

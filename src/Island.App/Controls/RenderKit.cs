@@ -58,6 +58,10 @@ internal static class RenderKit
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Radius10, int SharePct), StreamGeometry> _ringGeos = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int X2, int Y2), TranslateTransform> _translates = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Scale100, int X2, int Y2), MatrixTransform> _matrices = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(bool IsDark, uint Rim, uint Tint, int GainPct), LinearGradientBrush> _glassRimBrushes = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(bool IsDark, uint Rim, uint Tint, int GainPct, double Thickness), Pen> _glassRimPens = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(bool IsDark, uint Tint, int GainPct), LinearGradientBrush> _glassSheens = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(uint Tint, int Qx, int Qy, int AlphaPct), RadialGradientBrush> _glassTouchGlows = new();
 
     /// <summary>冻结位移变换缓存（按 0.5 DIP 量化，避免 Ring / 矢量图标每帧分配新 DependencyObject）。</summary>
     public static TranslateTransform TranslateOf(double x, double y)
@@ -87,33 +91,41 @@ internal static class RenderKit
         return _matrices[k] = m;
     }
 
-    private static uint Key(Color c) => (uint)((c.A << 24) | (c.R << 16) | (c.G << 8) | c.B);
+    private static uint Key(Color c)
+    {
+        byte a = c.A >= 252 ? (byte)255 : (byte)(c.A & 0xF8);
+        return (uint)((a << 24) | (c.R << 16) | (c.G << 8) | c.B);
+    }
 
     public static SolidColorBrush BrushOf(Color c)
     {
-        uint k = Key(c);
+        byte a = c.A >= 252 ? (byte)255 : (byte)(c.A & 0xF8);
+        uint k = (uint)((a << 24) | (c.R << 16) | (c.G << 8) | c.B);
         if (_brushes.TryGetValue(k, out var b)) return b;
-        if (_brushes.Count > 256) _brushes.Clear();
-        b = new SolidColorBrush(c); b.Freeze();
+        if (_brushes.Count > 512) _brushes.Clear();
+        b = new SolidColorBrush(Color.FromArgb(a, c.R, c.G, c.B)); b.Freeze();
         return _brushes[k] = b;
     }
 
-    /// <summary>带不透明度的画刷（压层/轨道/填充用）。</summary>
+    /// <summary>带不透明度的画刷（压层/轨道/填充用，按 2% 步进量化杜绝连续动画冲刷缓存）。</summary>
     public static SolidColorBrush Faint(Color c, double opacity)
     {
-        var k = (Key(c), (int)Math.Round(opacity * 100));
+        int qPct = Math.Clamp((int)Math.Round(opacity * 50) * 2, 0, 100);
+        var k = (Key(c), qPct);
         if (_faints.TryGetValue(k, out var b)) return b;
-        if (_faints.Count > 256) _faints.Clear();
-        b = new SolidColorBrush(c) { Opacity = opacity }; b.Freeze();
+        if (_faints.Count > 512) _faints.Clear();
+        b = new SolidColorBrush(c) { Opacity = qPct * 0.01 }; b.Freeze();
         return _faints[k] = b;
     }
 
     public static Pen PenOf(Color c, double thickness, double opacity = 1)
     {
-        var k = (Key(c), (int)Math.Round(opacity * 100), thickness);
+        int qPct = Math.Clamp((int)Math.Round(opacity * 50) * 2, 0, 100);
+        double qTh = Math.Round(thickness * 20) * 0.05;
+        var k = (Key(c), qPct, qTh);
         if (_pens.TryGetValue(k, out var p)) return p;
-        if (_pens.Count > 128) _pens.Clear();
-        p = new Pen(Faint(c, opacity), thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        if (_pens.Count > 256) _pens.Clear();
+        p = new Pen(Faint(c, qPct * 0.01), qTh) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
         p.Freeze();
         return _pens[k] = p;
     }
@@ -141,7 +153,7 @@ internal static class RenderKit
         double safePpd = double.IsFinite(ppd) && ppd > 0 ? ppd : 1;
         var k = (s, safeSize, strong, Key(color), safePpd);
         if (_texts.TryGetValue(k, out var t)) return t;
-        if (_texts.Count > 320) _texts.Clear();
+        if (_texts.Count > 512) _texts.Clear();
         t = new FormattedText(s,
             System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             strong ? StrongTypeface : NormalTypeface,
@@ -331,10 +343,10 @@ internal static class RenderKit
         catch { return null; }
     }
 
-    // ---------- 平滑走势图（Catmull-Rom + 16% 填充，右缘最新） ----------
-    public static void DrawSpark(DrawingContext dc, Rect area, double[]? data, Color color, int n = 36)
+    // ---------- 平滑走势图（Catmull-Rom + 16% 填充，右缘最新；支持几何缓存供展开页悬停零分配复用） ----------
+    public static (StreamGeometry? Line, StreamGeometry? Under) BuildSparkGeometries(Rect area, double[]? data, int n = 36)
     {
-        if (data is null || data.Length < 3 || area.Width < 8 || area.Height < 4) return;
+        if (data is null || data.Length < 3 || area.Width < 8 || area.Height < 4) return (null, null);
         int count = Math.Min(n, data.Length);
         int start = data.Length - count;
         double step = area.Width / (count - 1);
@@ -347,8 +359,13 @@ internal static class RenderKit
         using (var ctx = line.Open()) Curve(ctx, pts, false, area.Bottom);
         using (var ctx = under.Open()) Curve(ctx, pts, true, area.Bottom);
         line.Freeze(); under.Freeze();
-        dc.DrawGeometry(Faint(color, 0.16), null, under);
-        dc.DrawGeometry(null, PenOf(color, 1.2, 0.9), line);
+        return (line, under);
+    }
+
+    public static void DrawSparkCached(DrawingContext dc, (StreamGeometry? Line, StreamGeometry? Under) geos, Color color)
+    {
+        if (geos.Under is not null) dc.DrawGeometry(Faint(color, 0.16), null, geos.Under);
+        if (geos.Line is not null) dc.DrawGeometry(null, PenOf(color, 1.2, 0.9), geos.Line);
     }
 
     /// <summary>Catmull-Rom 过点转三次贝塞尔；closed 时向底部闭合供填充，且曲线不许越过底边。</summary>
@@ -416,8 +433,194 @@ internal static class RenderKit
         catch { return null; }
         finally
         {
-            if (fi.hIcon != IntPtr.Zero) DestroyIcon(fi.hIcon);
+            if (fi.hIcon != IntPtr.Zero) Island.Native.NativeMethods.DestroyIcon(fi.hIcon);
         }
+    }
+
+    private static Color MixColor(Color a, Color b, double t)
+    {
+        t = Math.Clamp(t, 0.0, 1.0);
+        return Color.FromArgb(
+            (byte)Math.Clamp(Math.Round(a.A + (b.A - a.A) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.R + (b.R - a.R) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.G + (b.G - a.G) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.B + (b.B - a.B) * t), 0, 255));
+    }
+
+    private static Color WithAlpha(Color c, double alpha)
+        => Color.FromArgb((byte)Math.Clamp(Math.Round(alpha), 0, 255), c.R, c.G, c.B);
+
+    /// <summary>
+    /// 145° 斜向五段双峰液态玻璃折光画刷（参考 Qyin Liquid Glass 2.0 layered 光学路径, MIT）：
+    /// 左上迎光主高光 → 柔和环境色肩部 → 中腰暗部保留真实轮廓 → 右下背光次级反光。全部 Freeze 缓存零每帧分配。
+    /// </summary>
+    public static Brush GlassRimBrush(Palette pal, Color? tint, double gain, double opacity = 1.0)
+    {
+        double eff = pal.SquareCorners ? 0.0 : Math.Clamp(gain, 0.0, 1.2) * Math.Clamp(opacity, 0.0, 1.0);
+        if (eff < 0.02)
+            return Faint(pal.Rim, (pal.IsDark ? 0.52 : 0.68) * Math.Clamp(opacity, 0.0, 1.0));
+
+        Color tc = tint ?? pal.Accent;
+        int qGain = Math.Clamp((int)Math.Round(eff * 25) * 4, 4, 120);
+        var key = (pal.IsDark, Key(pal.Rim), Key(tc), qGain);
+        if (_glassRimBrushes.TryGetValue(key, out var cached)) return cached;
+        if (_glassRimBrushes.Count > 128) _glassRimBrushes.Clear();
+
+        double g = qGain * 0.01;
+        var brush = new LinearGradientBrush { StartPoint = new Point(0.10, 0.03), EndPoint = new Point(0.90, 0.97) };
+        if (pal.IsDark)
+        {
+            Color glint = MixColor(Colors.White, tc, 0.16);
+            Color sky = MixColor(Colors.White, tc, 0.42);
+            Color tail = MixColor(Colors.White, tc, 0.28);
+            brush.GradientStops.Add(new GradientStop(WithAlpha(glint, 96 + 142 * Math.Min(1.0, g)), 0.00));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(sky, 48 + 76 * Math.Min(1.0, g)), 0.28));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(pal.Rim, 86 + 34 * Math.Min(1.0, g)), 0.53));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(sky, 44 + 74 * Math.Min(1.0, g)), 0.76));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(tail, 84 + 122 * Math.Min(1.0, g)), 1.00));
+        }
+        else
+        {
+            // 浅色底面：左上高光提亮 + 中腰浅暗边 + 右下环境色折光，防止纯白描边在浅灰底上消失
+            Color topEdge = MixColor(Colors.White, tc, 0.20);
+            Color waist = MixColor(pal.Rim, Colors.Black, 0.12);
+            Color caustic = MixColor(pal.Rim, tc, 0.38);
+            brush.GradientStops.Add(new GradientStop(WithAlpha(topEdge, 195 + 55 * Math.Min(1.0, g)), 0.00));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(caustic, 118 + 52 * Math.Min(1.0, g)), 0.30));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(waist, 165 + 45 * Math.Min(1.0, g)), 0.54));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(caustic, 125 + 60 * Math.Min(1.0, g)), 0.78));
+            brush.GradientStops.Add(new GradientStop(WithAlpha(topEdge, 180 + 65 * Math.Min(1.0, g)), 1.00));
+        }
+        brush.Freeze();
+        return _glassRimBrushes[key] = brush;
+    }
+
+    /// <summary>缓存并冻结的 145° 液态玻璃折光描边画笔。</summary>
+    public static Pen GlassRimPen(Palette pal, Color? tint, double gain, double thickness = 1.0, double opacity = 1.0)
+    {
+        double eff = pal.SquareCorners ? 0.0 : Math.Clamp(gain, 0.0, 1.2) * Math.Clamp(opacity, 0.0, 1.0);
+        if (eff < 0.02)
+            return PenOf(pal.Rim, thickness, (pal.IsDark ? 0.52 : 0.68) * Math.Clamp(opacity, 0.0, 1.0));
+
+        Color tc = tint ?? pal.Accent;
+        int qGain = Math.Clamp((int)Math.Round(eff * 25) * 4, 4, 120);
+        double qTh = Math.Round(Math.Max(0.2, thickness) * 20) * 0.05;
+        var key = (pal.IsDark, Key(pal.Rim), Key(tc), qGain, qTh);
+        if (_glassRimPens.TryGetValue(key, out var pen)) return pen;
+        if (_glassRimPens.Count > 128) _glassRimPens.Clear();
+
+        pen = new Pen(GlassRimBrush(pal, tc, qGain * 0.01, 1.0), qTh)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round,
+        };
+        pen.Freeze();
+        return _glassRimPens[key] = pen;
+    }
+
+    /// <summary>中央留清的 145° 玻璃表层微光泽（中心段全透明以保障文字与读数 100% 锐利可读）。</summary>
+    public static LinearGradientBrush? GlassSheenBrush(Palette pal, Color? tint, double gain, double intensity = 1.0)
+    {
+        double eff = pal.SquareCorners ? 0.0 : Math.Clamp(gain * intensity, 0.0, 1.2);
+        if (eff < 0.02) return null;
+
+        Color tc = tint ?? pal.Accent;
+        int qGain = Math.Clamp((int)Math.Round(eff * 20) * 5, 5, 120);
+        var key = (pal.IsDark, Key(tc), qGain);
+        if (_glassSheens.TryGetValue(key, out var sheen)) return sheen;
+        if (_glassSheens.Count > 128) _glassSheens.Clear();
+
+        double g = Math.Min(1.15, qGain * 0.01);
+        Color head = pal.IsDark ? MixColor(Colors.White, tc, 0.14) : Colors.White;
+        Color tail = MixColor(tc, Colors.White, pal.IsDark ? 0.35 : 0.55);
+        sheen = new LinearGradientBrush { StartPoint = new Point(0.14, 0.0), EndPoint = new Point(0.86, 1.0) };
+        sheen.GradientStops.Add(new GradientStop(WithAlpha(head, (pal.IsDark ? 34 : 112) * g), 0.00));
+        sheen.GradientStops.Add(new GradientStop(WithAlpha(head, 0), 0.36));
+        sheen.GradientStops.Add(new GradientStop(WithAlpha(tail, 0), 0.72));
+        sheen.GradientStops.Add(new GradientStop(WithAlpha(tail, (pal.IsDark ? 24 : 36) * g), 1.00));
+        sheen.Freeze();
+        return _glassSheens[key] = sheen;
+    }
+
+    /// <summary>5×5 网格量化的触点追光径向画刷（悬停/按下微拖时跟随指针局部提亮，零堆分配）。</summary>
+    public static RadialGradientBrush? GlassTouchGlow(Color tint, double lightX, double lightY, double alpha)
+    {
+        int qAlpha = Math.Clamp((int)Math.Round(alpha * 20) * 5, 0, 100);
+        if (qAlpha < 5) return null;
+        int qx = Math.Clamp((int)Math.Round(Fin(lightX) * 2.5), -3, 3);
+        int qy = Math.Clamp((int)Math.Round(Fin(lightY) * 2.5), -3, 3);
+        var key = (Key(tint), qx, qy, qAlpha);
+        if (_glassTouchGlows.TryGetValue(key, out var glow)) return glow;
+        if (_glassTouchGlows.Count > 160) _glassTouchGlows.Clear();
+
+        Point center = new(0.5 + qx * 0.15, 0.5 + qy * 0.15);
+        Color core = MixColor(Colors.White, tint, 0.22);
+        byte a0 = (byte)Math.Clamp(Math.Round(96.0 * qAlpha * 0.01), 0, 140);
+        glow = new RadialGradientBrush
+        {
+            Center = center,
+            GradientOrigin = center,
+            RadiusX = 0.72,
+            RadiusY = 0.78,
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(a0, core.R, core.G, core.B), 0.0),
+                new GradientStop(Color.FromArgb((byte)(a0 / 3), tint.R, tint.G, tint.B), 0.52),
+                new GradientStop(Color.FromArgb(0, tint.R, tint.G, tint.B), 1.0),
+            },
+        };
+        glow.Freeze();
+        return _glassTouchGlows[key] = glow;
+    }
+
+    /// <summary>绘制完整分层液态玻璃胶囊/圆钮镜片（含柔和底影、底色、表层微光、触点追光与 145° 双峰折光描边）。</summary>
+    public static void DrawGlassLens(
+        DrawingContext dc,
+        Rect rect,
+        double cornerRadius,
+        Palette pal,
+        Color bodyColor,
+        double bodyOpacity,
+        Color? tint,
+        double gain,
+        double pressure = 0.0,
+        double lightX = 0.0,
+        double lightY = 0.0,
+        double rimThickness = 1.0,
+        bool drawShadow = true)
+    {
+        if (rect.Width <= 0.5 || rect.Height <= 0.5) return;
+        double r = pal.SquareCorners ? Math.Min(3.0, Math.Min(rect.Width, rect.Height) / 2) : cornerRadius;
+        Color tc = tint ?? pal.Accent;
+        double effGain = pal.SquareCorners ? 0.0 : Math.Clamp(gain, 0.0, 1.2);
+
+        if (drawShadow && !pal.SquareCorners)
+        {
+            double shAlpha = (pal.IsDark ? 0.22 : 0.10) + 0.08 * Math.Clamp(pressure, 0, 1);
+            dc.DrawRoundedRectangle(Faint(Colors.Black, shAlpha), null,
+                SafeRect(rect.X, rect.Y + 1.2 + 0.8 * Math.Clamp(pressure, 0, 1), rect.Width, rect.Height), r, r);
+        }
+
+        if (bodyOpacity > 0.005)
+            dc.DrawRoundedRectangle(Faint(bodyColor, bodyOpacity), null, rect, r, r);
+
+        if (effGain > 0.02)
+        {
+            var sheen = GlassSheenBrush(pal, tc, effGain, 0.85 + 0.35 * Math.Clamp(pressure, 0, 1));
+            if (sheen is not null)
+                dc.DrawRoundedRectangle(sheen, null, rect, r, r);
+
+            if (pressure > 0.02)
+            {
+                var glow = GlassTouchGlow(tc, lightX, lightY, effGain * Math.Clamp(pressure, 0, 1));
+                if (glow is not null)
+                    dc.DrawRoundedRectangle(glow, null, rect, r, r);
+            }
+        }
+
+        var rimPen = GlassRimPen(pal, tc, effGain * (1.0 + 0.28 * Math.Clamp(pressure, 0, 1)), rimThickness);
+        dc.DrawRoundedRectangle(null, rimPen, rect, r, r);
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -436,8 +639,33 @@ internal static class RenderKit
     private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes, ref SHFILEINFO psfi,
         uint cbFileInfo, uint uFlags);
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr hIcon);
-
     private const uint SHGFI_ICON = 0x100, SHGFI_SMALLICON = 0x1;
+}
+
+/// <summary>共享 Per-Monitor DPI 缓存基类，避免各高频自绘控件重复维护 VisualTreeHelper.GetDpi 与 OnDpiChanged。</summary>
+public abstract class DpiAwareElement : FrameworkElement
+{
+    private double _cachedPpd;
+
+    protected double Ppd
+    {
+        get
+        {
+            if (_cachedPpd > 0) return _cachedPpd;
+            try
+            {
+                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
+            }
+            catch { }
+            return 1.0;
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
+            _cachedPpd = newDpi.PixelsPerDip;
+    }
 }

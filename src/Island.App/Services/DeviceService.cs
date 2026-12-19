@@ -28,8 +28,12 @@ public sealed record DeviceInfo(string Name, string Kind, int Percent, bool Char
 public static class DeviceService
 {
     private static readonly object _gate = new();
+    private static readonly object _pnpCacheGate = new();
+    private static readonly HashSet<string> _nonBatteryHidNodes = new(StringComparer.OrdinalIgnoreCase);
+    private static int _pnpWirelessScanCount;
+    [ThreadStatic] private static byte[]? _propScratch;
     internal static readonly object DiagLogGate = new();
-    private static List<DeviceInfo> _devices = new();
+    private static IReadOnlyList<DeviceInfo> _devices = Array.Empty<DeviceInfo>();
     private static List<DeviceInfo> _cachedWireless = new();
     private static Timer? _timer;
     private static bool _wanted;
@@ -37,54 +41,33 @@ public static class DeviceService
     private static int _sampleCycle;
     private static int _sampling;
     private static int _forceWirelessPending;
+    private static int _historyPreloaded;
     private static long _lastSampleTick;
 
     /// <summary>每次后台采样刷新完成后触发（供 UI 立即重绘设备页、监控页与收起胶囊）。</summary>
     public static event Action? Updated;
 
-    private static List<DeviceInfo>? _snapCache;
-    private static DateTime _snapCacheAt = DateTime.MinValue;
-    private static readonly TimeSpan SnapCacheTtl = TimeSpan.FromSeconds(2);
-
-    /// <summary>当前设备电量快照（UI 线程直接读，2 秒缓存，调用方只读）。</summary>
-    public static List<DeviceInfo> Snapshot
-    {
-        get
-        {
-            lock (_gate)
-            {
-                if (_snapCache is not null && DateTime.Now - _snapCacheAt < SnapCacheTtl)
-                    return _snapCache;
-                _snapCache = _devices.ToList();
-                _snapCacheAt = DateTime.Now;
-                return _snapCache;
-            }
-        }
-    }
+    /// <summary>当前设备电量只读快照（每次后台刷新原子替换引用，UI 线程无锁零拷贝直读）。</summary>
+    public static IReadOnlyList<DeviceInfo> Snapshot => Volatile.Read(ref _devices);
 
     public static bool Running { get { lock (_gate) return _timer is not null; } }
-
-    /// <summary>启动时立即后台预采一次，确保首次打开面板即有电池与无线外设数据。</summary>
-    public static void PrimeOnce() => Task.Run(() =>
-    {
-        BatteryHistoryService.Preload();
-        Sample();
-    });
 
     private static long _lastDeviceChangeTick;
 
     /// <summary>
     /// 系统广播 WM_DEVICECHANGE(DBT_DEVNODES_CHANGED) 时调用：插拔接收器/蓝牙配对会连发一串通知，
-    /// 这里 2 秒去抖后做一次全量无线扫描。有了插拔通知，平时的周期全量扫描就可以放宽。
+    /// 这里先立即作废 HID/PnP 负缓存，再 2 秒去抖后做一次全量无线扫描。
     /// </summary>
     public static void NotifyDevicesChanged()
     {
+        HidPeripheralBatteryService.InvalidateDeviceCache();
+        lock (_pnpCacheGate) _nonBatteryHidNodes.Clear();
         long now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _lastDeviceChangeTick) < 2000) return;
         Interlocked.Exchange(ref _lastDeviceChangeTick, now);
         bool wanted;
         lock (_gate) wanted = _wanted;
-        if (!wanted) { lock (_gate) _snapCache = null; return; }
+        if (!wanted) return;
         _ = Task.Run(async () =>
         {
             await Task.Delay(2000).ConfigureAwait(false);   // 等驱动把新设备的属性填好
@@ -107,12 +90,6 @@ public static class DeviceService
             int due = elapsed >= 15_000 ? 0 : (int)(15_000 - elapsed);
             _timer = new Timer(_ => Sample(), null, due, 15_000);
         }
-    }
-
-    public static void Start()
-    {
-        lock (_gate) { _wanted = true; }
-        EnsureTimer();
     }
 
     public static void Stop()
@@ -160,6 +137,8 @@ public static class DeviceService
         bool changed = false;
         try
         {
+            if (Interlocked.Exchange(ref _historyPreloaded, 1) == 0)
+                BatteryHistoryService.Preload();
             bool forced = forceWirelessScan || Interlocked.Exchange(ref _forceWirelessPending, 0) != 0;
             var list = new List<DeviceInfo>();
             DeviceInfo? freshBuiltin = null;
@@ -229,8 +208,7 @@ public static class DeviceService
             lock (_gate)
             {
                 changed = !SequenceEqual(_devices, list);
-                _devices = list;
-                _snapCache = null;
+                Volatile.Write(ref _devices, list);
             }
         }
         finally
@@ -250,7 +228,7 @@ public static class DeviceService
         }
     }
 
-    private static bool SequenceEqual(List<DeviceInfo> a, List<DeviceInfo> b)
+    private static bool SequenceEqual(IReadOnlyList<DeviceInfo> a, IReadOnlyList<DeviceInfo> b)
     {
         if (a.Count != b.Count) return false;
         for (int i = 0; i < a.Count; i++)
@@ -260,41 +238,18 @@ public static class DeviceService
 
     // ==================== 1. 本机内置电池（Win32 GetSystemPowerStatus 主通道 + WMI 兜底） ====================
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SYSTEM_POWER_STATUS
-    {
-        public byte ACLineStatus;        // 0=Offline, 1=Online, 255=Unknown
-        public byte BatteryFlag;         // 8=Charging, 128=NoSystemBattery, 255=Unknown
-        public byte BatteryLifePercent;  // 0..100, 255=Unknown
-        public byte SystemStatusFlag;
-        public int BatteryLifeTime;      // 剩余放电秒数，-1=未知
-        public int BatteryFullLifeTime;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
-
     private static DeviceInfo? SampleBuiltinBattery()
     {
-        if (GetSystemPowerStatus(out var sps))
+        if (Island.Native.NativeMethods.TryReadSystemBattery(out int pct, out bool charging, out bool online, out int lifeSec, out bool hasBattery))
         {
-            // BatteryFlag 含 128 代表台式机无系统电池
-            if (sps.BatteryFlag != 255 && (sps.BatteryFlag & 128) != 0)
-                return null;
-
-            if (sps.BatteryLifePercent <= 100)
-            {
-                int pct = sps.BatteryLifePercent;
-                bool online = sps.ACLineStatus == 1;
-                bool charging = (sps.BatteryFlag & 8) != 0 || (online && pct < 99);
-                string? sub = charging ? "充电中"
-                    : online ? (pct >= 99 ? "已充满 · 电源供电" : "已接通电源")
-                    : sps.BatteryLifeTime > 60
-                        ? $"剩余 {sps.BatteryLifeTime / 3600}h {(sps.BatteryLifeTime % 3600) / 60:D2}m"
-                        : null;
-                return new DeviceInfo("本机电池", "battery", pct, charging, sub, online, StableKey: "builtin");
-            }
+            string? sub = charging ? "充电中"
+                : online ? (pct >= 99 ? "已充满 · 电源供电" : "已接通电源")
+                : lifeSec > 60
+                    ? $"剩余 {lifeSec / 3600}h {(lifeSec % 3600) / 60:D2}m"
+                    : null;
+            return new DeviceInfo("本机电池", "battery", pct, charging, sub, online, StableKey: "builtin");
         }
+        if (!hasBattery) return null;
 
         // WMI 兜底（注意 Win32_Battery 主键列名为 DeviceID 而非 InstanceName）
         int? lowest = null;
@@ -389,6 +344,11 @@ public static class DeviceService
             return results;
 
         var byContainer = new Dictionary<string, DeviceInfo>(StringComparer.OrdinalIgnoreCase);
+        lock (_pnpCacheGate)
+        {
+            if (++_pnpWirelessScanCount % 16 == 0)
+                _nonBatteryHidNodes.Clear();
+        }
 
         int start = 0;
         for (int i = 0; i < buf.Length; i++)
@@ -402,10 +362,26 @@ public static class DeviceService
             // 先在 Span 上零分配预筛蓝牙/BLE/HID 节点，跳过数百个主板/PCI 系统节点，再分配 string
             if (!IsWirelessCandidate(seg)) continue;
             string instanceId = new string(seg);
+            bool cacheableHid = instanceId.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase)
+                && !instanceId.Contains("BTH", StringComparison.OrdinalIgnoreCase)
+                && !instanceId.Contains("{00001812-", StringComparison.OrdinalIgnoreCase);
+            if (cacheableHid)
+            {
+                bool knownNoBattery;
+                lock (_pnpCacheGate) knownNoBattery = _nonBatteryHidNodes.Contains(instanceId);
+                if (knownNoBattery) continue;
+            }
             if (CM_Locate_DevNodeW(out uint devInst, instanceId, 0) != CR_SUCCESS) continue;
 
             byte? pct = ReadDevNodeByte(devInst, PKEY_Bluetooth_Battery);
-            if (pct is null || pct.Value > 100) continue;
+            if (pct is null || pct.Value > 100)
+            {
+                if (cacheableHid)
+                {
+                    lock (_pnpCacheGate) _nonBatteryHidNodes.Add(instanceId);
+                }
+                continue;
+            }
 
             // 沿父节点向上回溯最多 4 层，聚合真实设备名称、连接状态、设备分类与物理容器 ID
             string? friendly = null;
@@ -488,10 +464,12 @@ public static class DeviceService
         return true;
     }
 
+    private static byte[] PropScratch() => _propScratch ??= new byte[1024];
+
     private static byte? ReadDevNodeByte(uint devInst, DEVPROPKEY key)
     {
         uint size = 4;
-        byte[] buf = new byte[4];
+        byte[] buf = PropScratch();
         if (CM_Get_DevNode_PropertyW(devInst, ref key, out uint type, buf, ref size, 0) == CR_SUCCESS
             && type == DEVPROP_TYPE_BYTE && size >= 1)
             return buf[0];
@@ -501,7 +479,7 @@ public static class DeviceService
     private static bool? ReadDevNodeBool(uint devInst, DEVPROPKEY key)
     {
         uint size = 4;
-        byte[] buf = new byte[4];
+        byte[] buf = PropScratch();
         if (CM_Get_DevNode_PropertyW(devInst, ref key, out uint type, buf, ref size, 0) == CR_SUCCESS
             && type == DEVPROP_TYPE_BOOLEAN && size >= 1)
             return buf[0] != 0;
@@ -511,10 +489,10 @@ public static class DeviceService
     private static Guid? ReadDevNodeGuid(uint devInst, DEVPROPKEY key)
     {
         uint size = 16;
-        byte[] buf = new byte[16];
+        byte[] buf = PropScratch();
         if (CM_Get_DevNode_PropertyW(devInst, ref key, out uint type, buf, ref size, 0) == CR_SUCCESS
             && type == DEVPROP_TYPE_GUID && size == 16)
-            return new Guid(buf);
+            return new Guid(buf.AsSpan(0, 16));
         return null;
     }
 
@@ -523,7 +501,7 @@ public static class DeviceService
         uint size = 0;
         CM_Get_DevNode_PropertyW(devInst, ref key, out uint type, null, ref size, 0);
         if (size < 2 || size > 1024) return null;
-        byte[] buf = new byte[size];
+        byte[] buf = PropScratch();
         if (CM_Get_DevNode_PropertyW(devInst, ref key, out type, buf, ref size, 0) != CR_SUCCESS
             || type != DEVPROP_TYPE_STRING)
             return null;
@@ -640,7 +618,7 @@ public static class DeviceService
 
     private const long DiagLogLimit = 1_048_576;
 
-    private static void Log(string text)
+    internal static void Log(string text)
     {
         try
         {

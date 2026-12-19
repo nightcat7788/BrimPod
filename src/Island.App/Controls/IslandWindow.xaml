@@ -6,13 +6,13 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:Island.App.Controls"
-        Title="Island" Width="600" Height="440"
+        Title="Island" Width="180" Height="56"
         WindowStyle="None" AllowsTransparency="True"
         Background="{x:Null}"
         ShowInTaskbar="False" ShowActivated="False" Topmost="True"
         ResizeMode="NoResize">
     <Grid x:Name="Root">
-        <!-- 自绘液态岛 + 收起态内容 -->
+        <!-- 自绘液态岛 + 收起态内容（ExpandedPanel 延后至指针靠近或首次展开时按需懒加载，省去冷启动 680 行 XAML 视觉树构建） -->
         <controls:IslandCanvas x:Name="islandCanvas"
                                MouseLeftButtonDown="OnMouseLeftDown"
                                MouseLeftButtonUp="OnMouseLeftUp"
@@ -21,10 +21,5 @@
                                MouseRightButtonUp="OnMouseRightUp"
                                MouseDown="OnMouseMiddleDown"
                                MouseWheel="OnMouseWheel"/>
-
-        <!-- 展开面板（收起态 Collapsed 退出布局/渲染树，展开时恢复 Visible） -->
-        <controls:ExpandedPanel x:Name="expandedPanel" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
-                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Width="540" Height="380" Margin="0,0,0,0"/>
     </Grid>
 </Window>

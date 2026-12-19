@@ -29,9 +29,15 @@ internal static class RenderKit
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color), FormattedText> _texts = new();
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color, int Width), FormattedText> _trimmed = new();
     private static readonly Dictionary<(string Text, double Size, bool Strong, uint Color, int Width), FormattedText> _monoTrimmed = new();
+    private static readonly Dictionary<(bool IsDark, uint Rim, uint Tint, int GainPct, double Thickness), ImmutablePen> _glassRimPens = new();
+    private static readonly Dictionary<(bool IsDark, uint Tint, int GainPct), ImmutableLinearGradientBrush> _glassSheens = new();
     private const int CacheSoftLimit = 4096;
 
-    private static uint Key(Color c) => (uint)((c.A << 24) | (c.R << 16) | (c.G << 8) | c.B);
+    private static uint Key(Color c)
+    {
+        byte a = c.A >= 252 ? (byte)255 : (byte)(c.A & 0xF8);
+        return (uint)((a << 24) | (c.R << 16) | (c.G << 8) | c.B);
+    }
 
     private static void Trim<TKey, TValue>(Dictionary<TKey, TValue> d) where TKey : notnull where TValue : class
     {
@@ -44,27 +50,31 @@ internal static class RenderKit
 
     public static ImmutableSolidColorBrush BrushOf(Color c)
     {
-        uint k = Key(c);
+        byte a = c.A >= 252 ? (byte)255 : (byte)(c.A & 0xF8);
+        uint k = (uint)((a << 24) | (c.R << 16) | (c.G << 8) | c.B);
         if (_brushes.TryGetValue(k, out var b)) return b;
         Trim(_brushes);
-        return _brushes[k] = new ImmutableSolidColorBrush(c, 1.0, null);
+        return _brushes[k] = new ImmutableSolidColorBrush(Color.FromArgb(a, c.R, c.G, c.B), 1.0, null);
     }
 
     public static ImmutableSolidColorBrush Faint(Color c, double opacity)
     {
-        var k = (Key(c), (int)Math.Round(opacity * 100));
+        int qPct = Math.Clamp((int)Math.Round(opacity * 50) * 2, 0, 100);
+        var k = (Key(c), qPct);
         if (_faints.TryGetValue(k, out var b)) return b;
         Trim(_faints);
-        return _faints[k] = new ImmutableSolidColorBrush(c, opacity, null);
+        return _faints[k] = new ImmutableSolidColorBrush(c, qPct * 0.01, null);
     }
 
     public static ImmutablePen PenOf(Color c, double thickness, double opacity = 1)
     {
-        var k = (Key(c), (int)Math.Round(opacity * 100), thickness);
+        int qPct = Math.Clamp((int)Math.Round(opacity * 50) * 2, 0, 100);
+        double qTh = Math.Round(thickness * 20) * 0.05;
+        var k = (Key(c), qPct, qTh);
         if (_pens.TryGetValue(k, out var p)) return p;
         Trim(_pens);
         // ImmutablePen：LineCap 固定 Round（全项目统一）；签名 (brush, thickness, dashStyle, lineCap, lineJoin, miterLimit)
-        p = new ImmutablePen(Faint(c, opacity), thickness, null, PenLineCap.Round, PenLineJoin.Round);
+        p = new ImmutablePen(Faint(c, qPct * 0.01), qTh, null, PenLineCap.Round, PenLineJoin.Round);
         return _pens[k] = p;
     }
 
@@ -203,10 +213,6 @@ internal static class RenderKit
     public static void Baseline(DrawingContext dc, FormattedText t, double x, double baseline)
         => dc.DrawText(t, new Point(x, baseline - t.Baseline));
 
-    // ---------- 表盘（270° 开口环 + 字母） ----------
-    private const double DialStart = Math.PI * 1.25;
-    private const double DialSweep = Math.PI * 1.5;
-
     // 缓存以原点为圆心的 360° 进度弧几何（按量化百分比 + 半径 0.1px 桶），消除 120Hz 动画每帧 StreamGeometry 分配
     private static readonly Dictionary<(int pct, int r10), StreamGeometry> _ringArcs = new();
 
@@ -316,70 +322,136 @@ internal static class RenderKit
         }
     }
 
-    public static void Dial(DrawingContext dc, Point center, double size, double ring,
-        double? share, Color track, Color arc, Color letterColor, string letter)
+    private static Color MixColor(Color a, Color b, double t)
     {
-        double radius = size / 2 - ring / 2;
-        var c = new Point(center.X, center.Y + radius * (1 - Math.Sqrt(0.5)) / 2);
-        Arc(dc, c, radius, ring, 1, track);
-        if (share is { } v && v > 0.002) Arc(dc, c, radius, ring, Math.Min(1, v), arc);
-        var t = Text(letter, Math.Max(1, size * 7 / 16), letterColor, true);
-        dc.DrawText(t, new Point(c.X - t.Width / 2, c.Y - t.Height / 2));
+        t = Math.Clamp(t, 0.0, 1.0);
+        return Color.FromArgb(
+            (byte)Math.Clamp(Math.Round(a.A + (b.A - a.A) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.R + (b.R - a.R) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.G + (b.G - a.G) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.B + (b.B - a.B) * t), 0, 255));
     }
 
-    private static void Arc(DrawingContext dc, Point c, double radius, double thickness, double fraction, Color color)
+    private static Color WithAlpha(Color c, double alpha)
+        => Color.FromArgb((byte)Math.Clamp(Math.Round(alpha), 0, 255), c.R, c.G, c.B);
+
+    /// <summary>145° 斜向五段双峰液态玻璃折光不可变画笔（与 Windows 版同源，参考 Qyin Liquid Glass 2.0 layered, MIT）。</summary>
+    public static ImmutablePen GlassRimPen(Palette pal, Color? tint, double gain, double thickness = 1.0, double opacity = 1.0)
     {
-        Point At(double angle) => new(c.X + radius * Math.Sin(angle), c.Y - radius * Math.Cos(angle));
-        // 最小可见弧：12% 在 270° 表盘上只有 32°，细环上几乎看不见（看着像个点）。
-        // 给一个 25° 的下限，低占用也能一眼看出"有值"。
-        double sweep = Math.Max(DialSweep * fraction, Math.Min(DialSweep * 0.16, DialSweep * fraction * 3));
-        if (fraction > 0.002) sweep = Math.Max(sweep, Math.PI * 0.14);   // ≈25°
-        var geo = new StreamGeometry();
-        using (var ctx = geo.Open())
+        double eff = pal.SquareCorners ? 0.0 : Math.Clamp(gain, 0.0, 1.2) * Math.Clamp(opacity, 0.0, 1.0);
+        if (eff < 0.02)
+            return PenOf(pal.Rim, thickness, (pal.IsDark ? 0.48 : 0.65) * Math.Clamp(opacity, 0.0, 1.0));
+
+        Color tc = tint ?? pal.Accent;
+        int qGain = Math.Clamp((int)Math.Round(eff * 25) * 4, 4, 120);
+        double qTh = Math.Round(Math.Max(0.2, thickness) * 20) * 0.05;
+        var key = (pal.IsDark, Key(pal.Rim), Key(tc), qGain, qTh);
+        if (_glassRimPens.TryGetValue(key, out var cached)) return cached;
+        Trim(_glassRimPens);
+
+        double g = Math.Min(1.0, qGain * 0.01);
+        IReadOnlyList<ImmutableGradientStop> stops;
+        if (pal.IsDark)
         {
-            // Avalonia：BeginFigure(点, 是否填充) + EndFigure(是否闭合)，ArcTo 无 stroke 参数
-            ctx.BeginFigure(At(DialStart), false);
-            ctx.ArcTo(At(DialStart + sweep), new Size(radius, radius), 0,
-                sweep > Math.PI, SweepDirection.Clockwise);
-            ctx.EndFigure(false);
+            Color glint = MixColor(Colors.White, tc, 0.16);
+            Color sky = MixColor(Colors.White, tc, 0.42);
+            Color tail = MixColor(Colors.White, tc, 0.28);
+            stops = new[]
+            {
+                new ImmutableGradientStop(0.00, WithAlpha(glint, 96 + 142 * g)),
+                new ImmutableGradientStop(0.28, WithAlpha(sky, 48 + 76 * g)),
+                new ImmutableGradientStop(0.53, WithAlpha(pal.Rim, 86 + 34 * g)),
+                new ImmutableGradientStop(0.76, WithAlpha(sky, 44 + 74 * g)),
+                new ImmutableGradientStop(1.00, WithAlpha(tail, 84 + 122 * g)),
+            };
         }
-        dc.DrawGeometry(null, PenOf(color, thickness), geo);
-    }
-
-    // ---------- 平滑走势图（Catmull-Rom + 16% 填充，右缘最新） ----------
-    public static void DrawSpark(DrawingContext dc, Rect area, double[]? data, Color color, int n = 36)
-    {
-        if (data is null || data.Length < 3 || area.Width < 8 || area.Height < 4) return;
-        int count = Math.Min(n, data.Length);
-        int start = data.Length - count;
-        double step = area.Width / (count - 1);
-        var pts = new Point[count];
-        for (int i = 0; i < count; i++)
-            pts[i] = new Point(area.Right - (count - 1 - i) * step,
-                area.Bottom - 1 - Easing.Clamp(data[start + i], 0, 1) * (area.Height - 2));
-        var line = new StreamGeometry();
-        var under = new StreamGeometry();
-        using (var ctx = line.Open()) Curve(ctx, pts, false, area.Bottom);
-        using (var ctx = under.Open()) Curve(ctx, pts, true, area.Bottom);
-        dc.DrawGeometry(Faint(color, 0.16), null, under);
-        dc.DrawGeometry(null, PenOf(color, 1.2, 0.9), line);
-    }
-
-    private static void Curve(StreamGeometryContext ctx, Point[] p, bool closed, double bottom)
-    {
-        ctx.BeginFigure(closed ? new Point(p[0].X, bottom) : p[0], closed);
-        if (closed) ctx.LineTo(p[0]);
-        for (int i = 0; i < p.Length - 1; i++)
+        else
         {
-            Point a = p[Math.Max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.Min(p.Length - 1, i + 2)];
-            var c1 = new Point(b.X + (c.X - a.X) / 6, b.Y + (c.Y - a.Y) / 6);
-            var c2 = new Point(c.X - (d.X - b.X) / 6, c.Y - (d.Y - b.Y) / 6);
-            // Avalonia 的 Point 不可变：钳制要重建
-            c1 = new Point(c1.X, Math.Min(c1.Y, bottom));
-            c2 = new Point(c2.X, Math.Min(c2.Y, bottom));
-            ctx.CubicBezierTo(c1, c2, c);
+            Color topEdge = MixColor(Colors.White, tc, 0.20);
+            Color waist = MixColor(pal.Rim, Colors.Black, 0.12);
+            Color caustic = MixColor(pal.Rim, tc, 0.38);
+            stops = new[]
+            {
+                new ImmutableGradientStop(0.00, WithAlpha(topEdge, 195 + 55 * g)),
+                new ImmutableGradientStop(0.30, WithAlpha(caustic, 118 + 52 * g)),
+                new ImmutableGradientStop(0.54, WithAlpha(waist, 165 + 45 * g)),
+                new ImmutableGradientStop(0.78, WithAlpha(caustic, 125 + 60 * g)),
+                new ImmutableGradientStop(1.00, WithAlpha(topEdge, 180 + 65 * g)),
+            };
         }
-        if (closed) ctx.LineTo(new Point(p[^1].X, bottom));
-        ctx.EndFigure(closed);
+        var brush = new ImmutableLinearGradientBrush(
+            stops,
+            opacity: 1.0,
+            transform: null,
+            transformOrigin: null,
+            spreadMethod: GradientSpreadMethod.Pad,
+            startPoint: new RelativePoint(0.10, 0.03, RelativeUnit.Relative),
+            endPoint: new RelativePoint(0.90, 0.97, RelativeUnit.Relative));
+        var pen = new ImmutablePen(brush, qTh, null, PenLineCap.Round, PenLineJoin.Round);
+        return _glassRimPens[key] = pen;
+    }
+
+    /// <summary>中央留清的 145° 玻璃表层不可变微光泽画刷。</summary>
+    public static ImmutableLinearGradientBrush? GlassSheenBrush(Palette pal, Color? tint, double gain, double intensity = 1.0)
+    {
+        double eff = pal.SquareCorners ? 0.0 : Math.Clamp(gain * intensity, 0.0, 1.2);
+        if (eff < 0.02) return null;
+
+        Color tc = tint ?? pal.Accent;
+        int qGain = Math.Clamp((int)Math.Round(eff * 20) * 5, 5, 120);
+        var key = (pal.IsDark, Key(tc), qGain);
+        if (_glassSheens.TryGetValue(key, out var sheen)) return sheen;
+        Trim(_glassSheens);
+
+        double g = Math.Min(1.15, qGain * 0.01);
+        Color head = pal.IsDark ? MixColor(Colors.White, tc, 0.14) : Colors.White;
+        Color tail = MixColor(tc, Colors.White, pal.IsDark ? 0.35 : 0.55);
+        var stops = new[]
+        {
+            new ImmutableGradientStop(0.00, WithAlpha(head, (pal.IsDark ? 34 : 112) * g)),
+            new ImmutableGradientStop(0.36, WithAlpha(head, 0)),
+            new ImmutableGradientStop(0.72, WithAlpha(tail, 0)),
+            new ImmutableGradientStop(1.00, WithAlpha(tail, (pal.IsDark ? 24 : 36) * g)),
+        };
+        sheen = new ImmutableLinearGradientBrush(
+            stops,
+            opacity: 1.0,
+            transform: null,
+            transformOrigin: null,
+            spreadMethod: GradientSpreadMethod.Pad,
+            startPoint: new RelativePoint(0.14, 0.0, RelativeUnit.Relative),
+            endPoint: new RelativePoint(0.86, 1.0, RelativeUnit.Relative));
+        return _glassSheens[key] = sheen;
+    }
+
+    public static void DrawGlassLens(
+        DrawingContext dc,
+        Rect rect,
+        double cornerRadius,
+        Palette pal,
+        Color bodyColor,
+        double bodyOpacity,
+        Color? tint,
+        double gain,
+        double pressure = 0.0,
+        double rimThickness = 1.0)
+    {
+        if (rect.Width <= 0.5 || rect.Height <= 0.5) return;
+        double r = pal.SquareCorners ? Math.Min(3.0, Math.Min(rect.Width, rect.Height) / 2) : cornerRadius;
+        var rr = new RoundedRect(rect, r);
+        Color tc = tint ?? pal.Accent;
+        double effGain = pal.SquareCorners ? 0.0 : Math.Clamp(gain, 0.0, 1.2);
+
+        if (bodyOpacity > 0.005)
+            dc.DrawRectangle(Faint(bodyColor, bodyOpacity), null, rr);
+
+        if (effGain > 0.02)
+        {
+            var sheen = GlassSheenBrush(pal, tc, effGain, 0.85 + 0.35 * Math.Clamp(pressure, 0, 1));
+            if (sheen is not null)
+                dc.DrawRectangle(sheen, null, rr);
+        }
+
+        dc.DrawRectangle(null, GlassRimPen(pal, tc, effGain * (1.0 + 0.28 * Math.Clamp(pressure, 0, 1)), rimThickness), rr);
     }
 }

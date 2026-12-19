@@ -55,7 +55,7 @@ internal static class SettingsTests
         var s = new Settings();
         check("默认设置的主题/边缘/视图是出厂值",
             s.Theme == "Dark" && s.Edge == "top" && s.CompactView == "combo"
-            && s.ExpandMode == "hover" && s.PetStyle == "classic");
+            && s.ExpandMode == "hover" && s.PetStyle == "classic" && s.GlassReflection == "soft");
         // combo 默认组合：时间 + 读数表盘 + CPU/GPU 温度 + 硬盘占用 + 网速
         // （环组已经画了 C/M/G 占用率，所以 cpu/gpu/mem 三个数字项默认不勾）
         var combo = s.ComboItems.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
@@ -97,6 +97,7 @@ internal static class SettingsTests
             AutoCycleViews = false,
             // 默认软件渲染，这里关掉验证逐字段读取真的生效
             SoftwareRender = false,
+            GlassReflection = "subtle",
         };
         s.Save();
         check("保存后文件存在且是合法 JSON 对象",
@@ -116,7 +117,11 @@ internal static class SettingsTests
             && !loaded.ComboNumericHero
             && loaded.ClipboardRetention == "7d"
             && !loaded.AutoCycleViews
-            && !loaded.SoftwareRender);
+            && !loaded.SoftwareRender
+            && loaded.GlassReflection == "subtle");
+        var badGlass = new Settings { GlassReflection = "invalid-mode" };
+        badGlass.ClampValues();
+        check("非法的液态玻璃折光档位退回出厂默认 soft", badGlass.GlassReflection == "soft");
     }
 
     private static void UnreadableIsolated(Action<string, bool> check)

@@ -19,6 +19,12 @@ internal static class I18nTests
                 && I18n.ResolveCulture(new CultureInfo("en-US")) == AppLanguage.En
                 && I18n.ResolveCulture(new CultureInfo("fr-FR")) == AppLanguage.En);
 
+            I18n.SetLanguage("zh-CN");
+            check("I18n: 简中快路径直返原文且保持品牌文案映射",
+                I18n.T("监控") == "监控"
+                && I18n.T("MyIsland 设置") == "BrimPod 设置"
+                && I18n.TryUi("任意剪贴板文本") == "任意剪贴板文本");
+
             I18n.SetLanguage("en");
             check("I18n: 英文模式下核心页签、设置与动态状态精确翻译",
                 I18n.T("监控") == "Monitor"

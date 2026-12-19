@@ -14,6 +14,67 @@ powershell -ExecutionPolicy Bypass -File tools\perf-sample.ps1 -Exe <BrimPod.exe
 - 基线版本用 `git worktree` 检出旧提交单独 publish，两边都从 publish 目录直接运行。
 - 默认设置开了「小形象 ⇄ 信息胶囊」自动轮换（pet 30 秒 / combo 15 秒），所以单个 10 秒窗口的波动很大（大约 25–240 ms/s）。**看多轮均值，不看单个窗口。**
 
+## 2026-12-19 · 1.5.8 之后：启动速度、全原生 PDH 采样、分层表面带宽与 CPU/GPU 效率优化（对比 b04c890）
+
+测试环境：本机 Intel Core Ultra 5 225H（14 逻辑核）+ Intel Arc 130T GPU、3072×1920 @ 200% DPI（120Hz）、.NET 8.0，双方均从独立 `dotnet publish -c Release -r win-x64 --self-contained true` 目录直接以非管理员 `--no-task-relaunch` 启动，固定 `AlwaysVisible=true`、`AutoCycleViews=false`，前后原样备份并恢复 `%LOCALAPPDATA%\MyIsland\settings.json`。稳态对比采用 38 秒预热（越过启动 35 秒自瘦身点）+ 连续 4 个 5 秒窗口，正序与逆序两轮交叉采样。
+
+### 1. 启动速度与首帧开销对比（收起态 `combo`，单轮 5 次取后 4 次热启动均值）
+
+| 指标 | 基线 `v1.5.8` (`b04c890`) | 优化后 | 变化 |
+|---|---|---|---|
+| 首帧胶囊可见耗时（第 1 轮热均 / 第 2 轮均值 / 纯净热启动） | 1,697.1 / 1,570.0 / 1,131.6 ms | **1,306.6 / 1,286.4 / 913.4 ms**（最快 **781.7 ms**） | **−18.1% ~ −23.0%** |
+| 启动阶段累计进程 CPU 时间（第 1 / 第 2 轮） | 1,562.5 / 1,117.2 ms（均 1,339.9 ms） | **974.0 / 1,066.4 ms**（均 **1,020.2 ms**） | **−23.9%** |
+| 首帧私有内存（第 1 / 第 2 轮） | 49.8 / 50.2 MB | **42.8 / 42.5 MB** | **−14.7%（−7.4 MB）** |
+| 首帧分层窗口物理像素尺寸（200% DPI） | `600×440`（264,000 px） | **`442×58`（25,636 px）** | **−90.3% 首帧像素面积** |
+
+### 2. 稳态 CPU / GPU / 内存 / 句柄对比（38 秒预热后连续采样）
+
+| 场景 | 指标 | 基线 `v1.5.8` | 优化后 | 变化 |
+|---|---|---|---|---|
+| **收起态 `pet` 小形象**<br>（软件渲染，呼吸/眨眼动画） | CPU（ms/s）<br>工作集 / 私有内存（MB）<br>线程 / 句柄数<br>分层窗口物理像素 | 39.1（18.8..65.6）<br>20.1 / 59.8<br>39 / 992<br>`178×104`（18,512 px） | **25.0**（6.2..50.0）<br>**26.6 / 49.1**<br>**33 / 727**<br>**`114×52`**（5,928 px） | **CPU −36.1%**<br>**私有内存 −10.7 MB（−17.9%）**<br>**−6 线程 / −265 句柄（−26.7%）**<br>**像素带宽 −68.0%** |
+| **收起态 `combo` 信息胶囊**<br>（CPU/内存/GPU/磁盘/温度/外设） | CPU（ms/s）<br>工作集 / 私有内存（MB）<br>线程 / 句柄数<br>分层窗口物理像素 | 87.5（56.2..112.5）<br>45.1 / 73.8<br>40 / 1,002<br>`635×110`（69,850 px） | **44.5**（21.9..93.8）<br>**30.8 / 61.9**<br>**34 / 766**<br>**`571×58`**（33,118 px） | **CPU −49.1%**<br>**工作集 −31.7% / 私有 −11.9 MB**<br>**−6 线程 / −236 句柄（−23.6%）**<br>**像素带宽 −52.6%** |
+| **展开态 `MonitorPage` 监控页**<br>（软件渲染，1Hz 曲线/核心/进程榜） | CPU（ms/s）<br>工作集 / 私有内存（MB）<br>线程 / 句柄数<br>分层窗口物理像素 | 53.9（46.9..62.5）<br>168.4 / 83.1<br>40 / 1,065<br>`668×500`（334,000 px） | **25.0**（21.9..28.1）<br>**154.1 / 72.4**<br>**33 / 865**<br>**`588×448`**（263,424 px） | **CPU −53.6%（腰斩）**<br>**工作集 −14.3 MB / 私有 −10.7 MB**<br>**−7 线程 / −200 句柄**<br>**像素带宽 −21.1%** |
+| **展开态 `MonitorPage` 监控页**<br>（**GPU 硬件渲染** `SoftwareRender=false`） | CPU + D3D 回读（ms/s）<br>工作集 / 私有内存（MB）<br>线程 / 句柄数<br>分层窗口物理像素 | 44.5（43.8..46.9）<br>293.7 / 210.1<br>56 / 1,102<br>`668×500`（334,000 px） | **34.4**（25.0..43.8）<br>**277.9 / 190.9**<br>**49 / 893**<br>**`588×448`**（263,424 px） | **CPU/回读 −22.7%**<br>**工作集 −15.8 MB / 私有 −19.2 MB**<br>**−7 线程 / −209 句柄**<br>**GPU 回读像素 −21.1%** |
+
+> 注：未越过 15 秒初始化期的早窗采样中，GPU 硬件渲染展开监控页由基线 `143.0 ms/s` 降至 `36.7 ms/s`（**−74.3%**），主要来自免除启动期冗余 LHM 二次预热与 WMI 查询。
+
+### 3. 关键微基准拆解
+
+- **`SystemMonitor` 全原生 `pdh.dll` 替代 `System.Diagnostics.PerformanceCounter`**：新增 `PdhCounterGroup`（单查询批量读取物理盘与主频计数器）与 `PdhWildcardQuery.EnumerateInstances`，彻底移除 `System.Diagnostics.PerformanceCounter` NuGet 包与全部实例。实测 `SampleCore(Dash)` 单轮仅 **0.83 ms**（CPU ~0.00 ms），`SampleCore(MonitorPage)` 含逐核/GPU/分卷/进程榜仅 **9.72 ms**，常驻句柄减少 **200–265 个**、私有内存减少 **10–19 MB**（不再加载 `HKEY_PERFORMANCE_DATA` Perflib 注册表字符串表）。
+- **`ThermalService` 与双显卡 GPU 省电优化**：删除 `IslandWindow` 启动 5 秒无条件 `_primeTimer`（省去 `pet`/`clock` 等无温度视图下 `LHM Computer.Open()` 的 **625 ms CPU / 1.99 s 墙钟 / ~11 MB 私有内存**）；非提权态直接跳过必败且每次耗时 **335 ms** 的 `root\WMI\MSAcpi_ThermalZoneTemperature` 探测；对当前会话已通过 `HardwareProbeGuard` 验证的存储温度 IOCTL 路径建立直读缓存（免除每 10 秒一次 `FileOptions.WriteThrough` + `FlushFileBuffers` 物理刷盘）；双显卡笔记本收起态下对零功耗/零负载的次级休眠独显降频至 `1/6`（~30 秒），避免每 5 秒调用 NVAPI/ADL 阻止独显进入 `D3cold` 休眠。
+- **`DeviceService` 无线外设扫描与无锁快照**：`HidPeripheralBatteryService` 对 `SetupDiGetClassDevsW` 枚举到的受支持厂商接口元数据做 3 分钟热插拔感知缓存（收到 `WM_DEVICECHANGE` 立即作废），`SamplePnpBluetoothBatteries` 对非蓝牙内部 `HID\` 无电量节点建立负缓存并复用 `[ThreadStatic]` 属性缓冲，消除无 2.4GHz 接收器机器上每轮 **~41.7 ms CPU** 的 SetupAPI / PnP 枚举开销；`DeviceService.Snapshot` 改为原子引用直读（零锁、零 `.ToList()` 拷贝）。
+- **分层表面像素带宽与 GPU/DUCE 资源防抖**：
+  - `IslandWindow` 启动移除 `ExpandedPanel` 683 行 XAML 预实例化（改为指针靠近 60 DIP 或首次展开时按需构建），并在 `OnSourceInitialized` 直接按紧凑胶囊定位窗口，首帧分层表面由 `600×440` 降至 `442×58`（**−90.3%**）。
+  - 收紧 `CompactPadX/Y`（`48/36 → 16/10`）与 `WindowMargin`（`40 → 14`），并修复收起态弹簧动画误扩至 `600×448` 全尺寸窗口的问题（改为 `Rect.Union(当前胶囊, 目标胶囊)` 紧凑包裹），同时将 `combo` 网速最小槽宽由 `"99.9K"` 扩至 `"999.9K"` 并引入 `ComputeComboVisualHash` 跳过无视觉变化的重排重绘。
+  - `RenderKit`（Windows WPF 与 macOS Avalonia 双端）统一量化动态半透明画刷/画笔 Alpha（`& 0xF8`）与 Opacity（`2%` 步进），`MonitorPage` 缓存与快照绑定的 `StreamGeometry` 波形，macOS `SkiaOptions.MaxGpuResourceSizeBytes` 封顶 `32 MB` 并仅在 `DEBUG` 启用 `LogToTrace()`。
+  - 延迟重型冷路径：`AiQuotaEngine` 推迟 **950 KB** `model-prices.json` 解析与 `HttpClient` 创建至首次激活配额视图；`I18n.Tables` 静态内部类使简中启动词典零构造；`WeatherService` 推迟至首次进入 `clock` 视图再发起 HTTPS 请求；`StartupService` 通过 `TaskCache\Tree` 注册表 `0.03 ms` 短路免除未建计划任务时的目录 DLL ACL 扫描。
+
+### 4. 已验证并调整/回退的尝试（防止重复踩坑）
+
+- **开启 `.NET 8` 默认 `TieredCompilation=true`（含 `TieredPGO=true`）**：实测可将热启动首帧可见耗时压到 `913 ms`，但动态 PGO 会在启动后 10–30 秒对高频渲染/采样函数注入计数并触发后台 Tier-1 PGO 重编译突刺。**调整结论**：采用 `TieredCompilation=true` + `TieredCompilationQuickJit=true` + `TieredCompilationQuickJitForLoops=false` + `TieredPGO=false` + `PublishReadyToRun=true`，兼顾冷方法 QuickJIT 快速启动与稳态零 PGO 重编译突刺。
+- **后台 35 秒定时自瘦身调 `TrimSelfWorkingSet()`**：原逻辑每轮执行两次阻塞式 `GC.Collect(2, Aggressive, blocking: true, compacting: true)` + LOH 压缩并清空 `RenderKit` 在用冻结画刷缓存，导致 35–42 秒窗口出现单窗 `~130 ms/s` CPU 毛刺与画刷重建。**调整结论**：保留深度 `TrimSelfWorkingSet()` 供用户手动点击「清理内存」按钮使用，后台定时自瘦身改为轻量非阻塞 `TrimSelfIdle()`（保留画刷缓存、不做阻塞式 LOH 压缩，仍调用 `EmptyWorkingSet` 将收起态工作集压在 `26–31 MB`）。
+
+### 5. 代码精简与程序体积瘦身（`285` 文件 → `7` 文件）
+
+| 指标 | 基线 `v1.5.8` (`b04c890`) | 优化后 | 变化 |
+|---|---|---|---|
+| **发布 / 安装目录 (`publish\win-x64`)** | `214.95 MB`（`285` 个文件） | **`70.75 MB`（`7` 个文件）** | **−144.20 MB（−67.1%），散落文件 −97.5%** |
+| **绿色便携压缩包 (`Portable .zip`, Optimal)** | `82.62 MB` | **`60.20 MB`** | **−22.42 MB（−27.1%）** |
+| **Inno Setup 安装包 (`lzma2/max .exe`)** | `60.98 MB` | **`59.59 MB`** | **−1.39 MB**（覆盖升级自动清理旧版 ~144 MB 散落 DLL） |
+| **单文件包热启动首帧可见耗时** | `1,570.0 ~ 1,697.1 ms` | **`1,065.0 ms` 均值**（最快 `998.1 ms`） | **−32.2% ~ −37.2%** |
+
+关键改动与避坑记录：
+
+- **裁剪重型与跨平台冗余 NuGet 依赖**：
+  - `NAudio` 元包收窄为 `NAudio.Wasapi`（直引 `MEDIASUBTYPE_IEEE_FLOAT` GUID，移除 `NAudio.WinForms` / `Midi` / `Asio` / `WinMM` 等 5 个无用程序集）。
+  - 移除 `System.Text.Encoding.CodePages`（`842 KB`，改用 `ProcessRunner` 内 `kernel32.dll!MultiByteToWideChar` 原生 `CP_ACP` / `CP_OEMCP` 解码）、`System.ServiceProcess.ServiceController`（改用 `advapi32.dll` SCM 原生调用控制 `bthserv`）与 `System.Diagnostics.PerformanceCounter`。
+  - 排除 `LibreHardwareMonitorLib` 传递引入的 Linux 专用 `Mono.Posix.NETStandard`（`ExcludeAssets="all"`，省去 `libMonoPosixHelper.dll` 等约 `2.0 MB`）。
+- **单文件压缩发布与 WindowsDesktop 运行时包定向瘦身**：
+  - 启用 `PublishSingleFile=true` + `EnableCompressionInSingleFile=true` + `SatelliteResourceLanguages=en`（界面多语言由内置 `I18n.cs` 承载，省去 17 个 `zh-Hans\*.resources.dll`）+ `DebugType=none`，并对冷路径重库配置 `PublishReadyToRunExclude`，仅保留高频启动核心程序集的 R2R 原生码。
+  - 在 `AfterTargets="ResolveRuntimePackAssets"` 同时从 `@(RuntimePackAsset)` 与 `@(ReferenceCopyLocalPaths)` 剔除未使用的 `System.Windows.Forms*`、`WindowsFormsIntegration*`、`Microsoft.VisualBasic*`、`System.Design*` 与调试符号组件（`Microsoft.DiaSymReader.Native*`、`mscordaccore*`、`mscordbi`、`createdump`），最终目录仅剩 `BrimPod.exe`（`61.30 MB`）+ 6 个 WPF / VC / SQLite 原生 DLL。
+  - **已踩坑回退项（严禁剔除 `System.Windows.Controls.Ribbon.dll`）**：WPF 在 `Ribbon` 程序集上注册了默认 XAML 命名空间 `[XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", ...)]`。当 `ScrollViewer` 加载默认 BAML 模板触发 `CommandConverter` 时，`Baml2006SchemaContext.EnsureXmlnsAssembliesLoaded` 会强行加载该命名空间下的全部程序集；若剔除 `Ribbon` 会抛出 `XamlParseException -> FileNotFoundException`（已由 6 页面实机 `crash.log` 零字节门禁捕获并保留该组件，压缩后仅占 `0.51 MB`）。
+- **跨模块代码合并与死代码清理**：统一双端外部命令执行器 `ProcessRunner`、合并 `NativeMethods` 重复 Win32 P/Invoke（进程路径、内存状态、电池状态、图标句柄销毁与 PE 图标自提取）、抽取 `DpiAwareElement` 消除 5 个自绘页面的重复 DPI 缓存样板、复用 `FluentChrome.ThinScrollBarStyle` 替代 `XamlReader.Parse` 字符串解析，并清理单显示器旧亮度接口与未引用的 `RenderKit` 仪表盘/折线方法。
+
 ## 2026-12-15 · 1.5.3 之后：代码精简、GPU 计数器查询收窄、软件渲染整机对比（对比 8964dd8）
 
 测试环境：本机 14 逻辑核、200% DPI、.NET 8。整机对比按「测量方法」一节的流程做（预热 40 秒、9 个 10 秒窗口、两轮且第二轮逆序），三个版本都以**非管理员**运行，共用同一份用户的 `settings.json`（长期小形象模式、Cyberpunk 主题、贴顶）。

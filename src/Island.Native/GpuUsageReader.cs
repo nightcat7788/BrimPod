@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Runtime.Versioning;
 
 namespace Island.Native;
@@ -14,8 +12,6 @@ namespace Island.Native;
 internal sealed class CounterSampleCache : IDisposable
 {
     private PdhWildcardQuery? _engines;
-    private PerformanceCounter[]? _legacy;
-    private string[]? _legacyNames;
     private string _name = "";
 
     public string Name => _name;
@@ -37,93 +33,47 @@ internal sealed class CounterSampleCache : IDisposable
             }
             query.Dispose();
         }
-        catch { /* 没有 GPU Engine 计数器（如旧 WDDM 驱动）→ 走兜底 */ }
+        catch { /* 没有 GPU Engine 计数器（如旧 WDDM 驱动）→ 返回 0，不再调 PerformanceCounterCategory 触发 24MB Perflib 注册表加载 */ }
 
-        TryInitLegacy();
-    }
-
-    private void TryInitLegacy()
-    {
-        var list = new List<PerformanceCounter>();
-        var names = new List<string>();
-        try
-        {
-            var category = new PerformanceCounterCategory("GPU Engine");
-            string[] instances = category.GetInstanceNames();
-            foreach (var inst in instances)
-            {
-                if (!inst.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                PerformanceCounter? c = null;
-                try
-                {
-                    c = new PerformanceCounter("GPU Engine", "Utilization Percentage", inst, true);
-                    c.NextValue();
-                    list.Add(c);
-                    names.Add(inst);
-                }
-                catch
-                {
-                    try { c?.Dispose(); } catch { }
-                }
-            }
-            _legacy = list.Count > 0 ? list.ToArray() : null;
-            _legacyNames = _legacy is null ? null : names.ToArray();
-            _name = GuessGpuName();
-        }
-        catch
-        {
-            foreach (var c in list) { try { c.Dispose(); } catch { } }
-            _legacy = null;
-            _legacyNames = null;
-            _name = "GPU";
-        }
+        _name = GuessGpuName();
     }
 
     public double ReadGpuUsage()
     {
-        if (_engines is not null) return _engines.ReadMaxByAdapter("engtype_3D", 100);
-        if (_legacy is not null && _legacyNames is not null)
-        {
-            try
-            {
-                var sums = new Dictionary<string, double>(StringComparer.Ordinal);
-                double unparsed = 0;
-                for (int i = 0; i < _legacy.Length; i++)
-                {
-                    double v = _legacy[i].NextValue();
-                    if (!double.IsFinite(v) || v < 0) continue;
-                    string key = PdhWildcardQuery.GroupKeyOf(_legacyNames[i]);
-                    if (key.Length == 0) { unparsed = Math.Max(unparsed, v); continue; }
-                    sums.TryGetValue(key, out double s);
-                    sums[key] = s + v;
-                }
-                double best = unparsed;
-                foreach (var kv in sums) best = Math.Max(best, kv.Value);
-                return Math.Clamp(best, 0, 100);
-            }
-            catch { return 0; }
-        }
-        return 0;
+        return _engines is not null ? _engines.ReadMaxByAdapter("engtype_3D", 100) : 0;
     }
 
     public void Dispose()
     {
         _engines?.Dispose();
         _engines = null;
-        if (_legacy is not null)
-        {
-            foreach (var c in _legacy)
-            {
-                try { c?.Dispose(); } catch { }
-            }
-            _legacy = null;
-        }
     }
 
     private static string GuessGpuName()
     {
         string? fallback = null;
+        // 优先直读显卡驱动类注册表（~0.05ms、零 WMI COM 进程与内存加载开销）
+        try
+        {
+            using var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", writable: false);
+            if (cls is not null)
+            {
+                foreach (string subName in cls.GetSubKeyNames())
+                {
+                    if (subName.Length != 4 || !char.IsDigit(subName[0])) continue;
+                    using var sub = cls.OpenSubKey(subName, writable: false);
+                    string? n = (sub?.GetValue("DriverDesc") as string)?.Trim();
+                    if (string.IsNullOrEmpty(n)) continue;
+                    if (IsFilteredDisplayAdapter(n)) continue;
+                    if (IsLikelyDiscreteGpu(n)) return n;
+                    fallback ??= n;
+                }
+                if (!string.IsNullOrEmpty(fallback)) return fallback;
+            }
+        }
+        catch { }
+
         try
         {
             using var search = new System.Management.ManagementObjectSearcher(
@@ -134,12 +84,7 @@ internal sealed class CounterSampleCache : IDisposable
                 using (obj)
                 {
                     string? n = obj["Name"]?.ToString()?.Trim();
-                    if (string.IsNullOrEmpty(n)) continue;
-                    if (n.Contains("Virtual", StringComparison.OrdinalIgnoreCase)
-                        || n.Contains("Basic Display", StringComparison.OrdinalIgnoreCase)
-                        || n.Contains("Remote Display", StringComparison.OrdinalIgnoreCase)
-                        || n.Contains("Indirect", StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    if (string.IsNullOrEmpty(n) || IsFilteredDisplayAdapter(n)) continue;
 
                     // 双显卡笔记本优先返回独立显卡名（与 ReadGpuUsage 取最忙显卡口径对齐）
                     if (IsLikelyDiscreteGpu(n))
@@ -152,6 +97,12 @@ internal sealed class CounterSampleCache : IDisposable
         return fallback ?? "GPU";
     }
 
+    private static bool IsFilteredDisplayAdapter(string n)
+        => n.Contains("Virtual", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("Basic Display", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("Remote Display", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("Indirect", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsLikelyDiscreteGpu(string name)
     {
         if (name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
@@ -159,7 +110,8 @@ internal sealed class CounterSampleCache : IDisposable
             || name.Contains("RTX", StringComparison.OrdinalIgnoreCase)
             || name.Contains("GTX", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Quadro", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase))
+            || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Intel(R) Arc", StringComparison.OrdinalIgnoreCase))
             return true;
         return false;
     }

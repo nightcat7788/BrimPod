@@ -4,7 +4,7 @@
 
 **BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-**Current Version: 1.5.8** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
+**Current Version: 1.5.9** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
 Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
@@ -33,13 +33,13 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Release v1.5.8 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.8>
+**Latest Release v1.5.9 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.9>
 
 | Asset | Platform | Notes |
 |---|---|---|
-| `BrimPod-Setup-1.5.8.exe` | Windows (x64) | Official self-contained installer (installs to `Program Files`, configures UAC-free Admin startup, and auto-migrates legacy `MyIsland` installs) |
-| `BrimPod-1.5.8-portable.zip` | Windows (x64) | Self-contained portable archive (supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
-| `BrimPod-1.5.8-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.5.9.exe` | Windows (x64) | Official self-contained single-file installer (~60 MB; installs to `Program Files`, configures UAC-free Admin startup, and cleans up legacy loose DLLs on upgrade) |
+| `BrimPod-1.5.9-portable.zip` | Windows (x64) | Compact self-contained portable archive (~60 MB, 7 files; supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
+| `BrimPod-1.5.9-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
 > **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:
@@ -50,6 +50,10 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
 ## Key Features
+
+- **Layered Liquid Glass Optics & Ultra-Low Footprint (Windows & macOS)**:
+  - **Layered Liquid Glass UI**: Pre-frozen `145°` dual-lobe specular bevels, interruptible velocity-stretching tab rail pill (`GlassTabRail`), album-tinted micro-draggable media lenses (`GlassPress`), and droplet-stretching sliders/switches with 4 reflection presets (`Soft` / `Subtle` / `Crystal` / `Off`) and `0%` idle CPU overhead.
+  - **Native `pdh.dll` & 67% Smaller Install**: Pure native `pdh.dll` telemetry (`<1 ms` collapsed sample, `−50%` steady-state CPU) packaged as a compressed `.NET 8` single-file build (`~70.8 MB` installed across 7 files, down from `215 MB` / `285` files).
 
 - **4-Language Live UI (`English` / `简体中文` / `日本語` / `繁體中文`)**:
   - Automatically follows your OS language (`auto`) and supports instant, zero-restart hot-switching from Settings or the tray/menu bar menu without modifying user clipboard or media text.
@@ -81,7 +85,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 │   ├── Island.Native/     Windows PDH, NVMe IOCTL, powrprof, WinEvent & fullscreen classification
 │   ├── Island.App/        Windows WPF application (.NET 8)
 │   └── Island.Avalonia/   macOS Avalonia 11 application + DDC/CI display engine
-├── tests/Island.Tests/    Zero-dependency unit test suite (340+ assertions)
+├── tests/Island.Tests/    Zero-dependency unit test suite (445+ assertions)
 ├── packaging/             Windows portable scripts & macOS BrimPod.app packaging scripts
 ├── installer/             Windows Inno Setup script
 ├── tools/                 macOS native Swift/ObjC probes & performance sampling script

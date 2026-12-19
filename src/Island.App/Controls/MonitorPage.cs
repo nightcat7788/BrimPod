@@ -13,12 +13,11 @@ namespace Island.App.Controls;
 /// - 右栏整高卡片：进程榜（CPU/内存胶囊分段开关 + 真实应用图标 + 迷你占比条 + 悬停高亮 + 一键任务管理器 + 底部今日/会话流量盒）。
 /// 读数变化只触发轻量 OnRender，不重建 XAML 视觉树；所有画刷/画笔/文本/渐变均走冻结缓存。
 /// </summary>
-public sealed class MonitorPage : FrameworkElement
+public sealed class MonitorPage : DpiAwareElement
 {
     public MonitorSnapshot? Snapshot { get; set; }
     public ThermalSnapshot? Thermal { get; set; }
     public double[]? CpuHistory { get; set; }
-    public double[]? NetHistory { get; set; }
     /// <summary>下行/上行各自的历史（网速卡片左右两条填充曲线）。</summary>
     public double[]? DownHistory { get; set; }
     public double[]? UpHistory { get; set; }
@@ -44,35 +43,17 @@ public sealed class MonitorPage : FrameworkElement
     public HashSet<string>? Items { get; set; }
     private bool Want(string key) => Items is null || Items.Contains(key);
 
-    // 核心与 GPU 峰值保持游标（柔和衰减短横线）
+    // 核心峰值保持游标（仅在快照真正更新时衰减，避免 120Hz 鼠标悬停移动加速峰值衰减）
     private readonly double[] _corePeaks = new double[32];
-    private double _gpuPeak;
+    private MonitorSnapshot? _lastPeakSnap;
+
+    // 走势图几何缓存（同一快照与矩形尺寸下悬停/温度局部重绘零 StreamGeometry 分配与零 GPU 资源重传）
+    private MonitorSnapshot? _cpuSparkSnap, _downSparkSnap, _upSparkSnap;
+    private Rect _cpuSparkRect, _downSparkRect, _upSparkRect;
+    private (StreamGeometry? Line, StreamGeometry? Under) _cpuSparkGeos, _downSparkGeos, _upSparkGeos;
 
     /// <summary>非管理员运行时为 true：温度位显示轻量「需提权」标签而不是「—」。</summary>
     public bool TempNeedAdmin { get; set; }
-
-    private double _cachedPpd;
-    private double Ppd
-    {
-        get
-        {
-            if (_cachedPpd > 0) return _cachedPpd;
-            try
-            {
-                double v = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (double.IsFinite(v) && v > 0) { _cachedPpd = v; return v; }
-            }
-            catch { }
-            return 1.0;
-        }
-    }
-
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        base.OnDpiChanged(oldDpi, newDpi);
-        if (double.IsFinite(newDpi.PixelsPerDip) && newDpi.PixelsPerDip > 0)
-            _cachedPpd = newDpi.PixelsPerDip;
-    }
 
     // 语义配色（清晰区分各硬件维度，深浅主题分别校准 WCAG 对比度）
     private static readonly Color CpuC = Color.FromRgb(0x2E, 0x9B, 0xFF);
@@ -415,9 +396,19 @@ public sealed class MonitorPage : FrameworkElement
                 }
             }
 
-            RenderKit.DrawSpark(dc, RenderKit.SafeRect(sparkX, y + 2, sparkW, rowH - 4), CpuHistory, CpuTint(pal), 36);
+            var cpuSparkArea = RenderKit.SafeRect(sparkX, y + 2, sparkW, rowH - 4);
+            if (!ReferenceEquals(s, _cpuSparkSnap) || cpuSparkArea != _cpuSparkRect)
+            {
+                _cpuSparkSnap = s;
+                _cpuSparkRect = cpuSparkArea;
+                _cpuSparkGeos = RenderKit.BuildSparkGeometries(cpuSparkArea, CpuHistory, 36);
+            }
+            RenderKit.DrawSparkCached(dc, _cpuSparkGeos, CpuTint(pal));
             y += rowH + 6;
         }
+
+        bool advancePeak = !ReferenceEquals(s, _lastPeakSnap);
+        if (advancePeak) _lastPeakSnap = s;
 
         // 2. 逐核负载柱（最多 16 核，带峰值保持游标线）
         if (hasCores && s?.CoreUsages is { Length: > 0 } cores)
@@ -434,7 +425,11 @@ public sealed class MonitorPage : FrameworkElement
             {
                 double v = Math.Clamp(cores[i] / 100.0, 0, 1);
                 if (i < _corePeaks.Length)
-                    _corePeaks[i] = Math.Max(v, _corePeaks[i] * 0.965 - 0.004);
+                {
+                    _corePeaks[i] = advancePeak
+                        ? Math.Max(v, _corePeaks[i] * 0.965 - 0.004)
+                        : Math.Max(v, _corePeaks[i]);
+                }
                 double peak = i < _corePeaks.Length ? _corePeaks[i] : v;
 
                 double bx = x0 + i * (bw + gap);
@@ -470,7 +465,6 @@ public sealed class MonitorPage : FrameworkElement
             double bl = Math.Round(cy + 4.5);
 
             double gpuPct = Math.Max(s.GpuUsage, th?.GpuLoad ?? 0);
-            _gpuPeak = Math.Max(gpuPct / 100.0, _gpuPeak * 0.965 - 0.004);
 
             // 右侧预留紧凑 GPU 进度条（与上方 CPU 曲线同宽对齐），永不和左侧读数撞车
             double barW = Math.Clamp(iw * 0.28, 56, 80);
@@ -671,7 +665,16 @@ public sealed class MonitorPage : FrameworkElement
             double sx1 = x0 + Math.Max(speedReserve, 11 + dr.WidthIncludingTrailingWhitespace + 6);
             double sw1 = x0 + colW - sx1;
             if (sw1 >= 24)
-                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sx1, y + 1, sw1, rowH - 5), DownHistory ?? NetHistory, dnCol, 36);
+            {
+                var downArea = RenderKit.SafeRect(sx1, y + 1, sw1, rowH - 5);
+                if (!ReferenceEquals(s, _downSparkSnap) || downArea != _downSparkRect)
+                {
+                    _downSparkSnap = s;
+                    _downSparkRect = downArea;
+                    _downSparkGeos = RenderKit.BuildSparkGeometries(downArea, DownHistory, 36);
+                }
+                RenderKit.DrawSparkCached(dc, _downSparkGeos, dnCol);
+            }
 
             // 中间极淡竖分隔
             dc.DrawLine(RenderKit.PenOf(pal.Track, 0.8, 0.45),
@@ -686,7 +689,16 @@ public sealed class MonitorPage : FrameworkElement
             double sx2 = x2 + Math.Max(speedReserve, 11 + ur.WidthIncludingTrailingWhitespace + 6);
             double sw2 = card.Right - padX - sx2;
             if (sw2 >= 24)
-                RenderKit.DrawSpark(dc, RenderKit.SafeRect(sx2, y + 1, sw2, rowH - 5), UpHistory ?? NetHistory, upCol, 36);
+            {
+                var upArea = RenderKit.SafeRect(sx2, y + 1, sw2, rowH - 5);
+                if (!ReferenceEquals(s, _upSparkSnap) || upArea != _upSparkRect)
+                {
+                    _upSparkSnap = s;
+                    _upSparkRect = upArea;
+                    _upSparkGeos = RenderKit.BuildSparkGeometries(upArea, UpHistory, 36);
+                }
+                RenderKit.DrawSparkCached(dc, _upSparkGeos, upCol);
+            }
 
             y += rowH + 2;
         }

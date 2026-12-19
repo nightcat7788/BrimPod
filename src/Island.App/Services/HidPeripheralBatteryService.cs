@@ -20,40 +20,98 @@ namespace Island.App.Services;
 internal static class HidPeripheralBatteryService
 {
     private static readonly Dictionary<string, (int Failures, DateTime BackoffUntil)> _backoff = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object _candidateCacheGate = new();
+    private static HidCandidate[]? _cachedCandidates;
+    private static long _cachedCandidatesTick;
+    private const long CandidateCacheTtlMs = 180_000;
     private const int ReadTimeoutMs = 450;
+
+    private readonly record struct HidCandidate(
+        string Path,
+        ushort Vid,
+        ushort Pid,
+        ushort UsagePage,
+        ushort Usage,
+        int InputLen,
+        int OutputLen,
+        int FeatureLen,
+        string? ProductName,
+        string InstanceGroup);
+
+    /// <summary>收到系统 WM_DEVICECHANGE 插拔通知时立即作废 HID 接收器接口缓存。</summary>
+    public static void InvalidateDeviceCache()
+    {
+        lock (_candidateCacheGate)
+        {
+            _cachedCandidates = null;
+            _cachedCandidatesTick = 0;
+        }
+    }
+
+    private static HidCandidate[] GetOrEnumerateCandidates()
+    {
+        long now = Environment.TickCount64;
+        lock (_candidateCacheGate)
+        {
+            if (_cachedCandidates is not null && _cachedCandidatesTick != 0 && now - _cachedCandidatesTick < CandidateCacheTtlMs)
+                return _cachedCandidates;
+        }
+
+        var list = new List<HidCandidate>(4);
+        HidD_GetHidGuid(out Guid hidGuid);
+        IntPtr devInfoSet = SetupDiGetClassDevsW(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devInfoSet != IntPtr.Zero && devInfoSet != new IntPtr(-1))
+        {
+            try
+            {
+                var ifaceData = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                for (uint idx = 0; SetupDiEnumDeviceInterfaces(devInfoSet, IntPtr.Zero, ref hidGuid, idx, ref ifaceData); idx++)
+                {
+                    string? path = GetDevicePath(devInfoSet, ref ifaceData);
+                    if (string.IsNullOrEmpty(path)) continue;
+                    // 快速路径预筛：非受支持厂商 VID 直接跳过，避免对数十个主板/触控板/键鼠 HID 节点执行 CreateFileW 系统调用
+                    if (!HidPeripheralProtocol.IsSupportedVendorInPath(path)) continue;
+                    if (!TryReadMetadata(path, out ushort vid, out ushort pid, out ushort usagePage, out ushort usage,
+                            out int inputLen, out int outputLen, out int featureLen, out string? productName))
+                        continue;
+                    list.Add(new HidCandidate(
+                        path, vid, pid, usagePage, usage, inputLen, outputLen, featureLen, productName,
+                        ExtractPhysicalInstanceKey(path, vid, pid)));
+                }
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(devInfoSet);
+            }
+        }
+
+        var arr = list.Count == 0 ? Array.Empty<HidCandidate>() : list.ToArray();
+        lock (_candidateCacheGate)
+        {
+            _cachedCandidates = arr;
+            _cachedCandidatesTick = Environment.TickCount64;
+        }
+        return arr;
+    }
 
     /// <summary>扫描当前所有已连接的 2.4GHz / USB HID 无线外设并读取真实电量（读不到不输出）。</summary>
     public static List<DeviceInfo> SampleAll(Action<string>? log = null)
     {
+        var candidates = GetOrEnumerateCandidates();
         var results = new List<DeviceInfo>();
+        if (candidates.Length == 0) return results;
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        HidD_GetHidGuid(out Guid hidGuid);
-        IntPtr devInfoSet = SetupDiGetClassDevsW(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-        if (devInfoSet == IntPtr.Zero || devInfoSet == new IntPtr(-1))
-            return results;
-
-        try
+        foreach (var cand in candidates)
         {
-            var ifaceData = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
-            for (uint idx = 0; SetupDiEnumDeviceInterfaces(devInfoSet, IntPtr.Zero, ref hidGuid, idx, ref ifaceData); idx++)
-            {
-                string? path = GetDevicePath(devInfoSet, ref ifaceData);
-                if (string.IsNullOrEmpty(path)) continue;
+            string path = cand.Path;
+            if (_backoff.TryGetValue(path, out var bo) && DateTime.UtcNow < bo.BackoffUntil)
+                continue;
 
-                // 快速路径预筛：非受支持厂商 VID 直接跳过，避免对数十个主板/触控板/键鼠 HID 节点执行 CreateFileW 系统调用
-                if (!HidPeripheralProtocol.IsSupportedVendorInPath(path)) continue;
-
-                if (_backoff.TryGetValue(path, out var bo) && DateTime.UtcNow < bo.BackoffUntil)
-                    continue;
-
-                if (!TryReadMetadata(path, out ushort vid, out ushort pid, out ushort usagePage, out ushort usage,
-                        out int inputLen, out int outputLen, out int featureLen, out string? productName))
-                {
-                    continue;
-                }
-
-                string instanceGroup = ExtractPhysicalInstanceKey(path, vid, pid);
+            ushort vid = cand.Vid, pid = cand.Pid, usagePage = cand.UsagePage, usage = cand.Usage;
+            int inputLen = cand.InputLen, outputLen = cand.OutputLen, featureLen = cand.FeatureLen;
+            string? productName = cand.ProductName;
+            string instanceGroup = cand.InstanceGroup;
 
                 // 0) Razer 无线键鼠（90 字节 Feature Report 协议）
                 var razerModel = HidPeripheralProtocol.FindRazerModel(vid, pid);
@@ -186,11 +244,6 @@ internal static class HidPeripheralBatteryService
                         log?.Invoke($"Logitech HID++ 2.0 查询异常 ({vid:X4}:{pid:X4}): {ex.GetType().Name}: {ex.Message}");
                     }
                 }
-            }
-        }
-        finally
-        {
-            SetupDiDestroyDeviceInfoList(devInfoSet);
         }
 
         return results;

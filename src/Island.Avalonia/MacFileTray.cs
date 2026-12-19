@@ -85,14 +85,7 @@ public sealed class MacFileTray
 
     private static string FormatFileSize(string path)
     {
-        try
-        {
-            long len = new FileInfo(path).Length;
-            if (len < 1024) return $"{len} B";
-            if (len < 1024 * 1024) return $"{len / 1024.0:F1} KB";
-            if (len < 1024L * 1024 * 1024) return $"{len / (1024.0 * 1024):F1} MB";
-            return $"{len / (1024.0 * 1024 * 1024):F2} GB";
-        }
+        try { return Island.Core.Monitoring.MonitorSnapshot.FormatBytes(new FileInfo(path).Length); }
         catch { return ""; }
     }
 }

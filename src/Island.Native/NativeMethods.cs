@@ -150,4 +150,93 @@ public static class NativeMethods
     public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+
+    // ---------- 图标、进程、物理内存与系统电池共享原生方法 ----------
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    public static string QueryProcessImagePath(int pid)
+    {
+        if (pid <= 0) return "";
+        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, (uint)pid);
+        if (h == IntPtr.Zero) return "";
+        try
+        {
+            var sb = new StringBuilder(512);
+            int size = sb.Capacity;
+            return QueryFullProcessImageNameW(h, 0, sb, ref size) && size > 0
+                ? sb.ToString(0, size)
+                : "";
+        }
+        catch { return ""; }
+        finally { CloseHandle(h); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    public static bool TryGetMemoryStatus(out MEMORYSTATUSEX ms)
+    {
+        ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        return GlobalMemoryStatusEx(ref ms);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+    /// <summary>读取 Win32 系统电池状态；返回 false 表示无系统电池或调用失败，hasSystemBattery=false 明确表示台式机无电池。</summary>
+    public static bool TryReadSystemBattery(out int percent, out bool charging, out bool online, out int lifeSeconds, out bool hasSystemBattery)
+    {
+        percent = 0;
+        charging = false;
+        online = true;
+        lifeSeconds = -1;
+        hasSystemBattery = true;
+        if (!GetSystemPowerStatus(out var sps)) return false;
+        if (sps.BatteryFlag != 255 && (sps.BatteryFlag & 128) != 0)
+        {
+            hasSystemBattery = false;
+            return false;
+        }
+        if (sps.BatteryLifePercent > 100) return false;
+        percent = sps.BatteryLifePercent;
+        online = sps.ACLineStatus == 1;
+        charging = (sps.BatteryFlag & 8) != 0 || (online && percent < 99);
+        lifeSeconds = sps.BatteryLifeTime;
+        return true;
+    }
 }

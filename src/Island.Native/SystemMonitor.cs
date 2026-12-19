@@ -29,7 +29,6 @@ public sealed class SystemMonitor : IDisposable
     private System.Threading.Tasks.Task? _initTask;
     private volatile bool _disposed;
 
-    private PerformanceCounter[]? _coreCounters;
     private PdhWildcardQuery? _coreQuery;
     private double[]? _coreBuf;
     private bool _coresInit;
@@ -191,74 +190,56 @@ public sealed class SystemMonitor : IDisposable
     {
         if (_coresInit) return;
         _coresInit = true;
-        var builtCores = new List<PerformanceCounter>();
         try
         {
-            int cores = Math.Max(1, Environment.ProcessorCount);
-            try
-            {
-                var query = new PdhWildcardQuery();
-                if (query.Open(@"\Processor(*)\% Processor Time")) _coreQuery = query;
-                else query.Dispose();
-            }
-            catch { _coreQuery = null; }
-
-            if (_coreQuery is null)
-            {
-                for (int i = 0; i < cores; i++)
-                {
-                    var c = new PerformanceCounter("Processor", "% Processor Time", i.ToString(), true);
-                    c.NextValue();
-                    builtCores.Add(c);
-                }
-                _coreCounters = builtCores.ToArray();
-            }
+            var query = new PdhWildcardQuery();
+            if (query.Open(@"\Processor(*)\% Processor Time")) _coreQuery = query;
+            else query.Dispose();
         }
-        catch
-        {
-            foreach (var c in builtCores) { try { c.Dispose(); } catch { } }
-            _coreCounters = null;
-        }
+        catch { _coreQuery = null; }
     }
 
     private void EnsureFreqInit()
     {
         if (_freqInit) return;
         _freqInit = true;
-        PerformanceCounter? freq = null;
         try
         {
-            freq = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
-            freq.NextValue();
             using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
                 @"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
             _baseFreqMHz = key?.GetValue("~MHz") is int mhz && mhz > 0 ? mhz : 0;
-            _freqCounter = freq;
+            if (_baseFreqMHz > 0)
+            {
+                var pdh = new PdhCounterGroup();
+                if (pdh.Open(new[] { @"\Processor Information(_Total)\% Processor Performance" }))
+                    _freqPdh = pdh;
+                else
+                    pdh.Dispose();
+            }
         }
         catch
         {
-            try { freq?.Dispose(); } catch { }
-            _freqCounter = null;
+            _freqPdh?.Dispose();
+            _freqPdh = null;
         }
     }
 
-    private PerformanceCounter? _freqCounter;
+    private PdhCounterGroup? _freqPdh;
     private int _baseFreqMHz;
+    private byte[]? _powerInfoBuf;
 
-    private PerformanceCounter? _diskActiveCounter, _diskReadCounter, _diskWriteCounter;
+    private PdhCounterGroup? _diskTotalPdh;
+    private long _lastCollapsedDiskTick;
+    private (double active, double read, double write, bool ok) _lastDiskSample;
 
     private sealed class DiskChannel
     {
         public string[] Letters = Array.Empty<string>();
-        public PerformanceCounter? Active, Read, Write;
-        public void Dispose()
-        {
-            try { Active?.Dispose(); } catch { }
-            try { Read?.Dispose(); } catch { }
-            try { Write?.Dispose(); } catch { }
-        }
+        public int BaseCounterIndex;
     }
     private DiskChannel[] _diskChannels = Array.Empty<DiskChannel>();
+    private PdhCounterGroup? _diskChannelsPdh;
+    private double[] _diskChannelsBuf = Array.Empty<double>();
 
     private void EnsureDiskTotalInit()
     {
@@ -266,15 +247,25 @@ public sealed class SystemMonitor : IDisposable
         _diskTotalInit = true;
         try
         {
-            _diskActiveCounter = new PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total", true);
-            _diskReadCounter = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total", true);
-            _diskWriteCounter = new PerformanceCounter("PhysicalDisk", "Disk Write Bytes/sec", "_Total", true);
-            _diskActiveCounter.NextValue(); _diskReadCounter.NextValue(); _diskWriteCounter.NextValue();
+            var pdh = new PdhCounterGroup();
+            if (pdh.Open(new[]
+            {
+                @"\PhysicalDisk(_Total)\% Disk Time",
+                @"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
+                @"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
+            }))
+            {
+                _diskTotalPdh = pdh;
+            }
+            else
+            {
+                pdh.Dispose();
+            }
         }
         catch
         {
-            _diskActiveCounter?.Dispose(); _diskReadCounter?.Dispose(); _diskWriteCounter?.Dispose();
-            _diskActiveCounter = _diskReadCounter = _diskWriteCounter = null;
+            _diskTotalPdh?.Dispose();
+            _diskTotalPdh = null;
         }
     }
 
@@ -283,10 +274,10 @@ public sealed class SystemMonitor : IDisposable
         if (_diskChannelsInit) return;
         _diskChannelsInit = true;
         var channels = new List<DiskChannel>();
+        var paths = new List<string>();
         try
         {
-            var cat = new PerformanceCounterCategory("PhysicalDisk");
-            foreach (string inst in cat.GetInstanceNames())
+            foreach (string inst in PdhWildcardQuery.EnumerateInstances(@"\PhysicalDisk(*)\% Disk Time"))
             {
                 if (inst.Equals("_Total", StringComparison.OrdinalIgnoreCase)) continue;
                 var letters = new List<string>(2);
@@ -300,43 +291,52 @@ public sealed class SystemMonitor : IDisposable
                     }
                 }
                 if (letters.Count == 0) continue;
-                DiskChannel? ch = null;
-                try
-                {
-                    ch = new DiskChannel { Letters = letters.ToArray() };
-                    ch.Active = new PerformanceCounter("PhysicalDisk", "% Disk Time", inst, true);
-                    ch.Read = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", inst, true);
-                    ch.Write = new PerformanceCounter("PhysicalDisk", "Disk Write Bytes/sec", inst, true);
-                    ch.Active.NextValue(); ch.Read.NextValue(); ch.Write.NextValue();
-                    channels.Add(ch);
-                }
-                catch { ch?.Dispose(); }
+                int baseIdx = paths.Count;
+                paths.Add($@"\PhysicalDisk({inst})\% Disk Time");
+                paths.Add($@"\PhysicalDisk({inst})\Disk Read Bytes/sec");
+                paths.Add($@"\PhysicalDisk({inst})\Disk Write Bytes/sec");
+                channels.Add(new DiskChannel { Letters = letters.ToArray(), BaseCounterIndex = baseIdx });
             }
-            _diskChannels = channels.ToArray();
+
+            if (channels.Count > 0)
+            {
+                var pdh = new PdhCounterGroup();
+                if (pdh.Open(paths))
+                {
+                    _diskChannelsPdh = pdh;
+                    _diskChannels = channels.ToArray();
+                    _diskChannelsBuf = new double[paths.Count];
+                    return;
+                }
+                pdh.Dispose();
+            }
         }
-        catch
-        {
-            foreach (var ch in channels) ch.Dispose();
-            _diskChannels = Array.Empty<DiskChannel>();
-        }
+        catch { }
+        _diskChannelsPdh?.Dispose();
+        _diskChannelsPdh = null;
+        _diskChannels = Array.Empty<DiskChannel>();
+        _diskChannelsBuf = Array.Empty<double>();
     }
 
     private (double active, double read, double write, bool ok) SampleDisk()
     {
+        // pet 收起态仅看磁盘是否 ≥95% 触发晕眩表情：3s 节流一次减少后台系统调用
+        bool lowFreqPet = (CurrentDemand & (SamplerDemand.Gpu | SamplerDemand.Processes)) == 0;
+        long nowTick = Environment.TickCount64;
+        if (lowFreqPet && _lastCollapsedDiskTick != 0 && nowTick - _lastCollapsedDiskTick < 3_000)
+            return _lastDiskSample;
+
         EnsureDiskTotalInit();
-        if (_diskActiveCounter is null) return (0, 0, 0, false);
-        try
-        {
-            double a = _diskActiveCounter.NextValue();
-            double r = _diskReadCounter?.NextValue() ?? 0;
-            double w = _diskWriteCounter?.NextValue() ?? 0;
-            return (
-                double.IsFinite(a) ? Math.Clamp(a, 0, 100) : 0,
-                double.IsFinite(r) ? Math.Max(0, r) : 0,
-                double.IsFinite(w) ? Math.Max(0, w) : 0,
-                true);
-        }
-        catch { return (0, 0, 0, false); }
+        if (_diskTotalPdh is null) return (0, 0, 0, false);
+        Span<double> vals = stackalloc double[3];
+        if (!_diskTotalPdh.CollectAndRead(vals)) return (0, 0, 0, false);
+        _lastCollapsedDiskTick = nowTick;
+        _lastDiskSample = (
+            Math.Clamp(vals[0], 0, 100),
+            Math.Max(0, vals[1]),
+            Math.Max(0, vals[2]),
+            true);
+        return _lastDiskSample;
     }
 
     private long _drivesCheckedTick;
@@ -362,21 +362,15 @@ public sealed class SystemMonitor : IDisposable
     private DiskStat[] SampleDisks()
     {
         EnsureDiskChannelsInit();
-        if (_diskChannels.Length == 0) return Array.Empty<DiskStat>();
+        if (_diskChannels.Length == 0 || _diskChannelsPdh is null) return Array.Empty<DiskStat>();
+        if (!_diskChannelsPdh.CollectAndRead(_diskChannelsBuf)) return Array.Empty<DiskStat>();
         var list = new List<DiskStat>(_diskChannels.Length);
         foreach (var ch in _diskChannels)
         {
-            double a = 0, rd = 0, wr = 0;
-            try
-            {
-                double rawA = ch.Active?.NextValue() ?? 0;
-                double rawR = ch.Read?.NextValue() ?? 0;
-                double rawW = ch.Write?.NextValue() ?? 0;
-                if (double.IsFinite(rawA)) a = Math.Clamp(rawA, 0, 100);
-                if (double.IsFinite(rawR)) rd = Math.Max(0, rawR);
-                if (double.IsFinite(rawW)) wr = Math.Max(0, rawW);
-            }
-            catch { }
+            int idx = ch.BaseCounterIndex;
+            double a = Math.Clamp(_diskChannelsBuf[idx], 0, 100);
+            double rd = Math.Max(0, _diskChannelsBuf[idx + 1]);
+            double wr = Math.Max(0, _diskChannelsBuf[idx + 2]);
             foreach (string driveName in ch.Letters)
             {
                 _driveSpace.TryGetValue(driveName, out var sp);
@@ -391,8 +385,8 @@ public sealed class SystemMonitor : IDisposable
     }
 
     private long _procCheckedTick;
-    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procPrev = new(256);
-    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procNext = new(256);
+    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start, string? ExePath)> _procPrev = new(256);
+    private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start, string? ExePath)> _procNext = new(256);
     private TopProcess[] _topProcesses = Array.Empty<TopProcess>();
     private TopProcess[] _topProcessesByMem = Array.Empty<TopProcess>();
 
@@ -414,8 +408,9 @@ public sealed class SystemMonitor : IDisposable
         {
             if (ws > 200L * 1048576)
                 memCandidates.Add((pid, name, ws / 1048576.0));
-            next[pid] = (name, cpu, start);
-            if (wall > 0.5 && prev.TryGetValue(pid, out var old) && IsSameProcess(old, name, start))
+            bool same = prev.TryGetValue(pid, out var old) && IsSameProcess(old, name, start);
+            next[pid] = (name, cpu, start, same ? old.ExePath : null);
+            if (wall > 0.5 && same)
             {
                 double pct = (cpu - old.Cpu).TotalSeconds / wall / coresN * 100;
                 if (double.IsFinite(pct) && pct >= 0.05)
@@ -467,7 +462,19 @@ public sealed class SystemMonitor : IDisposable
         }
         (_procPrev, _procNext) = (_procNext, _procPrev);
 
-        // 仅对最终入榜的 Top 5 查询可执行文件路径，且走 PROCESS_QUERY_LIMITED_INFORMATION（避免 PROCESS_VM_READ 触发反作弊）
+        string ResolveCachedExePath(int pid)
+        {
+            if (_procPrev.TryGetValue(pid, out var entry))
+            {
+                if (entry.ExePath is not null) return entry.ExePath;
+                string resolved = QueryProcessImagePath(pid);
+                _procPrev[pid] = (entry.Name, entry.Cpu, entry.Start, resolved);
+                return resolved;
+            }
+            return QueryProcessImagePath(pid);
+        }
+
+        // 仅对最终入榜的 Top 5 查询可执行文件路径并按 (pid, start) 缓存，常驻进程每轮零 OpenProcess 系统调用
         _topProcesses = cpuCandidates.Count > 0
             ? cpuCandidates.OrderByDescending(t => t.Pct).Take(5)
                 .Select(t => new TopProcess
@@ -475,7 +482,7 @@ public sealed class SystemMonitor : IDisposable
                     Name = t.Name,
                     CpuPercent = t.Pct,
                     MemoryMB = t.MemMB,
-                    ExePath = QueryProcessImagePath(t.Pid),
+                    ExePath = ResolveCachedExePath(t.Pid),
                 }).ToArray()
             : Array.Empty<TopProcess>();
 
@@ -485,29 +492,14 @@ public sealed class SystemMonitor : IDisposable
                 {
                     Name = t.Name,
                     MemoryMB = t.MemMB,
-                    ExePath = QueryProcessImagePath(t.Pid),
+                    ExePath = ResolveCachedExePath(t.Pid),
                 }).ToArray()
             : Array.Empty<TopProcess>();
     }
 
-    private static string QueryProcessImagePath(int pid)
-    {
-        if (pid <= 0) return "";
-        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, (uint)pid);
-        if (h == IntPtr.Zero) return "";
-        try
-        {
-            var sb = new StringBuilder(512);
-            int size = sb.Capacity;
-            return QueryFullProcessImageNameW(h, 0, sb, ref size) && size > 0
-                ? sb.ToString(0, size)
-                : "";
-        }
-        catch { return ""; }
-        finally { CloseHandle(h); }
-    }
+    private static string QueryProcessImagePath(int pid) => NativeMethods.QueryProcessImagePath(pid);
 
-    private static bool IsSameProcess((string Name, TimeSpan Cpu, DateTime Start) old, string name, DateTime start)
+    private static bool IsSameProcess((string Name, TimeSpan Cpu, DateTime Start, string? ExePath) old, string name, DateTime start)
     {
         if (!old.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return false;
         if (old.Start == DateTime.MinValue || start == DateTime.MinValue) return true;
@@ -521,30 +513,28 @@ public sealed class SystemMonitor : IDisposable
     private double SampleFreqGHz()
     {
         EnsureFreqInit();
-        if (_freqCounter is not null && _baseFreqMHz > 0)
+        if (_freqPdh is not null && _baseFreqMHz > 0)
         {
-            try
+            Span<double> v = stackalloc double[1];
+            if (_freqPdh.CollectAndRead(v) && v[0] is > 0 and <= 1000)
             {
-                float pct = _freqCounter.NextValue();
-                if (float.IsFinite(pct) && pct is > 0 and <= 1000)
-                {
-                    double ghz = pct * _baseFreqMHz / 1000.0 / 100.0;
-                    if (ghz > 0.1) return ghz;
-                }
+                double ghz = v[0] * _baseFreqMHz / 1000.0 / 100.0;
+                if (ghz > 0.1) return ghz;
             }
-            catch { }
         }
-        // 免管理员原生兜底：powrprof CallNtPowerInformation(ProcessorInformation=11)，每逻辑核 24 字节（偏移 +8 为 CurrentMhz）
+        // 免管理员原生兜底：powrprof CallNtPowerInformation(ProcessorInformation=11)，复用缓冲零分配
         try
         {
             int procs = Math.Clamp(Environment.ProcessorCount, 1, 128);
-            byte[] buf = new byte[procs * 24];
-            if (CallNtPowerInformation(11, IntPtr.Zero, 0, buf, (uint)buf.Length) == 0)
+            int needed = procs * 24;
+            if (_powerInfoBuf is null || _powerInfoBuf.Length != needed)
+                _powerInfoBuf = new byte[needed];
+            if (CallNtPowerInformation(11, IntPtr.Zero, 0, _powerInfoBuf, (uint)needed) == 0)
             {
                 uint maxMhz = 0;
                 for (int i = 0; i < procs; i++)
                 {
-                    uint cur = BitConverter.ToUInt32(buf, i * 24 + 8);
+                    uint cur = BitConverter.ToUInt32(_powerInfoBuf, i * 24 + 8);
                     if (cur is >= 100 and <= 9500 && cur > maxMhz) maxMhz = cur;
                 }
                 if (maxMhz > 0) return maxMhz / 1000.0;
@@ -694,30 +684,13 @@ public sealed class SystemMonitor : IDisposable
     private double[]? SampleCores()
     {
         EnsureCoresInit();
-        if (_coreQuery is not null)
-        {
-            int count = Math.Max(1, Environment.ProcessorCount);
-            if (_coreBuf is null || _coreBuf.Length != count) _coreBuf = new double[count];
-            if (_coreQuery.ReadIndexed(_coreBuf, 100))
-            {
-                var copy = new double[count];
-                Array.Copy(_coreBuf, copy, count);
-                return copy;
-            }
-            return null;
-        }
-        if (_coreCounters is null) return null;
-        var legacy = new double[_coreCounters.Length];
-        try
-        {
-            for (int i = 0; i < legacy.Length; i++)
-            {
-                double v = _coreCounters[i]?.NextValue() ?? 0;
-                legacy[i] = double.IsFinite(v) ? Math.Clamp(v, 0, 100) : 0;
-            }
-        }
-        catch { return null; }
-        return legacy;
+        if (_coreQuery is null) return null;
+        int count = Math.Max(1, Environment.ProcessorCount);
+        if (_coreBuf is null || _coreBuf.Length != count) _coreBuf = new double[count];
+        if (!_coreQuery.ReadIndexed(_coreBuf, 100)) return null;
+        var copy = new double[count];
+        Array.Copy(_coreBuf, copy, count);
+        return copy;
     }
 
     private readonly TimesFallback _cpuFallback = new();
@@ -770,8 +743,7 @@ public sealed class SystemMonitor : IDisposable
 
     private static (double used, double total) ReadCommit()
     {
-        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (GlobalMemoryStatusEx(ref m) && m.ullTotalPageFile > 0)
+        if (NativeMethods.TryGetMemoryStatus(out var m) && m.ullTotalPageFile > 0)
             return ((m.ullTotalPageFile - m.ullAvailPageFile) / 1073741824.0,
                     m.ullTotalPageFile / 1073741824.0);
         return (0, 0);
@@ -940,20 +912,6 @@ public sealed class SystemMonitor : IDisposable
     private long _sessionDown, _sessionUp;
     private string _linkType = "";
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SYSTEM_POWER_STATUS
-    {
-        public byte ACLineStatus;
-        public byte BatteryFlag;
-        public byte BatteryLifePercent;
-        public byte SystemStatusFlag;
-        public int BatteryLifeTime;
-        public int BatteryFullLifeTime;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
-
     private static void ReadSystemBattery(out double? percent, out bool charging, out bool onExternalPower)
     {
         percent = null;
@@ -961,48 +919,19 @@ public sealed class SystemMonitor : IDisposable
         onExternalPower = true;
         try
         {
-            if (!GetSystemPowerStatus(out var sps)) return;
-            if (sps.BatteryFlag != 255 && (sps.BatteryFlag & 128) != 0) return;
-            if (sps.BatteryLifePercent <= 100)
+            if (NativeMethods.TryReadSystemBattery(out int pct, out bool chg, out bool online, out _, out _))
             {
-                percent = sps.BatteryLifePercent;
-                onExternalPower = sps.ACLineStatus == 1;
-                charging = (sps.BatteryFlag & 8) != 0 || (onExternalPower && sps.BatteryLifePercent < 99);
+                percent = pct;
+                charging = chg;
+                onExternalPower = online;
             }
         }
         catch { }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MEMORYSTATUSEX
-    {
-        public uint dwLength;
-        public uint dwMemoryLoad;
-        public ulong ullTotalPhys;
-        public ulong ullAvailPhys;
-        public ulong ullTotalPageFile;
-        public ulong ullAvailPageFile;
-        public ulong ullTotalVirtual;
-        public ulong ullAvailVirtual;
-        public ulong ullAvailExtendedVirtual;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
     private static bool GetPhysicalMemory(out ulong total, out ulong avail)
     {
-        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (GlobalMemoryStatusEx(ref m)) { total = m.ullTotalPhys; avail = m.ullAvailPhys; return true; }
+        if (NativeMethods.TryGetMemoryStatus(out var m)) { total = m.ullTotalPhys; avail = m.ullAvailPhys; return true; }
         total = avail = 0; return false;
     }
 
@@ -1126,17 +1055,11 @@ public sealed class SystemMonitor : IDisposable
         {
             SaveTraffic();
             _timer.Dispose();
-            _freqCounter?.Dispose(); _freqCounter = null;
-            _diskActiveCounter?.Dispose(); _diskActiveCounter = null;
-            _diskReadCounter?.Dispose(); _diskReadCounter = null;
-            _diskWriteCounter?.Dispose(); _diskWriteCounter = null;
-            foreach (var ch in _diskChannels) ch?.Dispose();
+            _freqPdh?.Dispose(); _freqPdh = null;
+            _diskTotalPdh?.Dispose(); _diskTotalPdh = null;
+            _diskChannelsPdh?.Dispose(); _diskChannelsPdh = null;
             _diskChannels = Array.Empty<DiskChannel>();
-            if (_coreCounters is not null)
-            {
-                foreach (var c in _coreCounters) { try { c?.Dispose(); } catch { } }
-                _coreCounters = null;
-            }
+            _diskChannelsBuf = Array.Empty<double>();
             _coreQuery?.Dispose(); _coreQuery = null;
             _gpuCache?.Dispose(); _gpuCache = null;
         }

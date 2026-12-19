@@ -201,7 +201,6 @@ public sealed class ModuleSettingsWindow : Window
         {
             case IslandCanvas c:
                 c.BodyRect = new Rect(0, 0, Math.Max(1, c.Width), Math.Max(1, c.Height));
-                c.NeckStrength = 0;
                 c.Snapshot = snap;
                 c.Thermal = thermal;
                 break;

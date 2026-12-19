@@ -1572,6 +1572,7 @@ public sealed class IslandWindow : Window
             _peripheralAlerts.Reset();
             return;
         }
+        if (_expanded) return;
         foreach (var device in devices)
         {
             if (device.Kind == "内置") continue;   // 本机电池由 OnSnapshot 的 AlertEvaluator 负责
@@ -1582,7 +1583,7 @@ public sealed class IslandWindow : Window
             if (level == PeripheralAlertLevel.None) continue;
             var alertEv = new AlertEvent(AlertKind.LowBattery, device.Percent, DateTime.UtcNow, device.Name);
             RecordMcpAlert(McpStateStore.FromAlert(alertEv, _settings.BatteryAlertThreshold, _lastMonitorSnapshot?.TopProcesses), _lastMonitorSnapshot);
-            if (!_expanded) ShowAlertBadge(alertEv);
+            ShowAlertBadge(alertEv);
             Console.Error.WriteLine($"[alert] peripheral {device.Name} = {device.Percent}% ({level})");
         }
     }
@@ -1609,6 +1610,9 @@ public sealed class IslandWindow : Window
     private void CheckAlerts(MonitorSnapshot s)
     {
         _lastMonitorSnapshot = s;
+        // 展开态不推进冷却计时，否则命中会被静默吞掉且收起后 5 分钟内不再补弹。
+        if (_expanded) return;
+
         var ev = _alertEvaluator.Evaluate(
             cpuTemp: s.CpuTemp,
             gpuTemp: s.GpuTemp,
@@ -1623,7 +1627,6 @@ public sealed class IslandWindow : Window
 
         bool isTemp = ev.Kind == AlertKind.HighTemperature;
         RecordMcpAlert(McpStateStore.FromAlert(ev, isTemp ? _settings.TempAlertThreshold : _settings.BatteryAlertThreshold, s.TopProcesses), s);
-        if (_expanded) return;
         ShowAlertBadge(ev);
         Console.Error.WriteLine($"[alert] {ev.Kind} = {AlertEvaluator.FormatValue(ev.Kind, ev.Value)}（阈值判定命中）");
     }
@@ -1746,7 +1749,8 @@ public sealed class IslandWindow : Window
                 finally { System.Threading.Volatile.Write(ref _pluginPolling, 0); }
             });
         }
-        bool springMoving = !_bodyW.AtRest || !_bodyH.AtRest;
+        bool glassMoving = _canvas.StepGlassAnimations(dt);
+        bool springMoving = !_bodyW.AtRest || !_bodyH.AtRest || glassMoving;
         bool pet = !_expanded && _canvas.View == "pet";
         bool petActive = pet && _canvas.Pet.IsActiveAnimation(_canvas.LookPoint, _canvas.PointerNear);
         bool mediaLive = ((_expanded && _canvas.Page == "media") || (!_expanded && _canvas.View == "media"))
@@ -1952,6 +1956,7 @@ public sealed class IslandWindow : Window
             _canvas.DecorNotch = st.DecorNotch;
             _canvas.DecorLetters = st.DecorLetters;
             _canvas.ComboNumericHero = st.ComboNumericHero;
+            _canvas.GlassReflection = st.GlassReflection;
             _clipRetention = st.ClipboardRetention;
             _canvas.Pet.Style = st.PetStyle;
             _canvas.Pet.ColorTheme = st.PetColor;
@@ -2946,6 +2951,7 @@ public sealed class IslandWindow : Window
                 SetDecorNotch = on => { _canvas.DecorNotch = on; UpdateSetting(s => s.DecorNotch = on); RefreshCollapsedWidth(); },
                 SetDecorLetters = on => { _canvas.DecorLetters = on; UpdateSetting(s => s.DecorLetters = on); },
                 SetComboNumericHero = on => { _canvas.ComboNumericHero = on; UpdateSetting(s => s.ComboNumericHero = on); RefreshCollapsedWidth(); },
+                SetGlassReflection = m => { string norm = LiquidGlassStyle.Normalize(m); _canvas.GlassReflection = norm; UpdateSetting(s => s.GlassReflection = norm); },
                 SetClipRetention = r =>
                 {
                     _clipRetention = r;
@@ -3003,6 +3009,7 @@ public sealed class IslandWindow : Window
                     _settings.DecorNotch = false;
                     _settings.DecorLetters = true;
                     _settings.ComboNumericHero = true;
+                    _settings.GlassReflection = "soft";
                     _settings.AutoCloseBuiltin = false;
                     _settings.TempAlertEnabled = true;
                     _settings.TempAlertThreshold = 90;

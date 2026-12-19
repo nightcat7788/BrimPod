@@ -27,18 +27,7 @@ public static class DeviceBattery
         {
             string? tool = Locate("island-devices");
             if (tool is null) return list;
-            var psi = new ProcessStartInfo(tool)
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            };
-            using var p = Process.Start(psi);
-            if (p is null) return list;
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { /* 失败降级：保留默认值/上次值 */ } try { p.WaitForExit(300); } catch { } }
-            string text = outTask.Wait(500) ? outTask.Result : "";
-            errTask.Wait(100);
+            string text = Island.Core.Monitoring.ProcessRunner.Run(tool, "", timeoutMs: 4000).Output;
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 var f = line.Split('\t');

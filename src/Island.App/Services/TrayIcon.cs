@@ -84,6 +84,17 @@ public sealed class TrayIcon : IDisposable
                 IntPtr h = LoadImage(IntPtr.Zero, path, 1 /*IMAGE_ICON*/, 0, 0, 0x10 | 0x40);
                 if (h != IntPtr.Zero) return h;
             }
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe) && System.IO.File.Exists(exe)
+                && ExtractIconEx(exe, 0, out IntPtr large, out IntPtr small, 1) > 0)
+            {
+                if (small != IntPtr.Zero)
+                {
+                    if (large != IntPtr.Zero) DestroyIcon(large);
+                    return small;
+                }
+                if (large != IntPtr.Zero) return large;
+            }
         }
         catch { }
         return null;
@@ -190,8 +201,10 @@ public sealed class TrayIcon : IDisposable
     private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType,
         int cxDesired, int cyDesired, uint fuLoad);
 
-    [DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconEx(string lpszFile, int nIconIndex, out IntPtr phiconLarge, out IntPtr phiconSmall, uint nIcons);
+
+    private static bool DestroyIcon(IntPtr hIcon) => Island.Native.NativeMethods.DestroyIcon(hIcon);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);

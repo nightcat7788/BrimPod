@@ -55,6 +55,8 @@ public sealed class Settings : IDisposable
     public bool DecorNotch { get; set; } = false; // 双端默认纯圆角悬浮胶囊（与 Mac 实机截图一致）
     public bool DecorLetters { get; set; } = true;
     public bool ComboNumericHero { get; set; } = true;
+    /// <summary>液态玻璃光学反光档位：soft（默认自然融合）/ subtle（低调微光）/ crystal（晶莹通透）/ off（经典纯色）。</summary>
+    public string GlassReflection { get; set; } = "soft";
     public string ClipboardRetention { get; set; } = "session";
     public bool AutoCycleViews { get; set; } = true;
     /// <summary>小形象展示时长（秒，自动轮换模式下生效，范围 3–300）。</summary>
@@ -107,6 +109,8 @@ public sealed class Settings : IDisposable
     public static readonly string[] PetColorValues =
         { "vivid", "accent", "sakura", "ice", "mint", "amber", "violet", "coral", "white" };
 
+    public static readonly string[] GlassReflectionValues = { "soft", "subtle", "crystal", "off" };
+
     public static readonly string[] ClipboardHistoryRetentionValues = { "session", "1d", "7d", "30d" };
 
     public static readonly string[] EdgeValues = { "top", "bottom", "left", "right" };
@@ -134,6 +138,7 @@ public sealed class Settings : IDisposable
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
         if (!PetStyleValues.Contains(PetStyle)) PetStyle = "classic";
         if (!PetColorValues.Contains(PetColor)) PetColor = "vivid";
+        if (!GlassReflectionValues.Contains(GlassReflection)) GlassReflection = "soft";
         Language = Island.Core.Monitoring.I18n.NormalizeSettingCode(Language);
     }
 
@@ -300,6 +305,8 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(DecorNotch), out bool decorNotch)) DecorNotch = decorNotch;
         if (TryReadField(root, nameof(DecorLetters), out bool decorLetters)) DecorLetters = decorLetters;
         if (TryReadField(root, nameof(ComboNumericHero), out bool comboNumericHero)) ComboNumericHero = comboNumericHero;
+        if (TryReadField(root, nameof(GlassReflection), out string glassRefl)
+            && GlassReflectionValues.Contains(glassRefl)) GlassReflection = glassRefl;
         if (TryReadField(root, nameof(ClipboardRetention), out string clipRetention)
             && ClipboardHistoryRetentionValues.Contains(clipRetention)) ClipboardRetention = clipRetention;
         if (TryReadField(root, nameof(CapsuleDefaultV3), out bool capV3)) CapsuleDefaultV3 = capV3;

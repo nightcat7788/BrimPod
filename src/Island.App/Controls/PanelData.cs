@@ -225,14 +225,10 @@ public sealed class PanelData : INotifyPropertyChanged
     public bool HasFiles { get => _hasFiles; set => Set(ref _hasFiles, value); }
 
     // ---------- 控制页 ----------
-    private string _brightness = "--", _wlan = "--", _wlanAdapter = "--", _bt = "--";
-    public string Brightness { get => _brightness; set => Set(ref _brightness, value); }
+    private string _wlan = "--", _wlanAdapter = "--", _bt = "--";
     public string WlanState { get => _wlan; set => Set(ref _wlan, value); }
     public string WlanAdapterState { get => _wlanAdapter; set => Set(ref _wlanAdapter, value); }
     public string BtState { get => _bt; set => Set(ref _bt, value); }
-
-    private double _brightnessValue;
-    public double BrightnessValue { get => _brightnessValue; set => Set(ref _brightnessValue, value); }
 
     private double _volumeValue;
     public double VolumeValue { get => _volumeValue; set => Set(ref _volumeValue, value); }
@@ -264,8 +260,6 @@ public sealed class PanelData : INotifyPropertyChanged
     public Action<bool>? OnSetClickThrough;
     public void ApplyClickThrough(bool on) { ClickThrough = on; OnSetClickThrough?.Invoke(on); }
 
-    public System.Windows.Input.ICommand BrightnessUp { get; private set; } = null!;
-    public System.Windows.Input.ICommand BrightnessDown { get; private set; } = null!;
     public System.Windows.Input.ICommand ToggleWlan { get; private set; } = null!;
     public System.Windows.Input.ICommand ToggleBt { get; private set; } = null!;
     public System.Windows.Input.ICommand OpenBtSettings { get; private set; } = null!;
@@ -274,22 +268,17 @@ public sealed class PanelData : INotifyPropertyChanged
     public System.Windows.Input.ICommand OpenSettingsCommand { get; private set; } = null!;
 
     public void BindControls(
-        System.Windows.Input.ICommand brightUp, System.Windows.Input.ICommand brightDown,
         System.Windows.Input.ICommand wlan, System.Windows.Input.ICommand bt,
         System.Windows.Input.ICommand btSettings,
         System.Windows.Input.ICommand lockCmd, System.Windows.Input.ICommand sleepCmd,
         System.Windows.Input.ICommand openSettings)
     {
-        BrightnessUp = brightUp; BrightnessDown = brightDown;
         ToggleWlan = wlan; ToggleBt = bt; OpenBtSettings = btSettings;
         LockCommand = lockCmd; SleepCommand = sleepCmd; OpenSettingsCommand = openSettings;
     }
 
     public void UpdateControls()
     {
-        var b = ControlService.GetBrightness();
-        Brightness = b is null ? Island.Core.Monitoring.I18n.Pick("不支持", "Unsupported", "非対応", "不支援") : $"{b}%";
-        if (b is { } v) BrightnessValue = v / 100.0;
         UpdateWlan();
         BtState = ControlService.BluetoothEnabled
             ? Island.Core.Monitoring.I18n.Pick("蓝牙服务运行中", "Bluetooth Active", "Bluetooth 稼働中", "藍牙服務執行中")

@@ -44,9 +44,10 @@ public sealed class AiQuotaEngine : IDisposable
 
     private readonly ISecretStore _secrets;
     private readonly IReadOnlySqliteRunner? _sqlite;
-    private readonly HttpClient _http;
+    private HttpClient? _http;
     private readonly bool _ownsHttp;
     private readonly string _cacheDir;
+    private int _pricingCacheLoaded;
     private readonly SessionFileCache _fileCache = new();
     private readonly RateLimitBackoff _backoff = new();
     private readonly object _gate = new();
@@ -83,24 +84,40 @@ public sealed class AiQuotaEngine : IDisposable
         }
         else
         {
-            var handler = new SocketsHttpHandler
-            {
-                // 禁止自动跟随 301/302/307 跳转：防止服务端重定向绕过 IsAllowedUrl 的 HTTPS 检查，或将手动附加的 Cookie/自定义头带到第三方站点
-                AllowAutoRedirect = false,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-            };
-            _http = new HttpClient(handler)
-            {
-                Timeout = HttpTimeout,
-                MaxResponseContentBufferSize = 8 * 1024 * 1024,
-            };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{CoreVersionString}");
             _ownsHttp = true;
         }
+    }
 
-        // 后台加载上次缓存的 OpenRouter 模型单价表（约 1MB JSON，原来在岛体窗口构造时同步解析，拖慢启动）
+    private HttpClient GetHttpClient()
+    {
+        var existing = Volatile.Read(ref _http);
+        if (existing is not null) return existing;
+        var handler = new SocketsHttpHandler
+        {
+            // 禁止自动跟随 301/302/307 跳转：防止服务端重定向绕过 IsAllowedUrl 的 HTTPS 检查，或将手动附加的 Cookie/自定义头带到第三方站点
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        };
+        var created = new HttpClient(handler)
+        {
+            Timeout = HttpTimeout,
+            MaxResponseContentBufferSize = 8 * 1024 * 1024,
+        };
+        created.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{CoreVersionString}");
+        var prev = Interlocked.CompareExchange(ref _http, created, null);
+        if (prev is not null)
+        {
+            created.Dispose();
+            return prev;
+        }
+        return created;
+    }
+
+    private void EnsurePricingCacheLoaded()
+    {
+        if (Interlocked.Exchange(ref _pricingCacheLoaded, 1) != 0) return;
         string pricesPath = Path.Combine(_cacheDir, "model-prices.json");
-        _ = Task.Run(() => Pricing.TryLoadCacheFile(pricesPath, out _));
+        Pricing.TryLoadCacheFile(pricesPath, out _);
     }
 
     public IReadOnlyList<QuotaColumnSnapshot> GetSnapshots()
@@ -191,7 +208,8 @@ public sealed class AiQuotaEngine : IDisposable
             if (!manual && (nowUtc - _lastRefreshUtc) < MinRefreshCooldown)
                 return;
 
-            // 懒同步每日一次 OpenRouter 公开模型价格表（不阻塞本次刷新）
+            // 按需首次加载本地 950KB 单价缓存（避免未查看 AI 额度时在冷启动期无条件抢占 CPU 与 GC），再懒同步每日价格表
+            EnsurePricingCacheLoaded();
             MaybeSyncPricingCatalogInBackground(nowUtc);
 
             // 标记加载态
@@ -1361,7 +1379,7 @@ public sealed class AiQuotaEngine : IDisposable
         if (req.RequestUri is null || !QuotaSecurityGuard.IsAllowedUrl(req.RequestUri.ToString()))
             throw new InvalidOperationException("拒绝发送非 HTTPS 请求");
 
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await GetHttpClient().SendAsync(req, ct).ConfigureAwait(false);
         TimeSpan? retryAfter = null;
         if (resp.StatusCode == HttpStatusCode.TooManyRequests && resp.Headers.TryGetValues("Retry-After", out var vals))
             retryAfter = RateLimitBackoff.ParseRetryAfterHeader(vals.FirstOrDefault(), DateTimeOffset.UtcNow);
@@ -1724,6 +1742,6 @@ public sealed class AiQuotaEngine : IDisposable
 
     public void Dispose()
     {
-        if (_ownsHttp) _http.Dispose();
+        if (_ownsHttp) Volatile.Read(ref _http)?.Dispose();
     }
 }

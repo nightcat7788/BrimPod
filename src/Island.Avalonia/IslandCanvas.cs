@@ -197,6 +197,37 @@ public sealed partial class IslandCanvas : Control
     // ---- 收起态装饰（参考 Vibe Island 刘海岛造型，逐项可开关；所有收起态视图共用）----
     private bool _decorLetters = true; public bool DecorLetters { get => _decorLetters; set { if (_decorLetters != value) Dirty = true; _decorLetters = value; } }
     private bool _decorNotch = true;   public bool DecorNotch   { get => _decorNotch;   set { if (_decorNotch != value) Dirty = true; _decorNotch = value; } }
+    private string _glassReflection = LiquidGlassStyle.Soft;
+    public string GlassReflection
+    {
+        get => _glassReflection;
+        set { string norm = LiquidGlassStyle.Normalize(value); if (_glassReflection != norm) Dirty = true; _glassReflection = norm; }
+    }
+    private readonly GlassTabRail _macTabRail = new();
+    private string _macLastTabPage = "";
+    private readonly GlassPress[] _macMediaPress = { new(), new(), new() };
+
+    /// <summary>推进 macOS 展开态液态滑块与播控按压回弹弹簧；返回 true 表示仍在运动需保持高刷帧率。</summary>
+    public bool StepGlassAnimations(double dt)
+    {
+        bool reduced = _glassReflection == LiquidGlassStyle.Off || _palette.SquareCorners;
+        bool moving = false;
+        if (!_macTabRail.AtRest)
+        {
+            _macTabRail.Step(dt, reduced);
+            moving = moving || !_macTabRail.AtRest;
+        }
+        for (int i = 0; i < _macMediaPress.Length; i++)
+        {
+            if (!_macMediaPress[i].AtRest)
+            {
+                _macMediaPress[i].Step(dt, reduced);
+                moving = moving || !_macMediaPress[i].AtRest;
+            }
+        }
+        if (moving) Dirty = true;
+        return moving;
+    }
     /// <summary>信息胶囊样式：true=数字主角（第五十四轮新版），false=经典版（时间与读数同级）。</summary>
     private bool _comboNumericHero = true; public bool ComboNumericHero { get => _comboNumericHero; set { if (_comboNumericHero != value) Dirty = true; _comboNumericHero = value; } }
     // 注：第五十七轮已移除「左侧彩色状态环」与「右侧彩色柱状指示」，
@@ -262,10 +293,19 @@ public sealed partial class IslandCanvas : Control
                 return true;
             }
         }
-        if (_mediaPrevBtn.Contains(pos)) { MediaPrevClicked?.Invoke(); return true; }
-        if (_mediaPlayBtn.Contains(pos)) { MediaPlayPauseClicked?.Invoke(); return true; }
-        if (_mediaNextBtn.Contains(pos)) { MediaNextClicked?.Invoke(); return true; }
+        if (_mediaPrevBtn.Contains(pos)) { TriggerMacMediaTap(0); MediaPrevClicked?.Invoke(); return true; }
+        if (_mediaPlayBtn.Contains(pos)) { TriggerMacMediaTap(1); MediaPlayPauseClicked?.Invoke(); return true; }
+        if (_mediaNextBtn.Contains(pos)) { TriggerMacMediaTap(2); MediaNextClicked?.Invoke(); return true; }
         return false;
+    }
+
+    private void TriggerMacMediaTap(int idx)
+    {
+        bool reduced = _glassReflection == LiquidGlassStyle.Off || _palette.SquareCorners;
+        if (reduced || (uint)idx >= (uint)_macMediaPress.Length) return;
+        _macMediaPress[idx].Touch(false);
+        _macMediaPress[idx].Lift(wasQuickTap: true, reducedMotion: false);
+        MarkDirty();
     }
 
     /// <summary>展开面板的页切换（监控/剪贴板/屏幕）——宿主据此决定采样需求。</summary>
@@ -545,13 +585,10 @@ public sealed partial class IslandCanvas : Control
         }
         else
         {
-            double corner = r.Height / 2;
-            // 胶囊背景用不透明：避免后方窗口/桌面图标透过半透明底，干扰图标+读数的辨识
-            dc.DrawRectangle(RenderKit.Faint(pal.Surface, 1.0), RenderKit.PenOf(pal.Rim, 1, 0.45),
-                new RoundedRect(r, corner));
-            // 玻璃质感：**单层**极淡高光，只压顶部 1/3。
-            dc.DrawRectangle(RenderKit.Faint(Colors.White, 0.035), null,
-                new RoundedRect(SafeRect(r.X + 1, r.Y + 1, r.Width - 2, r.Height * 0.34), corner - 1));
+            double corner = pal.SquareCorners ? Math.Min(3, r.Height / 2) : r.Height / 2;
+            double glassGain = LiquidGlassStyle.GainOf(_glassReflection, pal.SquareCorners);
+            // 胶囊背景保持不透明以保证读数高对比度，边缘与表层叠加 145° 分层液态玻璃折光
+            RenderKit.DrawGlassLens(dc, r, corner, pal, pal.Surface, 1.0, pal.Accent, glassGain, rimThickness: 1.05);
         }
 
         // 第五十七轮：左右装饰带（左状态环 / 右彩柱）已移除，胶囊内容直接占满整个区域。
@@ -919,33 +956,73 @@ public sealed partial class IslandCanvas : Control
         double openP = Math.Clamp((r.Width - 220.0) / 340.0, 0.0, 1.0);
         double cardAlpha = openP >= 0.99 ? 1.0 : Island.Core.Monitoring.MotionCoupling.CardOpacity(openP);
         double contentAlpha = openP >= 0.99 ? 1.0 : Island.Core.Monitoring.MotionCoupling.ContentOpacity(openP);
-        // 与收起态一致用完全不透明背景：0.96 会让后方窗口文字透过面板形成重影
-        dc.DrawRectangle(RenderKit.Faint(pal.Surface, cardAlpha), RenderKit.PenOf(pal.Rim, 1, 0.45 * cardAlpha),
-            new RoundedRect(r, 20));
+        double glassGain = LiquidGlassStyle.GainOf(_glassReflection, pal.SquareCorners);
+        // 与收起态一致用完全不透明背景：0.96 会让后方窗口文字透过面板形成重影；边缘叠加 145° 液态玻璃双峰折光
+        RenderKit.DrawGlassLens(dc, r, pal.SquareCorners ? 3 : 20, pal, pal.Surface, cardAlpha, pal.Accent, glassGain * cardAlpha, rimThickness: 1.05);
         if (contentAlpha < 0.03) return;
         using var contentOpacity = contentAlpha < 0.99 ? dc.PushOpacity(contentAlpha) : default(DrawingContext.PushedState?);
 
-        // ---- 顶部工具栏：图标 + 文字页签（参考图顶栏）+ 右侧时间 ----
+        // ---- 顶部工具栏：连续液态玻璃选中滑块 + 图标/文字页签 + 右侧时间 ----
         double tabX = r.X + 20, tabY = r.Y + 14;
-        void Tab(string label, string page, Glyph icon, ref Rect rect)
+        Rect activeTabRect = default;
+        int tabCount = 0;
+        double firstTabLeft = tabX - 7, lastTabRight = tabX;
+        (FormattedText Text, string PageId, Glyph Icon, double X, Color IconColor)[] tabDraws =
+            new (FormattedText, string, Glyph, double, Color)[6];
+
+        void MeasureTab(string label, string page, Glyph icon, ref Rect rect)
         {
             bool active = Page == page;
             var t = RenderKit.Text(label, 12, active ? pal.Text : pal.TextDim, active);
             Color ic = active ? pal.Accent : pal.TextDim;
             const double iconW = 14;
             rect = SafeRect(tabX - 7, tabY - 5, iconW + 5 + t.WidthIncludingTrailingWhitespace + 14, t.Height + 10);
-            if (active)
-                dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.20), null, new RoundedRect(rect, 8));
-            DrawIcon(dc, icon, tabX, tabY, ic, 1.0);
-            dc.DrawText(t, new Point(tabX + iconW + 5, tabY));
+            if (active) activeTabRect = rect;
+            lastTabRight = rect.Right;
+            tabDraws[tabCount++] = (t, page, icon, tabX, ic);
             tabX += rect.Width + 6;
         }
-        Tab("监控", "monitor", Glyph.Spark, ref _tabMonitor);
-        Tab("额度", "quota", Glyph.Spark, ref _tabQuota);
-        Tab("媒体", "media", Glyph.Speaker, ref _tabMedia);
-        Tab("剪贴板", "clips", Glyph.ClipBox, ref _tabClips);
-        if (OperatingSystem.IsMacOS()) Tab("屏幕", "screens", Glyph.SunLine, ref _tabScreens);
-        if (OperatingSystem.IsMacOS()) Tab("设备", "devices", Glyph.Battery, ref _tabDevices);
+        MeasureTab("监控", "monitor", Glyph.Spark, ref _tabMonitor);
+        MeasureTab("额度", "quota", Glyph.Spark, ref _tabQuota);
+        MeasureTab("媒体", "media", Glyph.Speaker, ref _tabMedia);
+        MeasureTab("剪贴板", "clips", Glyph.ClipBox, ref _tabClips);
+        if (OperatingSystem.IsMacOS()) MeasureTab("屏幕", "screens", Glyph.SunLine, ref _tabScreens);
+        if (OperatingSystem.IsMacOS()) MeasureTab("设备", "devices", Glyph.Battery, ref _tabDevices);
+
+        if (activeTabRect.Width > 1)
+        {
+            double avgStride = Math.Max(36.0, (lastTabRight - firstTabLeft) / Math.Max(1, tabCount));
+            double targetCx = activeTabRect.X + activeTabRect.Width * 0.5;
+            bool reduced = glassGain <= 0.02;
+            if (!_macTabRail.IsInitialized || reduced)
+            {
+                _macTabRail.SnapTo(targetCx, activeTabRect.Width, avgStride);
+                _macLastTabPage = Page;
+            }
+            else if (_macLastTabPage != Page)
+            {
+                _macLastTabPage = Page;
+                _macTabRail.GlideTo(targetCx, activeTabRect.Width, avgStride, reducedMotion: false);
+                Dirtied?.Invoke();
+            }
+            var tg = _macTabRail.Geometry(reduced);
+            double pw = Math.Max(12, tg.Width * tg.ScaleX);
+            double ph = Math.Max(10, activeTabRect.Height * tg.ScaleY);
+            var pillRect = SafeRect(tg.CenterX - pw * 0.5, activeTabRect.Y + (activeTabRect.Height - ph) * 0.5, pw, ph);
+            if (glassGain <= 0.02)
+                dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.20), null, new RoundedRect(pillRect, 8));
+            else
+                RenderKit.DrawGlassLens(dc, pillRect, Math.Min(8, ph * 0.5), pal, pal.Accent,
+                    (pal.IsDark ? 0.22 : 0.16) + 0.06 * tg.Pressure, pal.Accent, glassGain,
+                    pressure: 0.22 + 0.78 * tg.Pressure, rimThickness: 0.95);
+        }
+
+        for (int i = 0; i < tabCount; i++)
+        {
+            var td = tabDraws[i];
+            DrawIcon(dc, td.Icon, td.X, tabY, td.IconColor, 1.0);
+            dc.DrawText(td.Text, new Point(td.X + 19, tabY));
+        }
 
         // 顶栏右侧：实时时间 + 设置中心齿轮按钮（对齐 Windows 版顶栏交互）
         var gearTxt = RenderKit.Text("⚙", 13, pal.TextDim);
@@ -1148,12 +1225,19 @@ public sealed partial class IslandCanvas : Control
             }
         }
 
-        // 可点击拖动播放进度条 + 时间戳
+        // 可点击拖动播放进度条 + 液态玻璃滑块 + 时间戳
+        double mediaGlassGain = LiquidGlassStyle.GainOf(_glassReflection, pal.SquareCorners);
         double frac = m.DurationSeconds > 1 ? Math.Clamp(m.PositionSeconds / m.DurationSeconds, 0, 1) : 0;
         _mediaSeekRect = SafeRect(tx, seekY, tw, 4.5);
         dc.DrawRectangle(RenderKit.BrushOf(pal.Track), null, new RoundedRect(_mediaSeekRect, 2.2));
         if (frac > 0.005)
             dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(SafeRect(tx, seekY, Math.Max(4, tw * frac), 4.5), 2.2));
+        if (m.DurationSeconds > 1 && mediaGlassGain > 0.02)
+        {
+            double thumbX = tx + tw * frac;
+            var thumbBox = SafeRect(thumbX - 6.5, seekY - 2.25, 13, 9);
+            RenderKit.DrawGlassLens(dc, thumbBox, 4.5, pal, Colors.White, pal.IsDark ? 0.30 : 0.65, pal.Accent, mediaGlassGain, rimThickness: 1.0);
+        }
         static string FmtSec(double s)
         {
             if (!double.IsFinite(s) || s < 0) s = 0;
@@ -1165,22 +1249,39 @@ public sealed partial class IslandCanvas : Control
         dc.DrawText(pFt, new Point(tx, seekY + 6));
         dc.DrawText(dFt, new Point(tx + tw - dFt.WidthIncludingTrailingWhitespace, seekY + 6));
 
-        // 播放控制按钮：上一曲 / 播放暂停 / 下一曲
-        Rect MediaBtn(double bx, double by, double bw, double bh, string glyph, bool primary)
+        // 播放控制按钮：上一曲 / 播放暂停 / 下一曲（液态玻璃弹性鼓起镜片）
+        Rect MediaBtn(int idx, double bx, double by, double bw, double bh, string glyph, bool primary)
         {
-            var box = SafeRect(bx, by, bw, bh);
+            var hitBox = SafeRect(bx, by, bw, bh);
+            var g = _macMediaPress[idx].Geometry(primary, mediaGlassGain <= 0.02);
+            double dw = bw * g.ScaleX, dh = bh * g.ScaleY;
+            var drawBox = SafeRect(bx + (bw - dw) * 0.5, by + (bh - dh) * 0.5, dw, dh);
             if (primary)
-                dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.20), null, new RoundedRect(SafeRect(bx - 3, by - 3, bw + 6, bh + 6), (bh + 6) / 2));
-            dc.DrawRectangle(primary ? RenderKit.BrushOf(pal.Accent) : RenderKit.Faint(pal.Surface, pal.IsDark ? 0.72 : 0.95),
-                primary ? null : RenderKit.PenOf(pal.Rim, 0.9, 0.6), new RoundedRect(box, bh / 2));
-            var gt = RenderKit.Text(glyph, primary ? 13.5 : 11.5, primary ? Colors.White : pal.Text, true);
-            dc.DrawText(gt, new Point(bx + (bw - gt.WidthIncludingTrailingWhitespace) / 2, by + (bh - gt.Height) / 2));
-            return box;
+                dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.20 + 0.10 * g.Pressure), null,
+                    new RoundedRect(SafeRect(drawBox.X - 3, drawBox.Y - 3, drawBox.Width + 6, drawBox.Height + 6), (drawBox.Height + 6) / 2));
+            if (mediaGlassGain > 0.02)
+            {
+                RenderKit.DrawGlassLens(dc, drawBox, drawBox.Height / 2, pal,
+                    primary ? pal.Accent : pal.Surface,
+                    primary ? 0.88 : (pal.IsDark ? 0.76 : 0.92),
+                    primary ? Colors.White : pal.Accent,
+                    primary ? Math.Min(1.15, mediaGlassGain * 1.2) : mediaGlassGain,
+                    pressure: (primary ? 0.20 : 0.05) + 0.80 * g.Pressure,
+                    rimThickness: primary ? 1.15 : 0.95);
+            }
+            else
+            {
+                dc.DrawRectangle(primary ? RenderKit.BrushOf(pal.Accent) : RenderKit.Faint(pal.Surface, pal.IsDark ? 0.72 : 0.95),
+                    primary ? null : RenderKit.PenOf(pal.Rim, 0.9, 0.6), new RoundedRect(drawBox, drawBox.Height / 2));
+            }
+            var gt = RenderKit.Text(glyph, (primary ? 13.5 : 11.5) * g.GlyphScale, primary ? Colors.White : pal.Text, true);
+            dc.DrawText(gt, new Point(drawBox.X + (drawBox.Width - gt.WidthIncludingTrailingWhitespace) / 2, drawBox.Y + (drawBox.Height - gt.Height) / 2));
+            return hitBox;
         }
         double midBtnX = tx + tw / 2;
-        _mediaPrevBtn = MediaBtn(midBtnX - 74, ctrlY + 2, 34, 30, "⏮", false);
-        _mediaPlayBtn = MediaBtn(midBtnX - 22, ctrlY, 44, 34, m.IsPlaying ? "⏸" : "▶", true);
-        _mediaNextBtn = MediaBtn(midBtnX + 40, ctrlY + 2, 34, 30, "⏭", false);
+        _mediaPrevBtn = MediaBtn(0, midBtnX - 74, ctrlY + 2, 34, 30, "⏮", false);
+        _mediaPlayBtn = MediaBtn(1, midBtnX - 22, ctrlY, 44, 34, m.IsPlaying ? "⏸" : "▶", true);
+        _mediaNextBtn = MediaBtn(2, midBtnX + 40, ctrlY + 2, 34, 30, "⏭", false);
     }
 
     /// <summary>

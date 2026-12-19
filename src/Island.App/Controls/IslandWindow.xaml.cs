@@ -58,13 +58,12 @@ public partial class IslandWindow : Window
     private readonly DispatcherTimer _islandSwitchTimer;
     private readonly DispatcherTimer _displayFollowTimer;
     private readonly DispatcherTimer _selfTrimTimer;
-    private DispatcherTimer? _startupWarmupTimer;
+    private bool _weatherPrimed;
 
-    // 弹簧：折叠宽度/高度、展开进度、液桥强度/拉伸、水滴、挤压
+    // 弹簧：折叠宽度/高度、展开进度、液桥拉伸、水滴、挤压
     private readonly Spring _bodyW = new(180, 260, 0.82);
     private readonly Spring _bodyH = new(44, 300, 0.8);
     private readonly Spring _open = new(0, 220, 0.85, 0.001);
-    private readonly Spring _neckStrength = new(1, 260, 1.0, 0.01);
     private readonly Spring _neckStretch = new(0, 200, 0.9, 0.01);
     private readonly Spring _drip = new(0, 180, 0.75, 0.05);
     private readonly Spring _squash = new(1, 240, 0.6, 0.001);
@@ -97,8 +96,11 @@ public partial class IslandWindow : Window
     private bool _dockMoving;
     private Point _dockGrabOffset;
     private IntPtr _targetMonitor;
-    private double _winLeftDip, _winTopDip, _winWidthDip = 320, _winHeightDip = 120;
-    private DispatcherTimer? _primeTimer;
+    private double _winLeftDip, _winTopDip, _winWidthDip = 180, _winHeightDip = 56;
+    private ExpandedPanel? _expandedPanel;
+    private int _selectedPageIndex;
+    private Dictionary<string, Services.ControlService.DisplayPref> _cachedDisplayPrefs = new(StringComparer.Ordinal);
+    private bool _panelWarmupScheduled;
     private long _mcpSaveSeq;
     private DateTime _pointerEnterSince = DateTime.MinValue;
     private DateTime _pointerLeftSince = DateTime.MinValue;
@@ -135,31 +137,9 @@ public partial class IslandWindow : Window
         // 拖拽捕获丢失（Esc / Alt-Tab / 右键菜单）要复位拖拽态，否则岛体永久压扁
         islandCanvas.LostMouseCapture += OnLostMouseCapture;
 
-        expandedPanel.CloseRequested += () => SetExpanded(false);   // 顶栏 ✕
-        expandedPanel.SettingsRequested += () => OpenSettingsRequested?.Invoke(); // 顶栏 ⚙
-        expandedPanel.AiQuotaSettingsRequested += () => OpenSettingsPageRequested?.Invoke("aiquota"); // 额度页「配置」直达 AI 额度设置
-        expandedPanel.PageSelected += idx =>
-        {
-            _settings.LastPage = PageNameFromIndex(idx);
-            _settings.RequestSave();
-        };
-        expandedPanel.LoadDisplayPreferences(_settings.DisplayPreferences);
-        expandedPanel.DisplayPreferencesChanged += json =>
-        {
-            _settings.DisplayPreferences = json;
-            _settings.RequestSave();
-            UpdateDisplayFollowTimer();
-        };
-        expandedPanel.MediaView.OnPrev = () => _media.PreviousTrack();
-        expandedPanel.MediaView.OnPlayPause = () => _media.TogglePlayPause();
-        expandedPanel.MediaView.OnNext = () => _media.NextTrack();
-        expandedPanel.MediaView.OnSeek = sec => _media.SeekTo(sec);
-
-        expandedPanel.RenderTransformOrigin = new Point(0.5, 0.0);
-        var panelTx = new TransformGroup();
-        panelTx.Children.Add(_panelScale);
-        panelTx.Children.Add(_panelOffset);
-        expandedPanel.RenderTransform = panelTx;
+        _selectedPageIndex = PageIndexFromName(_settings.LastPage);
+        _cachedDisplayPrefs = Services.ControlService.ParseDisplayPrefs(_settings.DisplayPreferences);
+        Services.ControlService.SyncDisplayRanges(_cachedDisplayPrefs);
 
         // 果冻物理：悬停微拉伸，按压缩扁回弹（仅收起态；展开面板不动）
         MouseEnter += (_, _) => { if (!_expanded) { _squash.To(1.07, 240, 0.55); WakeAnimation(); } };
@@ -187,10 +167,10 @@ public partial class IslandWindow : Window
         _fullscreenCheck = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2.5) };
         _fullscreenCheck.Tick += (_, _) => UpdateFullscreenHidden();
 
-        // 天气：首帧后异步预热 + 每 30 分钟刷新（不在窗口构造期抢占网络/CPU）
+        // 天气：按需在首次进入 clock 视图时触发拉取，之后每 30 分钟刷新（非 clock 视图零 HTTPS/TLS 启动开销）
         _weather.Settings = settings;
         _weatherTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
-        _weatherTimer.Tick += (_, _) => islandCanvas.Weather = _weather.Get();
+        _weatherTimer.Tick += (_, _) => { if (_weatherPrimed) islandCanvas.Weather = _weather.Get(); };
         _weatherTimer.Start();
 
         _cycleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -202,27 +182,122 @@ public partial class IslandWindow : Window
         _displayFollowTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _displayFollowTimer.Tick += (_, _) =>
         {
-            var prefs = expandedPanel.CurrentDisplayPreferences;
+            var prefs = _expandedPanel?.CurrentDisplayPreferences ?? _cachedDisplayPrefs;
             if (prefs.Values.Any(p => p.FollowBuiltin))
                 Task.Run(() => Services.ControlService.SyncExternalFollowBrightness(prefs));
         };
         UpdateDisplayFollowTimer();
 
-        // 轻量自瘦身定时：启动 35s 后清理冷启动分配峰值，此后收起待机每 15 分钟温和修剪一次工作集
+        // 轻量自瘦身定时：启动 35s 后温和回收冷启动空闲页，此后收起待机每 15 分钟温和修剪一次工作集（不清空在用画刷缓存、不做阻塞式 LOH 压缩）
         _selfTrimTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(35) };
         _selfTrimTimer.Tick += (_, _) =>
         {
             _selfTrimTimer.Interval = TimeSpan.FromMinutes(15);
-            if (!_expanded) Task.Run(Services.ControlService.TrimSelfWorkingSet);
+            if (!_expanded) Task.Run(Services.ControlService.TrimSelfIdle);
         };
         _selfTrimTimer.Start();
 
         ApplyTheme();
     }
 
+    private int ActivePageIndex => _expandedPanel?.CurrentPageIndex ?? _selectedPageIndex;
+
+    private void SelectActivePage(int idx)
+    {
+        _selectedPageIndex = idx;
+        _expandedPanel?.SelectPage(idx);
+    }
+
+    private ExpandedPanel EnsureExpandedPanel()
+    {
+        if (_expandedPanel is not null) return _expandedPanel;
+
+        var ep = new ExpandedPanel
+        {
+            Opacity = 0,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Width = 540,
+            Height = 380,
+            RenderTransformOrigin = new Point(0.5, 0.0),
+        };
+        var panelTx = new TransformGroup();
+        panelTx.Children.Add(_panelScale);
+        panelTx.Children.Add(_panelOffset);
+        ep.RenderTransform = panelTx;
+
+        ep.CloseRequested += () => SetExpanded(false);
+        ep.SettingsRequested += () => OpenSettingsRequested?.Invoke();
+        ep.AiQuotaSettingsRequested += () => OpenSettingsPageRequested?.Invoke("aiquota");
+        ep.PageSelected += idx =>
+        {
+            _selectedPageIndex = idx;
+            _settings.LastPage = PageNameFromIndex(idx);
+            _settings.RequestSave();
+        };
+        ep.LoadDisplayPreferences(_settings.DisplayPreferences);
+        ep.DisplayPreferencesChanged += json =>
+        {
+            _settings.DisplayPreferences = json;
+            _cachedDisplayPrefs = Services.ControlService.ParseDisplayPrefs(json);
+            _settings.RequestSave();
+            UpdateDisplayFollowTimer();
+        };
+        ep.MediaView.OnPrev = () => _media.PreviousTrack();
+        ep.MediaView.OnPlayPause = () => _media.TogglePlayPause();
+        ep.MediaView.OnNext = () => _media.NextTrack();
+        ep.MediaView.OnSeek = sec => _media.SeekTo(sec);
+        ep.AiQuotaView.RefreshRequested += () => _ = _aiQuota.RefreshAsync(manual: true);
+
+        ep.Monitor.TempNeedAdmin = _tempNeedAdmin;
+        ep.Monitor.Items = ParseItems(_settings.MonitorItems);
+        ep.Monitor.ToolTip = "";
+        ep.Monitor.ToolTipOpening += OnTempToolTipOpening;
+        ep.Monitor.Snapshot = _snapshot;
+        ep.Monitor.Thermal = _thermal.Current;
+        ep.Monitor.CpuHistory = _cpuSeq;
+        ep.Monitor.DownHistory = _downSeq;
+        ep.Monitor.UpHistory = _upSeq;
+        ep.MediaView.Media = islandCanvas.Media;
+        ep.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
+        ep.AiQuotaView.Snapshots = _aiQuota.GetSnapshots();
+        if (_panelData is not null)
+            ep.DataContext = _panelData;
+
+        ep.SelectPage(_selectedPageIndex);
+        _expandedPanel = ep;
+        Root.Children.Add(ep);
+        ApplyPaletteToPanel(ep);
+
+        if (_windowExpandedBounds)
+        {
+            var expandRect = ComputeBodyRect(ExpandW, ExpandH);
+            ep.Margin = new Thickness(
+                expandRect.X - _winLeftDip + (ExpandW - ep.Width) / 2,
+                expandRect.Y - _winTopDip + (ExpandH - ep.Height) / 2,
+                0, 0);
+        }
+        return ep;
+    }
+
+    private void ScheduleExpandedPanelWarmup()
+    {
+        if (_expandedPanel is not null || _panelWarmupScheduled) return;
+        _panelWarmupScheduled = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (!IsLoaded) return;
+            EnsureExpandedPanel();
+            if (_panelData is null) RequestPanelData();
+        }));
+    }
+
     private void UpdateDisplayFollowTimer()
     {
-        bool anyFollow = expandedPanel.CurrentDisplayPreferences.Values.Any(p => p.FollowBuiltin);
+        var prefs = _expandedPanel?.CurrentDisplayPreferences ?? _cachedDisplayPrefs;
+        bool anyFollow = prefs.Values.Any(p => p.FollowBuiltin);
         if (anyFollow) _displayFollowTimer.Start();
         else _displayFollowTimer.Stop();
     }
@@ -268,9 +343,33 @@ public partial class IslandWindow : Window
         _winEventHookMove = SetWinEventHook(
             EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero,
             _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        // 常驻展开模式在此定位展开尺寸；其余模式在 OnLoaded 直接一步定位紧凑胶囊，避免启动期无谓分配大尺寸分层表面
+        // 首帧映射前直接一步定位：常驻展开用展开尺寸，默认收起态直接定位到紧凑胶囊表面，彻底消除首帧 600×440 分层位图分配
+        islandCanvas.Pet.Style = _settings.PetStyle;
+        islandCanvas.Pet.ColorTheme = _settings.PetColor;
+        islandCanvas.DecorNotch = _settings.DecorNotch;
+        islandCanvas.DecorLetters = _settings.DecorLetters;
+        islandCanvas.ComboNumericHero = _settings.ComboNumericHero;
+        islandCanvas.GlassReflection = _settings.GlassReflection;
+        islandCanvas.Edge = _settings.Edge;
+        _userCompactView = _settings.CompactView;
+        islandCanvas.CompactView = _settings.PetHoverOnly ? "pet" : _userCompactView;
+        islandCanvas.ComboItems = ParseComboItems(_settings.ComboItems);
+        ApplyDashItems();
+        islandCanvas.Palette = _palette;
+
         if (_settings.ExpandMode == "always")
+        {
+            EnsureExpandedPanel();
             PositionOnEdge();
+        }
+        else
+        {
+            var s = CurrentCollapsedSize();
+            _lastAutoW = s.Width;
+            _bodyW.Snap(s.Width); _bodyH.Snap(s.Height);
+            _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+            SyncCompactWindowBounds();
+        }
     }
 
     private IntPtr OnWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -307,9 +406,11 @@ public partial class IslandWindow : Window
             else if (id == HotkeyPageId)
             {
                 if (_focusFade) { _focusFade = false; Opacity = 1.0; }
+                var ep = EnsureExpandedPanel();
                 if (!_expanded) { _lockedClosed = false; SetExpanded(true); _keepOpenUntilHover = true; }
-                else expandedPanel.CycleNextPage();
-                _settings.LastPage = PageNameFromIndex(expandedPanel.CurrentPageIndex);
+                else ep.CycleNextPage();
+                _selectedPageIndex = ep.CurrentPageIndex;
+                _settings.LastPage = PageNameFromIndex(_selectedPageIndex);
                 _settings.RequestSave();
                 handled = true;
             }
@@ -338,11 +439,12 @@ public partial class IslandWindow : Window
         islandCanvas.DecorNotch = _settings.DecorNotch;
         islandCanvas.DecorLetters = _settings.DecorLetters;
         islandCanvas.ComboNumericHero = _settings.ComboNumericHero;
+        islandCanvas.GlassReflection = _settings.GlassReflection;
         islandCanvas.Edge = _settings.Edge;
         _userCompactView = _settings.CompactView;
         islandCanvas.CompactView = _settings.PetHoverOnly ? "pet" : _userCompactView;
         ApplyItemFilters();                          // dash/combo/监控页 显示项注入
-        expandedPanel.SelectPage(PageIndexFromName(_settings.LastPage));
+        SelectActivePage(PageIndexFromName(_settings.LastPage));
         ApplyPalette(_palette);                      // 冻结画刷并同步配色与页签高亮（不再重复调 SelectPage）
 
         // 2. 一步定位窗口：收起态直接用紧凑尺寸单次 SetWindowPos，省去先扩 1120×500 再缩回的双重分层表面分配
@@ -359,10 +461,8 @@ public partial class IslandWindow : Window
             _bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, _bodyRect.Width, _bodyRect.Height);
         islandCanvas.InvalidateVisual();
 
-        // 3. 挂接事件与非阻塞后台服务（均零 UI 线程同步 I/O / COM 阻塞）
+        // 3. 挂接事件；采样器与 CoreAudio 放到首帧渲染后的 Background 队列启动，避免在首帧 UpdateLayeredWindow 前抢占线程池与内核锁
         _monitor.Snapshot += OnMonitorSnapshot;
-        _monitor.Start();
-
         Services.DeviceService.Updated += OnDevicesUpdated;
 
         // 剪贴板监听立即挂钩（<0.1ms），持久化历史恢复已在 Attach 内转后台线程
@@ -375,23 +475,20 @@ public partial class IslandWindow : Window
         Drop += OnFilesDrop;
 
         _media.Updated += OnMediaUpdated;
-        _media.Start();
 
-        // 音量：COM 初始化与首次读数已转线程池执行，零 UI 阻塞
         _volume.Changed += OnVolumeChanged;
-        _volume.Start();
-
         _thermal.Updated += OnThermalUpdated;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (!IsLoaded) return;
+            _monitor.Start();
+            _volume.Start();
+        }));
         try { Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged; } catch { }
-        _primeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
-        _primeTimer.Tick += (_, _) => { _primeTimer.Stop(); _thermal.PrimeOnce(); };
-        _primeTimer.Start();
 
         // 懒加载温度 Tooltip：仅在实际悬停弹出时构建可视化树
         islandCanvas.ToolTip = "";
-        expandedPanel.Monitor.ToolTip = "";
         islandCanvas.ToolTipOpening += OnTempToolTipOpening;
-        expandedPanel.Monitor.ToolTipOpening += OnTempToolTipOpening;
 
         if (_settings.MigratedOnLoad)
             _settings.RequestSave();
@@ -400,43 +497,6 @@ public partial class IslandWindow : Window
         _frame.Start();
         SyncPointerTrackState();
         _fullscreenCheck.Start();
-
-        // 4. 启动后 600ms 再做非紧急预热（设备电量首次扫描、天气首次拉取、展开面板数据与模板预热），
-        //    确保启动首秒内 CPU / GC / UI 线程完全让路给首帧显示与用户的即时点击/悬停。
-        _startupWarmupTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
-        _startupWarmupTimer.Tick += (_, _) =>
-        {
-            _startupWarmupTimer?.Stop();
-            Services.DeviceService.PrimeOnce();
-            islandCanvas.Weather = _weather.Get();
-            if (!_expanded && expandedPanel.DataContext is null)
-                RequestPanelData();
-            if (!_expanded && expandedPanel.Visibility == Visibility.Collapsed)
-            {
-                // 仅当光标远离岛体时在空闲期预热一次展开面板模板与初始布局，随后还原 Collapsed 退出视觉树，
-                // 既不打断启动后立刻悬停/点击，又能把首次展开时 ~60ms 的冷模板加载挪到空闲期完成。
-                Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
-                {
-                    if (_expanded || !IsLoaded || islandCanvas.PointerNear || expandedPanel.Visibility != Visibility.Collapsed) return;
-                    try
-                    {
-                        expandedPanel.Opacity = 0;
-                        expandedPanel.IsHitTestVisible = false;
-                        expandedPanel.Visibility = Visibility.Hidden;
-                        expandedPanel.ApplyTemplate();
-                        expandedPanel.Measure(new Size(expandedPanel.Width, expandedPanel.Height));
-                        expandedPanel.Arrange(new Rect(0, 0, expandedPanel.Width, expandedPanel.Height));
-                    }
-                    catch { }
-                    finally
-                    {
-                        if (!_expanded && _open.Value <= 0.001)
-                            expandedPanel.Visibility = Visibility.Collapsed;
-                    }
-                }));
-            }
-        };
-        _startupWarmupTimer.Start();
     }
 
     private void OnClosed(object? sender, EventArgs e)
@@ -453,9 +513,7 @@ public partial class IslandWindow : Window
         _frame.Stop(); _fullscreenCheck.Stop();
         _cycleTimer.Stop(); _weatherTimer.Stop();
         _islandSwitchTimer.Stop(); _displayFollowTimer.Stop(); _selfTrimTimer.Stop();
-        _startupWarmupTimer?.Stop();
-        _primeTimer?.Stop();
-        expandedPanel.StopTimers();
+        _expandedPanel?.StopTimers();
         _pointerTrack.Stop(); _pointerTrack.Dispose();
         // 服务是长驻的：不解绑的话，它们会一直持有这个已关闭的窗口
         _monitor.Snapshot -= OnMonitorSnapshot;
@@ -470,7 +528,8 @@ public partial class IslandWindow : Window
         PreviewKeyDown -= OnPreviewKeyDown;
         PreviewKeyUp -= OnPreviewKeyUp;
         islandCanvas.ToolTipOpening -= OnTempToolTipOpening;
-        expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
+        if (_expandedPanel is not null)
+            _expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionRendering;
@@ -506,11 +565,9 @@ public partial class IslandWindow : Window
 
     // 历史环形缓冲（走势图）：36 点 + 预分配复用展开缓冲（每秒零数组分配）
     private readonly double[] _cpuHist = new double[36];
-    private readonly double[] _netHist = new double[36];
     private readonly double[] _downHist = new double[36];
     private readonly double[] _upHist = new double[36];
     private readonly double[] _cpuSeq = new double[36];
-    private readonly double[] _netSeq = new double[36];
     private readonly double[] _downSeq = new double[36];
     private readonly double[] _upSeq = new double[36];
     private int _histIdx;
@@ -544,7 +601,7 @@ public partial class IslandWindow : Window
         double dt = Math.Clamp(now - _lastFrameSeconds, 0.0, 0.05);
         _lastFrameSeconds = now;
         _bodyW.Step(dt); _bodyH.Step(dt); _open.Step(dt);
-        _neckStrength.Step(dt); _neckStretch.Step(dt); _drip.Step(dt); _squash.Step(dt);
+        _neckStretch.Step(dt); _drip.Step(dt); _squash.Step(dt);
 
         FrameStepBody(dt);
     }
@@ -558,7 +615,7 @@ public partial class IslandWindow : Window
         //   其它静止态 → 10fps
         // ⚠️ 之前把 "dash" 也算进 busy：仪表盘的数据全是 1Hz 快照、���面里没有时钟，
         // 却常年 60fps 重建 640×500 的分层表面（实测单核 28%）。
-        bool moving = !_bodyW.AtRest || !_bodyH.AtRest || !_open.AtRest || !_neckStrength.AtRest ||
+        bool moving = !_bodyW.AtRest || !_bodyH.AtRest || !_open.AtRest ||
                       !_squash.AtRest || !_drip.AtRest;
         bool activity = islandCanvas.Activity is { } a && DateTime.Now < a.Until;
         if (activity != _wasActivityActive)
@@ -573,7 +630,7 @@ public partial class IslandWindow : Window
         }
         string compactView = islandCanvas.CompactView;
         bool petFrames = !_expanded && compactView == "pet";
-        bool wantMedia = (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MediaPageIndex)
+        bool wantMedia = (_expanded && ActivePageIndex == ExpandedPanel.MediaPageIndex)
                       || (!_expanded && compactView == "media");
         if (_lastMediaWanted != (wantMedia ? 1 : 0))
         {
@@ -590,10 +647,10 @@ public partial class IslandWindow : Window
         {
             _media.CopyBars(_audioBars);
             islandCanvas.AudioBars = _audioBars;
-            if (_expanded)
+            if (_expanded && _expandedPanel is { } mediaEp)
             {
-                expandedPanel.MediaView.SetAudioBars(_audioBars);
-                expandedPanel.MediaView.InvalidateVisual();
+                mediaEp.MediaView.SetAudioBars(_audioBars);
+                mediaEp.MediaView.InvalidateVisual();
             }
         }
         bool busy = moving || activity;
@@ -617,14 +674,32 @@ public partial class IslandWindow : Window
         // （收起态像素面积可降低 86%–96%，大幅压低 wpfgfx 合成 CPU 与分层位图显存/内存占用）
         if (_expanded || _open.Target > 0 || !_open.AtRest || _dragging)
         {
-            if (!_windowExpandedBounds || RequiredExpandedWidth() > _winWidthDip + 0.5) SyncExpandedWindowBounds();
+            double reqW = RequiredExpandedWidth();
+            if (!_windowExpandedBounds || reqW > _winWidthDip + 0.5
+                || (_expanded && _open.AtRest && _bodyW.AtRest && _winWidthDip - reqW > 12))
+                SyncExpandedWindowBounds();
         }
         else if (moving)
         {
-            bool tooSmall = _windowExpandedBounds
-                ? RequiredExpandedWidth() > _winWidthDip + 0.5
-                : _bodyW.Target + 96 > _winWidthDip || _bodyH.Target + 72 > _winHeightDip;
-            if (tooSmall) SyncExpandedWindowBounds();
+            if (_windowExpandedBounds)
+            {
+                if (RequiredExpandedWidth() > _winWidthDip + 0.5)
+                    SyncExpandedWindowBounds();
+            }
+            else
+            {
+                double needLeft = _bodyRect.X - CompactPadX;
+                double needRight = _bodyRect.Right + CompactPadX;
+                double needTop = _bodyRect.Y - CompactPadY;
+                double needBottom = _bodyRect.Bottom + CompactPadY;
+                if (needLeft < _winLeftDip || needRight > _winLeftDip + _winWidthDip
+                    || needTop < _winTopDip || needBottom > _winTopDip + _winHeightDip
+                    || _bodyW.Target + CompactPadX * 2 > _winWidthDip + 0.5
+                    || _bodyH.Target + CompactPadY * 2 > _winHeightDip + 0.5)
+                {
+                    SyncCompactWindowBounds(includeTargetOvershoot: true);
+                }
+            }
         }
         else
         {
@@ -644,8 +719,6 @@ public partial class IslandWindow : Window
         bool bodyChanged = nextBody != islandCanvas.BodyRect;
         islandCanvas.BodyRect = nextBody;
 
-        islandCanvas.NeckStrength = _neckStrength.Value;
-        islandCanvas.NeckStretch = _neckStretch.Value;
         islandCanvas.DripRadius = _drip.Value;
         islandCanvas.Squash = _squash.Value;
         islandCanvas.IsExpanded = _open.Value > 0.5;
@@ -659,6 +732,8 @@ public partial class IslandWindow : Window
             islandCanvas.LookPoint = new Point(cursor.X - bc.X, cursor.Y - bc.Y);
             bool near = !_expanded && System.Windows.Rect.Inflate(_bodyRect, 24, 18).Contains(cursor);
             islandCanvas.PointerNear = !_expanded && System.Windows.Rect.Inflate(_bodyRect, 60, 60).Contains(cursor);
+            if (islandCanvas.PointerNear && !_settings.ClickThrough)
+                ScheduleExpandedPanelWarmup();
             if (!_settings.ClickThrough) ApplyHoverGrow(near);
         }
         else if (_hoverGrow)
@@ -728,7 +803,12 @@ public partial class IslandWindow : Window
             });
         }
 
-        // 天气：每当 WeatherService 产出新实例（首次异步定位拉取 / 换城市 / 30 分钟刷新）时同步给画布并重测宽度
+        // 天气：仅 clock 视图需要展示，首次进入 clock 时异步拉取，同步给画布并重测宽度
+        if (!_expanded && compactView == "clock" && !_weatherPrimed)
+        {
+            _weatherPrimed = true;
+            islandCanvas.Weather = _weather.Get();
+        }
         var latestWeather = _weather.Current;
         if (!ReferenceEquals(islandCanvas.Weather, latestWeather))
         {
@@ -775,36 +855,40 @@ public partial class IslandWindow : Window
         double openP = Math.Clamp(_open.Value, 0.0, 1.0);
         if (Math.Abs(openP - _lastOpenP) > 0.0005)
         {
-            bool wasCollapsed = expandedPanel.Visibility != Visibility.Visible;
             _lastOpenP = openP;
             if (openP <= 0.001)
             {
-                expandedPanel.Opacity = 0;
-                expandedPanel.IsHitTestVisible = false;
-                expandedPanel.Visibility = Visibility.Collapsed;
+                if (_expandedPanel is { } epHide)
+                {
+                    epHide.Opacity = 0;
+                    epHide.IsHitTestVisible = false;
+                    epHide.Visibility = Visibility.Collapsed;
+                }
             }
             else
             {
+                var epShow = EnsureExpandedPanel();
+                bool wasCollapsed = epShow.Visibility != Visibility.Visible;
                 if (wasCollapsed)
                 {
-                    expandedPanel.Visibility = Visibility.Visible;
+                    epShow.Visibility = Visibility.Visible;
                     InvalidateActiveExpandedPage();
                 }
-                expandedPanel.Opacity = MotionCoupling.ContentOpacity(openP);
+                epShow.Opacity = MotionCoupling.ContentOpacity(openP);
                 double panelScale = MotionCoupling.ContentScale(openP);
                 _panelScale.ScaleX = panelScale;
                 _panelScale.ScaleY = panelScale;
                 _panelOffset.Y = MotionCoupling.ContentOffsetY(openP);
                 // 展开过半即可立即响应点击（约 110ms），无需干等弹簧收敛到 0.9；收起时立刻禁点防误触
-                expandedPanel.IsHitTestVisible = _expanded && openP > 0.50;
+                epShow.IsHitTestVisible = _expanded && openP > 0.50;
             }
         }
-        if (openP > 0.05 && expandedPanel.DataContext is null)
+        if (openP > 0.05 && (_expandedPanel is null || _expandedPanel.DataContext is null))
             RequestPanelData();
 
         // 按需采样配额（仅在状态变化时下发，避免每帧跨线程锁竞争）
         var demand = IslandScheduling.SelectDemand(_expanded, _open.Value,
-            expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex, compactView);
+            ActivePageIndex == ExpandedPanel.MonitorPageIndex, compactView);
         // MCP 是独立消费者：不能因当前胶囊/页签不显示 GPU、磁盘等读数，
         // 就把这些字段以默认值写进共享快照。
         if (_settings.McpEnabled) demand |= SamplerDemand.Combo;
@@ -814,9 +898,13 @@ public partial class IslandWindow : Window
             _monitor.SetDemand(demand);
         }
 
+        bool compactShowsTemp = compactView == "combo"
+            ? HasAnyTempItem(islandCanvas.ComboItems)
+            : (compactView == "dash" && HasAnyTempItem(islandCanvas.DashItems));
         bool thermalWanted = _settings.McpEnabled
-            || (_open.Value > 0.3 && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
-            || (!_expanded && compactView is "dash" or "combo");
+            || _settings.TempAlertEnabled
+            || (_open.Value > 0.3 && ActivePageIndex == ExpandedPanel.MonitorPageIndex)
+            || (!_expanded && compactShowsTemp);
         if (_lastThermalWanted != (thermalWanted ? 1 : 0))
         {
             _lastThermalWanted = thermalWanted ? 1 : 0;
@@ -831,10 +919,13 @@ public partial class IslandWindow : Window
         if (thermalWanted && !ReferenceEquals(islandCanvas.Thermal, _thermal.Current))
             islandCanvas.Thermal = _thermal.Current;
 
-        // 设备电量：展开监控页/设备页，或收起态 clock/combo/dash/devices 视图下保持轻量原生采样
-        bool wantDevices = (_expanded && expandedPanel.CurrentPageIndex is ExpandedPanel.DevicesPageIndex or ExpandedPanel.MonitorPageIndex)
-            || (!_expanded && compactView is "clock" or "combo" or "dash" or "devices");
-        int devHigh = (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.DevicesPageIndex) ? 1 : 0;
+        // 设备电量：展开监控页/设备页，或收起态 clock/combo/dash/devices 视图下保持轻量原生采样；
+        // 开启低电告警或电量历史时后台同样保持低频巡检（与 macOS 端对齐），避免 pet/ai/media 下漏报外设低电。
+        bool wantDevices = (_expanded && ActivePageIndex is ExpandedPanel.DevicesPageIndex or ExpandedPanel.MonitorPageIndex)
+            || (!_expanded && compactView is "clock" or "combo" or "dash" or "devices")
+            || _settings.BatteryAlertEnabled
+            || _settings.BatteryHistoryEnabled;
+        int devHigh = (_expanded && ActivePageIndex == ExpandedPanel.DevicesPageIndex) ? 1 : 0;
         if (_lastDevicesHighFreq != devHigh)
         {
             _lastDevicesHighFreq = devHigh;
@@ -847,7 +938,7 @@ public partial class IslandWindow : Window
         }
 
         // AI 额度与统计（严格按需省电模式）：仅当展开「额度」页或收起态查看 ai 胶囊时才激活，离开零后台消耗
-        bool wantAiQuota = (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
+        bool wantAiQuota = (_expanded && ActivePageIndex == ExpandedPanel.QuotaPageIndex)
             || (!_expanded && compactView == "ai");
         if (_lastAiQuotaWanted != (wantAiQuota ? 1 : 0))
         {
@@ -858,17 +949,30 @@ public partial class IslandWindow : Window
 
     private void InitAiQuota()
     {
-        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
-        if (cols.Count == 0)
-        {
-            cols = AiQuotaEngine.DetectDefaultColumns();
-            _settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(cols);
-        }
-        _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
         _aiQuota.Updated += OnAiQuotaUpdated;
-        expandedPanel.AiQuotaView.RefreshRequested += () => _ = _aiQuota.RefreshAsync(manual: true);
         SyncAiQuotaDisplayPrefs();
-        OnAiQuotaUpdated(_aiQuota.GetSnapshots());
+        var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
+        if (cols.Count > 0)
+        {
+            _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
+            OnAiQuotaUpdated(_aiQuota.GetSnapshots());
+        }
+        else
+        {
+            string customPrices = _settings.AiQuotaCustomPricesJson;
+            _ = Task.Run(() =>
+            {
+                var detected = AiQuotaEngine.DetectDefaultColumns();
+                string serialized = QuotaColumnConfig.SerializeList(detected);
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    if (string.IsNullOrEmpty(_settings.AiQuotaColumnsJson))
+                        _settings.AiQuotaColumnsJson = serialized;
+                    _aiQuota.Configure(detected, customPrices);
+                    OnAiQuotaUpdated(_aiQuota.GetSnapshots());
+                }));
+            });
+        }
     }
 
     public void ApplyAiQuotaConfig()
@@ -887,10 +991,13 @@ public partial class IslandWindow : Window
         islandCanvas.AiShowRemaining = _settings.AiQuotaShowRemaining;
         islandCanvas.AiNestedRings = _settings.AiQuotaNestedRings;
         islandCanvas.AiRingLetters = _settings.AiQuotaRingLetters;
-        expandedPanel.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
         islandCanvas.ResetCompactMeasure();
         islandCanvas.InvalidateVisual();
-        expandedPanel.AiQuotaView.InvalidateVisual();
+        if (_expandedPanel is { } ep)
+        {
+            ep.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
+            ep.AiQuotaView.InvalidateVisual();
+        }
     }
 
     private void OnAiQuotaUpdated(IReadOnlyList<QuotaColumnSnapshot> snaps)
@@ -898,14 +1005,17 @@ public partial class IslandWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
             islandCanvas.AiQuotaSnapshots = snaps;
-            expandedPanel.AiQuotaView.Snapshots = snaps;
+            if (_expandedPanel is { } ep)
+            {
+                ep.AiQuotaView.Snapshots = snaps;
+                if (_expanded && ep.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
+                    ep.AiQuotaView.InvalidateVisual();
+            }
             if (islandCanvas.CompactView == "ai")
             {
                 islandCanvas.ResetCompactMeasure();
                 islandCanvas.InvalidateVisual();
             }
-            if (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.QuotaPageIndex)
-                expandedPanel.AiQuotaView.InvalidateVisual();
 
             // 首次触及 90% 额度红线时在收起态弹出一次 3.5 秒灵动瞬态提示
             if (!_expanded)
@@ -946,22 +1056,23 @@ public partial class IslandWindow : Window
 
     private void InvalidateActiveExpandedPage()
     {
-        switch (expandedPanel.CurrentPageIndex)
+        if (_expandedPanel is not { } ep) return;
+        switch (ep.CurrentPageIndex)
         {
             case ExpandedPanel.MonitorPageIndex:
-                expandedPanel.Monitor.InvalidateVisual();
+                ep.Monitor.InvalidateVisual();
                 break;
             case ExpandedPanel.QuotaPageIndex:
-                expandedPanel.AiQuotaView.InvalidateVisual();
+                ep.AiQuotaView.InvalidateVisual();
                 break;
             case ExpandedPanel.MediaPageIndex:
-                expandedPanel.MediaView.InvalidateVisual();
+                ep.MediaView.InvalidateVisual();
                 break;
             case ExpandedPanel.DevicesPageIndex:
-                expandedPanel.DevicesView.InvalidateVisual();
+                ep.DevicesView.InvalidateVisual();
                 break;
             case ExpandedPanel.ShelfPageIndex:
-                if (expandedPanel.DataContext is PanelData pd)
+                if (ep.DataContext is PanelData pd)
                 {
                     pd.UpdateClipboard();
                     pd.UpdateFiles();
@@ -1118,8 +1229,8 @@ public partial class IslandWindow : Window
     private bool _tempNeedAdmin;
     public bool MonitorTempNeedAdmin
     {
-        get => expandedPanel.Monitor.TempNeedAdmin;
-        set { _tempNeedAdmin = value; expandedPanel.Monitor.TempNeedAdmin = value; }
+        get => _expandedPanel?.Monitor.TempNeedAdmin ?? _tempNeedAdmin;
+        set { _tempNeedAdmin = value; if (_expandedPanel is not null) _expandedPanel.Monitor.TempNeedAdmin = value; }
     }
 
     /// <summary>展开方式：hover=悬停展开 always=常驻展开 never=长关（不自动展开）。</summary>
@@ -1235,7 +1346,7 @@ public partial class IslandWindow : Window
                     if (islandCanvas.CompactView is "media" or "devices" or "clipboard"
                         || (islandCanvas.CompactView == "combo" && pageId == "devices"))
                     {
-                        expandedPanel.SelectPage(PageIndexFromName(pageId));
+                        SelectActivePage(PageIndexFromName(pageId));
                     }
                     SetExpanded(true);
                 }
@@ -1281,31 +1392,29 @@ public partial class IslandWindow : Window
 
         if (expanded)
         {
+            EnsureExpandedPanel();
             _hoverGrow = false;
             // 指示条态下展开：先退出指示条。否则下一次前台检查（≤2.5s）调 SetIndicator(false) 时会把岛体
             // 改回收起态尺寸 —— 而面板自己不画背景，全靠 560×420 的岛体当底板，后面的窗口会直接透出来。
             if (_indicatorMode) SetIndicator(false);
             if (!_windowExpandedBounds) SyncExpandedWindowBounds();
             _bodyW.To(ExpandW); _bodyH.To(ExpandH); _open.To(1);
-            _neckStrength.To(0);
             WakeAnimation();
             // 每次展开都重新拉一遍面板数据（后台构建）：读数不会停在上一轮的旧值
             RequestPanelData();
         }
         else
         {
-            expandedPanel.IsHitTestVisible = false;
+            if (_expandedPanel is not null) _expandedPanel.IsHitTestVisible = false;
             if (_settings.PetHoverOnly && islandCanvas.CompactView != "pet")
             {
                 islandCanvas.ResetCompactMeasure();
                 islandCanvas.CompactView = "pet";
             }
-            var s = CurrentCollapsedSize();
-            _lastAutoW = s.Width;
-            _bodyW.To(s.Width); _bodyH.To(s.Height); _open.To(0);
-            _neckStrength.To(1);
-            WakeAnimation();
+            _open.To(0);
+            AnimateToCollapsedSize();
             StartPetCycle();   // 收起后恢复小形象轮换计时
+            CheckPeripheralAlerts();   // 补弹展开期间跌破阈值且未再变化的无线外设低电提醒
         }
     }
 
@@ -1315,9 +1424,12 @@ public partial class IslandWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
             islandCanvas.Media = m;
-            expandedPanel.MediaView.Media = m;
-            if (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MediaPageIndex)
-                expandedPanel.MediaView.InvalidateVisual();
+            if (_expandedPanel is { } ep)
+            {
+                ep.MediaView.Media = m;
+                if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MediaPageIndex)
+                    ep.MediaView.InvalidateVisual();
+            }
             if (!_expanded && islandCanvas.CompactView == "media")
             {
                 ApplyAutoCollapsedWidth();
@@ -1352,61 +1464,67 @@ public partial class IslandWindow : Window
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
-            if (_expanded)
+            if (_expanded && _expandedPanel is { } ep)
             {
-                if (expandedPanel.CurrentPageIndex == ExpandedPanel.DevicesPageIndex)
-                    expandedPanel.DevicesView.InvalidateVisual();
-                else if (expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
-                    expandedPanel.Monitor.InvalidateVisual();
+                if (ep.CurrentPageIndex == ExpandedPanel.DevicesPageIndex)
+                    ep.DevicesView.InvalidateVisual();
+                else if (ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
+                    ep.Monitor.InvalidateVisual();
             }
             else if (islandCanvas.CompactView is "clock" or "combo" or "dash" or "devices")
             {
+                _lastComboVisualHash = 0;
                 ApplyAutoCollapsedWidth();
                 islandCanvas.InvalidateVisual();
             }
 
-            // 外设按稳定身份独立锁存：阈值 → 10% 严重 → 5% 紧急；
-            // 展开时不提前锁存未展示的提醒，充电或恢复至阈值 +10 后重新布防。
-            if (!_settings.BatteryAlertEnabled)
-            {
-                _peripheralAlerts.Reset();
-            }
-            else if (!_expanded)
-            {
-                foreach (var d in Services.DeviceService.Snapshot)
-                {
-                    if (d.Kind == "battery") continue;
-                    var level = _peripheralAlerts.Evaluate(
-                        d.HistoryKey, d.Percent, d.Charging || d.PluggedIn,
-                        threshold: _settings.BatteryAlertThreshold,
-                        tiered: _settings.BatteryAlertTiered);
-                    if (level == PeripheralAlertLevel.None) continue;
-
-                    string severity = level switch
-                    {
-                        PeripheralAlertLevel.Critical => "严重低电",
-                        PeripheralAlertLevel.Emergency => "紧急低电",
-                        _ => "电量低",
-                    };
-                    ShowLiveActivity(new ActivityView
-                    {
-                        Kind = "battery",
-                        Label = d.Name,
-                        Subtitle = $"{Island.Core.Monitoring.I18n.T(severity)} · {d.Percent}%",
-                        Value = Math.Clamp(d.Percent / 100.0, 0.04, 1.0),
-                        RequiredWidth = 280,
-                        Until = DateTime.Now.AddSeconds(3.5),
-                    });
-                }
-            }
+            CheckPeripheralAlerts();
         }));
+    }
+
+    private void CheckPeripheralAlerts()
+    {
+        // 外设按稳定身份独立锁存：阈值 → 10% 严重 → 5% 紧急；
+        // 展开时不提前锁存未展示的提醒，充电或恢复至阈值 +10 后重新布防。
+        if (!_settings.BatteryAlertEnabled)
+        {
+            _peripheralAlerts.Reset();
+            return;
+        }
+        if (_expanded) return;
+
+        foreach (var d in Services.DeviceService.Snapshot)
+        {
+            if (d.Kind == "battery") continue;
+            var level = _peripheralAlerts.Evaluate(
+                d.HistoryKey, d.Percent, d.Charging || d.PluggedIn,
+                threshold: _settings.BatteryAlertThreshold,
+                tiered: _settings.BatteryAlertTiered);
+            if (level == PeripheralAlertLevel.None) continue;
+
+            string severity = level switch
+            {
+                PeripheralAlertLevel.Critical => "严重低电",
+                PeripheralAlertLevel.Emergency => "紧急低电",
+                _ => "电量低",
+            };
+            ShowLiveActivity(new ActivityView
+            {
+                Kind = "battery",
+                Label = d.Name,
+                Subtitle = $"{Island.Core.Monitoring.I18n.T(severity)} · {d.Percent}%",
+                Value = Math.Clamp(d.Percent / 100.0, 0.04, 1.0),
+                RequiredWidth = 280,
+                Until = DateTime.Now.AddSeconds(3.5),
+            });
+        }
     }
 
     private void OnClipboardChanged()
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
-            if (_expanded && expandedPanel.DataContext is PanelData pd)
+            if (_expanded && _expandedPanel?.DataContext is PanelData pd)
                 pd.UpdateClipboard(force: true);
             if (!_expanded && islandCanvas.CompactView is "dash" or "clipboard")
             {
@@ -1414,6 +1532,25 @@ public partial class IslandWindow : Window
                 islandCanvas.InvalidateVisual();
             }
         }));
+    }
+
+    private long _lastComboVisualHash;
+
+    private static long ComputeComboVisualHash(MonitorSnapshot s, Services.ThermalSnapshot? t)
+    {
+        var h = new HashCode();
+        h.Add((int)Math.Round(s.CpuUsage));
+        h.Add((int)Math.Round(s.MemoryUsagePercent));
+        h.Add((int)Math.Round(s.GpuUsage));
+        h.Add((int)Math.Round(s.DiskUsagePercent));
+        h.Add(s.BatteryPercent is { } bp ? (int)Math.Round(bp) : -1);
+        h.Add(s.BatteryCharging);
+        h.Add(t?.CpuTemp is { } ct ? (int)Math.Round(ct) : -999);
+        h.Add(t?.GpuTemp is { } gt ? (int)Math.Round(gt) : -999);
+        h.Add(t?.SsdTemp is { } st ? (int)Math.Round(st) : -999);
+        h.Add(MonitorSnapshot.FormatSpeedFixed(s.DownloadSpeed));
+        h.Add(MonitorSnapshot.FormatSpeedFixed(s.UploadSpeed));
+        return ((long)h.ToHashCode() & 0xFFFFFFFFL) | (1L << 32);
     }
 
     private void OnMonitorSnapshot(MonitorSnapshot s)
@@ -1424,7 +1561,15 @@ public partial class IslandWindow : Window
         {
             _snapshot = s;
             string curView = islandCanvas.CompactView;
-            if (!_expanded && (curView is "combo" or "dash" or "monitor"
+            bool comboVisualChanged = true;
+            if (!_expanded && curView == "combo")
+            {
+                long sig = ComputeComboVisualHash(s, _thermal.Current);
+                comboVisualChanged = sig != _lastComboVisualHash || islandCanvas.Snapshot is null;
+                _lastComboVisualHash = sig;
+            }
+            if (!_expanded && ((curView == "combo" && comboVisualChanged)
+                || curView is "dash" or "monitor"
                 || (curView == "clock" && (islandCanvas.Snapshot?.BatteryPercent != s.BatteryPercent
                                            || islandCanvas.Snapshot?.BatteryCharging != s.BatteryCharging))))
             {
@@ -1436,12 +1581,11 @@ public partial class IslandWindow : Window
             _netMax = Math.Max(_netMax * 0.97, Math.Max(net, 1024)); // 滑动峰值，最小 1KB
             int len = _cpuHist.Length;
             _cpuHist[_histIdx % len] = Easing.Clamp(s.CpuUsage / 100, 0, 1);
-            _netHist[_histIdx % len] = Easing.Clamp(net / _netMax, 0, 1);
             _downHist[_histIdx % len] = Easing.Clamp(s.DownloadSpeed / _netMax, 0, 1);
             _upHist[_histIdx % len] = Easing.Clamp(s.UploadSpeed / _netMax, 0, 1);
             _histIdx++;
 
-            bool showMonitorPage = _expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex;
+            bool showMonitorPage = _expanded && ActivePageIndex == ExpandedPanel.MonitorPageIndex;
             bool showDash = !_expanded && islandCanvas.CompactView == "dash";
             if (showMonitorPage || showDash)
             {
@@ -1451,7 +1595,6 @@ public partial class IslandWindow : Window
                     _cpuSeq[i] = _cpuHist[src];
                     if (showMonitorPage)
                     {
-                        _netSeq[i] = _netHist[src];
                         _downSeq[i] = _downHist[src];
                         _upSeq[i] = _upHist[src];
                     }
@@ -1462,16 +1605,18 @@ public partial class IslandWindow : Window
             islandCanvas.CpuHistory = _cpuSeq;
             islandCanvas.CpuHistoryCount = Math.Min(_histIdx, len);
 
-            // 展开页监控页（自绘，不走绑定；收起态仅更新数据引用，不触发隐藏控件重绘）
-            var mon = expandedPanel.Monitor;
-            mon.Snapshot = s;
-            mon.CpuHistory = _cpuSeq;
-            mon.NetHistory = _netSeq;
-            mon.DownHistory = _downSeq;
-            mon.UpHistory = _upSeq;
-            mon.Thermal = _thermal.Current;
-            if (showMonitorPage)
-                mon.InvalidateVisual();
+            // 展开页监控页（自绘，不走绑定；未实例化时零工作）
+            if (_expandedPanel is { } monEp)
+            {
+                var mon = monEp.Monitor;
+                mon.Snapshot = s;
+                mon.CpuHistory = _cpuSeq;
+                mon.DownHistory = _downSeq;
+                mon.UpHistory = _upSeq;
+                mon.Thermal = _thermal.Current;
+                if (showMonitorPage)
+                    mon.InvalidateVisual();
+            }
 
             MaybePersistMcpState(s, force: false);
 
@@ -1479,7 +1624,8 @@ public partial class IslandWindow : Window
             bool micChanged = islandCanvas.MicActive != mic;
             islandCanvas.MicActive = mic;   // 隐私点：麦克风使用中亮绿点（读后台缓存 volatile bool，零 UI COM 阻塞）
 
-            if (!_expanded && (islandCanvas.CompactView is "combo" or "dash" or "monitor" || micChanged))
+            if (!_expanded && ((islandCanvas.CompactView == "combo" && comboVisualChanged)
+                || islandCanvas.CompactView is "dash" or "monitor" || micChanged))
             {
                 ApplyAutoCollapsedWidth();   // 内容增减（显示项/电池/天气）→ 岛体宽度自动跟随
                 if (micChanged) islandCanvas.InvalidateVisual();
@@ -1487,16 +1633,16 @@ public partial class IslandWindow : Window
 
             CheckAlerts();
 
-            if (_expanded)
+            if (_expanded && _expandedPanel is { } expEp)
             {
-                if (expandedPanel.CurrentPageIndex == ExpandedPanel.ShelfPageIndex && expandedPanel.DataContext is PanelData pd)
+                if (expEp.CurrentPageIndex == ExpandedPanel.ShelfPageIndex && expEp.DataContext is PanelData pd)
                 {
                     pd.UpdateClipboard();   // 剪贴板（内部 2s 节流）
                     pd.UpdateFiles();       // 文件中转
                 }
-                else if (expandedPanel.CurrentPageIndex == ExpandedPanel.DevicesPageIndex)
+                else if (expEp.CurrentPageIndex == ExpandedPanel.DevicesPageIndex)
                 {
-                    expandedPanel.DevicesView.InvalidateVisual();
+                    expEp.DevicesView.InvalidateVisual();
                 }
             }
         }));
@@ -1590,7 +1736,7 @@ public partial class IslandWindow : Window
         _cachedTempTip = null;
         islandCanvas.ResetCompactMeasure();
         _lastAutoW = -1;
-        expandedPanel.ApplyLanguage();
+        _expandedPanel?.ApplyLanguage();
         islandCanvas.InvalidateVisual();
     }
 
@@ -1635,12 +1781,18 @@ public partial class IslandWindow : Window
 
     private void CheckAlerts()
     {
-        // 电量：优先外接设备电量里的「battery」，回落到系统快照。
-        var bat = Services.DeviceService.Snapshot.FirstOrDefault(d => d.Kind == "battery");
-        double? bp = bat?.Percent ?? _snapshot?.BatteryPercent;
-        bool onExternalPower = bat is not null
-            ? (bat.Charging || bat.PluggedIn)
-            : (_snapshot?.BatteryOnExternalPower ?? true);
+        // 展开态不推进冷却计时，否则命中会被静默吞掉且收起后 5 分钟内不再补弹。
+        if (_expanded) return;
+
+        // 电量：优先每秒刷新的系统快照；仅在系统读取缺失且 DeviceService 运行中时回落其 WMI 兜底值，避免读到陈旧快照。
+        double? bp = _snapshot?.BatteryPercent;
+        bool onExternalPower = _snapshot?.BatteryOnExternalPower ?? true;
+        if (bp is null && Services.DeviceService.Running
+            && Services.DeviceService.Snapshot.FirstOrDefault(d => d.Kind == "battery") is { } bat)
+        {
+            bp = bat.Percent;
+            onExternalPower = bat.Charging || bat.PluggedIn;
+        }
         var t = _settings.TempAlertEnabled ? _thermal.Current : null;
 
         var ev = _alerts.Evaluate(
@@ -1673,8 +1825,6 @@ public partial class IslandWindow : Window
                 _mcpAlerts.RemoveAt(0);
         }
         MaybePersistMcpState(_snapshot, force: true);
-
-        if (_expanded) return;
 
         ShowLiveActivity(new ActivityView
         {
@@ -1720,11 +1870,21 @@ public partial class IslandWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
             islandCanvas.Thermal = t;
-            expandedPanel.Monitor.Thermal = t;
-            if (_expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
-                expandedPanel.Monitor.InvalidateVisual();
+            if (_expandedPanel is { } ep)
+            {
+                ep.Monitor.Thermal = t;
+                // 监控刷新周期 ≤1s 时直接搭车下一拍 OnMonitorSnapshot 合并重绘，省掉每 2s 一次额外的 588×448 全窗分层合成与回读
+                if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex && _settings.MonitorIntervalMs > 1200)
+                    ep.Monitor.InvalidateVisual();
+            }
             if (!_expanded && islandCanvas.CompactView is "combo" or "dash")
             {
+                if (islandCanvas.CompactView == "combo" && _snapshot is { } curSnap)
+                {
+                    long sig = ComputeComboVisualHash(curSnap, t);
+                    if (sig == _lastComboVisualHash) return;
+                    _lastComboVisualHash = sig;
+                }
                 ApplyAutoCollapsedWidth();
                 islandCanvas.InvalidateVisual();
             }
@@ -1771,7 +1931,7 @@ public partial class IslandWindow : Window
     private void RequestPanelData()
     {
         if (_panelBuilding) return;   // 已有构建在途：它就是要用的那份
-        if (_panelData is { } cur && ReferenceEquals(expandedPanel.DataContext, cur)
+        if (_panelData is { } cur && (_expandedPanel is null || ReferenceEquals(_expandedPanel.DataContext, cur))
             && (DateTime.Now - _panelBuiltAt).TotalSeconds < PanelReuseSeconds)
         {
             cur.UpdateClipboard();
@@ -1780,7 +1940,12 @@ public partial class IslandWindow : Window
             if (_volume.Current is { } vc) { cur.VolumeValue = vc.vol; cur.IsMuted = vc.mute; }
             cur.IsLightTheme = Services.ControlService.IsSystemLightTheme();
             if (Services.ControlService.GetNightLightOn() is { } nl) cur.NightLightOn = nl;
-            expandedPanel.SyncQuickControlsFromData();
+            if (_expandedPanel is not null)
+            {
+                if (!ReferenceEquals(_expandedPanel.DataContext, cur))
+                    _expandedPanel.DataContext = cur;
+                _expandedPanel.SyncQuickControlsFromData();
+            }
             return;
         }
         // 构建失败后别每帧重试（Frame_Tick 在 DataContext 为空时会反复调这里）
@@ -1807,7 +1972,7 @@ public partial class IslandWindow : Window
             _panelFailed = false;
             var pd = t.Result;
             // 已有面板且展开动画还在跑：先挂起，等动画落定再换（见 FrameStepBody）
-            if (expandedPanel.DataContext is not null && !_open.AtRest)
+            if (_expandedPanel?.DataContext is not null && !_open.AtRest)
             {
                 _pendingPanelData = pd;
                 return;
@@ -1839,24 +2004,14 @@ public partial class IslandWindow : Window
         }
         _panelData = pd;
         _panelBuiltAt = DateTime.Now;
-        expandedPanel.DataContext = pd;
+        if (_expandedPanel is not null)
+            _expandedPanel.DataContext = pd;
     }
 
     private PanelData BuildPanelData()
     {
         var pd = new PanelData();
-        // 控制页命令绑定（亮度步进 10%；执行后立即回读刷新显示）
         pd.BindControls(
-            new RelayCommand(_ => Task.Run(() =>
-            {
-                Services.ControlService.SetBrightness(Math.Min(100, (Services.ControlService.GetBrightness() ?? 50) + 10));
-                pd.UpdateControls();
-            })),
-            new RelayCommand(_ => Task.Run(() =>
-            {
-                Services.ControlService.SetBrightness(Math.Max(0, (Services.ControlService.GetBrightness() ?? 50) - 10));
-                pd.UpdateControls();
-            })),
             new RelayCommand(_ => Task.Run(() =>
             {
                 var enabled = Services.ControlService.WlanAdapterEnabled;
@@ -2121,38 +2276,70 @@ public partial class IslandWindow : Window
     private void ApplyPalette(Palette pal)
     {
         _palette = pal;
-        expandedPanel.CurrentPalette = _palette;
         if (IsLoaded)
         {
             islandCanvas.Palette = _palette;
-            expandedPanel.Monitor.Palette = _palette;
-            expandedPanel.AiQuotaView.Palette = _palette;
-            expandedPanel.MediaView.Palette = _palette;
-            expandedPanel.DevicesView.Palette = _palette;
             islandCanvas.InvalidateVisual();
-            expandedPanel.Monitor.InvalidateVisual();
-            expandedPanel.AiQuotaView.InvalidateVisual();
-            expandedPanel.MediaView.InvalidateVisual();
-            expandedPanel.DevicesView.InvalidateVisual();
         }
-        // 展开面板静态资源同步（CardBg/FgDim 等随主题变）
-        UpdatePanelResources();
+        if (_expandedPanel is { } ep)
+            ApplyPaletteToPanel(ep);
     }
 
-    /// <summary>把当前主题刷进展开面板的 StaticResource（XAML 用 StaticResource 故需手动同步）。</summary>
-    private void UpdatePanelResources()
+    private void ApplyPaletteToPanel(ExpandedPanel ep)
     {
-        if (!IsLoaded || _palette is null) return;
-        // 注意：面板 XAML 的引用已改为 DynamicResource，写面板自己的资源字典才会实时生效；全部冻结降低 WPF 开销
+        if (_palette is null) return;
+        ep.CurrentPalette = _palette;
+        ep.Monitor.Palette = _palette;
+        ep.AiQuotaView.Palette = _palette;
+        ep.MediaView.Palette = _palette;
+        ep.DevicesView.Palette = _palette;
+        if (IsLoaded)
+        {
+            ep.Monitor.InvalidateVisual();
+            ep.AiQuotaView.InvalidateVisual();
+            ep.MediaView.InvalidateVisual();
+            ep.DevicesView.InvalidateVisual();
+        }
+        UpdatePanelResources(ep);
+    }
+
+    /// <summary>把当前主题刷进展开面板的 DynamicResource，全部冻结降低 WPF 开销。</summary>
+    private void UpdatePanelResources(ExpandedPanel ep)
+    {
+        if (_palette is null) return;
         static SolidColorBrush Frozen(Color c, double opacity = 1.0)
         {
             var b = opacity < 0.999 ? new SolidColorBrush(c) { Opacity = opacity } : new SolidColorBrush(c);
             b.Freeze();
             return b;
         }
-        var res = expandedPanel.Resources;
+        var res = ep.Resources;
+        double glassGain = LiquidGlassStyle.GainOf(_settings.GlassReflection, _palette.SquareCorners);
         res["CardBg"] = Frozen(_palette.SurfaceAlt);
         res["CardBorder"] = Frozen(_palette.Track, _palette.IsDark ? 0.58 : 0.72);
+        res["GlassBorder"] = glassGain > 0.02
+            ? RenderKit.GlassRimBrush(_palette, _palette.Accent, glassGain * 0.78)
+            : Frozen(_palette.Track, _palette.IsDark ? 0.58 : 0.72);
+        res["GlassThumbBorder"] = glassGain > 0.02
+            ? RenderKit.GlassRimBrush(_palette, _palette.Accent, Math.Max(0.42, glassGain))
+            : Frozen(_palette.IsDark ? Colors.White : Colors.Black, 0.24);
+        if (glassGain > 0.02)
+        {
+            var thumbFill = new LinearGradientBrush { StartPoint = new Point(0.15, 0.0), EndPoint = new Point(0.85, 1.0) };
+            thumbFill.GradientStops.Add(new GradientStop(Color.FromArgb(248, 255, 255, 255), 0.0));
+            thumbFill.GradientStops.Add(new GradientStop(
+                Color.FromArgb(
+                    (byte)(_palette.IsDark ? 218 : 238),
+                    (byte)Math.Min(255, 232 + _palette.Accent.R / 12),
+                    (byte)Math.Min(255, 236 + _palette.Accent.G / 14),
+                    (byte)Math.Min(255, 242 + _palette.Accent.B / 18)), 1.0));
+            thumbFill.Freeze();
+            res["GlassThumbFill"] = thumbFill;
+        }
+        else
+        {
+            res["GlassThumbFill"] = Frozen(Colors.White);
+        }
         res["SubtleBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.06 : 0.045);
         res["HoverBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.12 : 0.085);
         res["PressBg"] = Frozen(_palette.IsDark ? Colors.White : Colors.Black, _palette.IsDark ? 0.20 : 0.14);
@@ -2163,48 +2350,46 @@ public partial class IslandWindow : Window
         res["Accent"] = Frozen(_palette.Accent);
         res["Track"] = Frozen(_palette.Track);
         res["Down"] = Frozen(_palette.Down);
-        expandedPanel.RefreshTabStyles();
+        ep.GlassReflection = _settings.GlassReflection;
+        ep.MediaView.GlassReflection = _settings.GlassReflection;
+        ep.RefreshTabStyles();
     }
 
     /// <summary>Auto 主题：系统深浅 + 壁纸主色作为 Accent（macOS 壁纸取色）。</summary>
     private static Palette AutoPalette()
     {
-        var basePal = IsSystemLight() ? Palette.Light : Palette.Dark;
+        var basePal = Services.ControlService.IsSystemLightTheme() ? Palette.Light : Palette.Dark;
         var c = RenderKit.WallpaperAccent(basePal.IsDark);
         return c is { } ac ? basePal with { Accent = ac } : basePal;
     }
 
-    private static bool IsSystemLight()
+    private void AnimateToCollapsedSize(bool bounceSquash = false)
     {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
-                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            return key?.GetValue("AppsUseLightTheme") is int v && v == 1;
-        }
-        catch { return false; }
+        var s = CurrentCollapsedSize();
+        _lastAutoW = s.Width;
+        _bodyW.To(s.Width);
+        _bodyH.To(s.Height);
+        if (bounceSquash) { _squash.Snap(0.9); _squash.To(1, 260, 0.7); }
+        WakeAnimation();
     }
 
     // ---------- 定位与动态分层表面尺寸 ----------
+    // 紧凑留边按真实绘制外延收紧（耳翼 ≤9px、悬停长大单侧 ≤8px、底影 2px），
+    // pet 窗口像素面积由 178×104 缩减 68% 至 114×52，展开静止态由 668×500 缩减 21% 至 588×448，
+    // 直接降低 CPU 软件合成与 GPU 硬件回读 + UpdateLayeredWindow 的每帧像素带宽。
     private const double MaxCollapsedW = 1040;
-    private const double WindowMargin = 40;
-    private const double CompactPadX = 48;
-    private const double CompactPadY = 36;
+    private const double WindowMargin = 14;
+    private const double CompactPadX = 16;
+    private const double CompactPadY = 10;
 
-    /// <summary>
-    /// 展开 / 动画期间分层窗口所需宽度：只需容纳 max(展开面板, 当前与目标胶囊宽 + 悬停长大) + 阴影边距。
-    /// 原来固定按最宽胶囊 1040 开到 1120×500 DIP —— 200% 缩放下是 2240×1000 物理像素，
-    /// 展开动画每帧都要整窗回读 + UpdateLayeredWindow（约 9MB/帧），核显上明显掉帧。
-    /// 左右停靠的几何关系不同，保持原来的保守宽度。
-    /// </summary>
     private double RequiredExpandedWidth()
     {
         double cap = Math.Max(ExpandW, MaxCollapsedW);
-        if (_settings.Edge is "left" or "right") return cap + WindowMargin * 2;
-        // 预留 28px 弹簧过冲余量（_bodyW 阻尼 0.82 展开到 560 时会过冲到 ~574），
-        // 避免动画末端每过冲 1px 就触发一次 SetWindowPos 重建分层表面（实测消除 82ms+52ms 渲染停顿）。
-        double body = Math.Max(Math.Max(_bodyW.Value, _bodyW.Target), _lastAutoW) + HoverGrowW;
-        return Math.Min(cap, Math.Max(ExpandW + 28, Math.Ceiling(body))) + WindowMargin * 2;
+        // 动画运动中预留 28px 弹簧过冲余量避免每帧 SetWindowPos；静止落定后立即收紧至 ExpandW (588×448)
+        double overshoot = (!_open.AtRest || !_bodyW.AtRest) ? 28 : 0;
+        double padGrow = _expanded ? 0 : HoverGrowW;
+        double body = Math.Max(Math.Max(_bodyW.Value, _bodyW.Target), _expanded ? ExpandW : _lastAutoW) + padGrow;
+        return Math.Min(cap, Math.Max(ExpandW + overshoot, Math.Ceiling(body))) + WindowMargin * 2;
     }
 
     /// <summary>窗口矩形覆盖最大胶囊宽 + 展开面板（560×420）+ 阴影边距，四边停靠均不裁切圆角。</summary>
@@ -2267,12 +2452,15 @@ public partial class IslandWindow : Window
         if (_bodyRect.Width > 0 && _bodyRect.Height > 0)
             islandCanvas.BodyRect = RenderKit.SafeRect(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, _bodyRect.Width, _bodyRect.Height);
 
-        expandedPanel.HorizontalAlignment = HorizontalAlignment.Left;
-        expandedPanel.VerticalAlignment = VerticalAlignment.Top;
-        expandedPanel.Margin = new Thickness(
-            expandRect.X - _winLeftDip + (ExpandW - expandedPanel.Width) / 2,
-            expandRect.Y - _winTopDip + (ExpandH - expandedPanel.Height) / 2,
-            0, 0);
+        if (_expandedPanel is { } ep)
+        {
+            ep.HorizontalAlignment = HorizontalAlignment.Left;
+            ep.VerticalAlignment = VerticalAlignment.Top;
+            ep.Margin = new Thickness(
+                expandRect.X - _winLeftDip + (ExpandW - ep.Width) / 2,
+                expandRect.Y - _winTopDip + (ExpandH - ep.Height) / 2,
+                0, 0);
+        }
     }
 
     /// <summary>
@@ -2280,18 +2468,30 @@ public partial class IslandWindow : Window
     /// pet 视图下像素面积由 1120×500 降至 ~206×116（缩减 95%），combo 视图缩减 ~86%，
     /// 显著降低 wpfgfx 合成线程 CPU 与 DWM 重定向位图内存占用。
     /// </summary>
-    private void SyncCompactWindowBounds()
+    private void SyncCompactWindowBounds(bool includeTargetOvershoot = false)
     {
         if (_dockMoving) return;
         if (_bodyRect.Width <= 0 || _bodyRect.Height <= 0) return;
         double maxW = Math.Max(ExpandW, MaxCollapsedW) + WindowMargin * 2;
         double maxH = ExpandH + WindowMargin * 2;
-        double w = Math.Min(maxW, Math.Ceiling(_bodyRect.Width) + CompactPadX * 2);
-        double h = Math.Min(maxH, Math.Ceiling(_bodyRect.Height) + CompactPadY * 2);
-        double newLeft = _bodyRect.X + _bodyRect.Width / 2 - w / 2;
-        double newTop = _bodyRect.Y + _bodyRect.Height / 2 - h / 2;
 
-        if (!_windowExpandedBounds
+        Rect box = _bodyRect;
+        double extraX = CompactPadX;
+        double extraY = CompactPadY;
+        if (includeTargetOvershoot)
+        {
+            var targetRect = ComputeBodyRect(Math.Max(1, _bodyW.Target), Math.Max(1, _bodyH.Target));
+            box = Rect.Union(box, targetRect);
+            extraX += 14;
+            extraY += 6;
+        }
+
+        double w = Math.Min(maxW, Math.Ceiling(box.Width) + extraX * 2);
+        double h = Math.Min(maxH, Math.Ceiling(box.Height) + extraY * 2);
+        double newLeft = box.X + box.Width / 2 - w / 2;
+        double newTop = box.Y + box.Height / 2 - h / 2;
+
+        if (!_windowExpandedBounds && !includeTargetOvershoot
             && Math.Abs(w - _winWidthDip) <= 16 && Math.Abs(h - _winHeightDip) <= 16
             && Math.Abs(newLeft - _winLeftDip) <= 12 && Math.Abs(newTop - _winTopDip) <= 12)
             return;
@@ -2336,7 +2536,6 @@ public partial class IslandWindow : Window
         _dockGrabOffset = new Point(curPhys.X / scale - center.X, curPhys.Y / scale - center.Y);
         _dockMoving = true;
         _squash.To(DockDragPolicy.PickupScale, 220, 0.85);
-        _neckStrength.To(1);
         WakeAnimation();
         return true;
     }
@@ -2463,8 +2662,8 @@ public partial class IslandWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
-            expandedPanel.Monitor.InvalidateVisual();
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && _expandedPanel is { CurrentPageIndex: ExpandedPanel.MonitorPageIndex } epDown)
+            epDown.Monitor.InvalidateVisual();
         if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate))
         {
             CancelDockMove();
@@ -2493,7 +2692,8 @@ public partial class IslandWindow : Window
             };
             if (idx >= 0)
             {
-                expandedPanel.SelectPage(idx);
+                EnsureExpandedPanel().SelectPage(idx);
+                _selectedPageIndex = idx;
                 _settings.LastPage = PageNameFromIndex(idx);
                 _settings.RequestSave();
                 e.Handled = true;
@@ -2503,8 +2703,8 @@ public partial class IslandWindow : Window
 
     private void OnPreviewKeyUp(object sender, KeyEventArgs e)
     {
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && expandedPanel.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
-            expandedPanel.Monitor.InvalidateVisual();
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && _expandedPanel is { CurrentPageIndex: ExpandedPanel.MonitorPageIndex } epUp)
+            epUp.Monitor.InvalidateVisual();
     }
 
     private void OnFilesDrop(object sender, DragEventArgs e)
@@ -2513,7 +2713,7 @@ public partial class IslandWindow : Window
         {
             string[] files = (string[])e.Data.GetData(DataFormats.FileDrop)!;
             Services.FileTrayService.Add(files);
-            if (expandedPanel.DataContext is PanelData pd) pd.ForceRefreshShelf();
+            if (_expandedPanel?.DataContext is PanelData pd) pd.ForceRefreshShelf();
             _squash.Snap(0.88); _squash.To(1, 260, 0.7);
         }
     }
@@ -2549,11 +2749,7 @@ public partial class IslandWindow : Window
         islandCanvas.ResetCompactMeasure();
         islandCanvas.CompactView = views[i];
         if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
-        var s = CurrentCollapsedSize();
-        _lastAutoW = s.Width;
-        _bodyW.To(s.Width); _bodyH.To(s.Height);
-        _squash.Snap(0.9); _squash.To(1, 260, 0.7);
-        WakeAnimation();
+        AnimateToCollapsedSize(bounceSquash: true);
         StartPetCycle();
     }
 
@@ -2631,7 +2827,7 @@ public partial class IslandWindow : Window
     public string GetHardwareSummary() => _thermal.GetHardwareSummary();
     public void RefreshShelfExternal()
     {
-        if (expandedPanel.DataContext is PanelData pd) pd.ForceRefreshShelf();
+        if (_expandedPanel?.DataContext is PanelData pd) pd.ForceRefreshShelf();
         islandCanvas.InvalidateVisual();
     }
     public void SetPetAutoCycle(bool on)
@@ -2650,25 +2846,13 @@ public partial class IslandWindow : Window
             islandCanvas.ResetCompactMeasure();
             islandCanvas.CompactView = "combo";
             if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
-            if (!_expanded)
-            {
-                var s = CurrentCollapsedSize();
-                _lastAutoW = s.Width;
-                _bodyW.To(s.Width); _bodyH.To(s.Height);
-                WakeAnimation();
-            }
+            if (!_expanded) AnimateToCollapsedSize();
         }
         else if (!on && !_settings.PetHoverOnly && islandCanvas.CompactView != _userCompactView)
         {
             islandCanvas.ResetCompactMeasure();
             islandCanvas.CompactView = _userCompactView;
-            if (!_expanded)
-            {
-                var s = CurrentCollapsedSize();
-                _lastAutoW = s.Width;
-                _bodyW.To(s.Width); _bodyH.To(s.Height);
-                WakeAnimation();
-            }
+            if (!_expanded) AnimateToCollapsedSize();
         }
         StartPetCycle();
     }
@@ -2691,13 +2875,7 @@ public partial class IslandWindow : Window
             {
                 islandCanvas.ResetCompactMeasure();
                 islandCanvas.CompactView = "pet";
-                if (!_expanded)
-                {
-                    var s = CurrentCollapsedSize();
-                    _lastAutoW = s.Width;
-                    _bodyW.To(s.Width); _bodyH.To(s.Height);
-                    WakeAnimation();
-                }
+                if (!_expanded) AnimateToCollapsedSize();
             }
         }
         else
@@ -2706,13 +2884,7 @@ public partial class IslandWindow : Window
             {
                 islandCanvas.ResetCompactMeasure();
                 islandCanvas.CompactView = _userCompactView;
-                if (!_expanded)
-                {
-                    var s = CurrentCollapsedSize();
-                    _lastAutoW = s.Width;
-                    _bodyW.To(s.Width); _bodyH.To(s.Height);
-                    WakeAnimation();
-                }
+                if (!_expanded) AnimateToCollapsedSize();
             }
             StartPetCycle();
         }
@@ -2738,8 +2910,16 @@ public partial class IslandWindow : Window
         _settings.Save();
         _weather.Settings = _settings;
         _weather.Invalidate();
+        _weatherPrimed = true;
         islandCanvas.Weather = _weather.Get();
     }
+
+    private static bool HasAnyTempItem(HashSet<string>? items)
+        => items is null
+           || items.Contains("cputemp")
+           || items.Contains("gputemp")
+           || items.Contains("ssdtemp")
+           || items.Contains("temp");
 
     // combo 信息胶囊的默认显示项：时间 + 读数表盘(C/M/G 环) + CPU/GPU 温度 + 硬盘占用 + 网速。
     // 环组已经画了 CPU/内存/GPU 的占用率，所以 cpu/gpu/mem 三个纯数字项默认不勾——需要"数字不要环"时再单独开。
@@ -2794,11 +2974,14 @@ public partial class IslandWindow : Window
             _settings.Save();
         }
         islandCanvas.ComboItems = ParseComboItems(_settings.ComboItems);
-        expandedPanel.Monitor.Items = ParseItems(_settings.MonitorItems);
         islandCanvas.ResetCompactMeasure();
         _lastAutoW = -1;
         islandCanvas.InvalidateVisual();
-        expandedPanel.Monitor.InvalidateVisual();
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.Items = ParseItems(_settings.MonitorItems);
+            ep.Monitor.InvalidateVisual();
+        }
     }
 
     /// <summary>打开 dash 显示项设置（勾选 + 实时预览）。</summary>
@@ -2809,7 +2992,6 @@ public partial class IslandWindow : Window
             CompactView = "dash", Palette = _palette, IsHitTestVisible = false,
             Width = 660, Height = 69,
             BodyRect = new Rect(0, 0, 660, 69),
-            NeckStrength = 0,
         };
         preview.LayoutTransform = new ScaleTransform(0.78, 0.78);
         OpenModuleSettings(
@@ -2834,7 +3016,6 @@ public partial class IslandWindow : Window
             CompactView = "combo", Palette = _palette, IsHitTestVisible = false,
             Width = 820, Height = 44,
             BodyRect = new Rect(0, 0, 820, 44),
-            NeckStrength = 0,
         };
         // 显示项变多，预览按比例缩一点才塞得进设置窗口
         preview.LayoutTransform = new ScaleTransform(0.62, 0.62);
@@ -2890,13 +3071,7 @@ public partial class IslandWindow : Window
         _settings.DecorNotch = on;
         _settings.RequestSave();
         islandCanvas.DecorNotch = on;
-        if (!_expanded)
-        {
-            var s = CurrentCollapsedSize();
-            _lastAutoW = s.Width;
-            _bodyW.To(s.Width); _bodyH.To(s.Height);
-            WakeAnimation();
-        }
+        if (!_expanded) AnimateToCollapsedSize();
         islandCanvas.InvalidateVisual();
     }
 
@@ -2909,19 +3084,25 @@ public partial class IslandWindow : Window
         islandCanvas.InvalidateVisual();
     }
 
+    /// <summary>切换液态玻璃反光质感档位（soft / subtle / crystal / off）。</summary>
+    public void SetGlassReflection(string mode)
+    {
+        string norm = LiquidGlassStyle.Normalize(mode);
+        _settings.GlassReflection = norm;
+        _settings.RequestSave();
+        islandCanvas.GlassReflection = norm;
+        if (_expandedPanel is { } ep)
+            UpdatePanelResources(ep);
+        islandCanvas.InvalidateVisual();
+    }
+
     /// <summary>切换信息胶囊数字主角样式与经典同级样式（对齐 macOS 版胶囊样式）。</summary>
     public void SetComboNumericHero(bool on)
     {
         _settings.ComboNumericHero = on;
         _settings.RequestSave();
         islandCanvas.ComboNumericHero = on;
-        if (!_expanded)
-        {
-            var s = CurrentCollapsedSize();
-            _lastAutoW = s.Width;
-            _bodyW.To(s.Width); _bodyH.To(s.Height);
-            WakeAnimation();
-        }
+        if (!_expanded) AnimateToCollapsedSize();
         islandCanvas.InvalidateVisual();
     }
 
@@ -2940,14 +3121,7 @@ public partial class IslandWindow : Window
         _settings.CompactView = view;
         _settings.CompactViewPinned = !_settings.PetAutoCycle;
         _settings.RequestSave();
-        if (!_expanded)
-        {
-            var s = CurrentCollapsedSize();
-            _lastAutoW = s.Width;
-            _bodyW.To(s.Width); _bodyH.To(s.Height);
-            _squash.Snap(0.9); _squash.To(1, 260, 0.7);
-            WakeAnimation();
-        }
+        if (!_expanded) AnimateToCollapsedSize(bounceSquash: true);
         StartPetCycle();
     }
 
