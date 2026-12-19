@@ -120,8 +120,8 @@ public static class ControlService
         if (targets.Count == 0) return;
         if (!TryGetWmiBrightness(out uint builtinPct)) return;
         int cur = (int)builtinPct;
-        if (!force && cur == _lastAutoFollowBuiltin) return;
-        _lastAutoFollowBuiltin = cur;
+        if (!force && cur == Volatile.Read(ref _lastAutoFollowBuiltin)) return;
+        Volatile.Write(ref _lastAutoFollowBuiltin, cur);
         foreach (var (key, pref) in targets)
         {
             int min = Math.Clamp(pref.Min, 0, 90);
@@ -341,20 +341,20 @@ public static class ControlService
                 {
                     uint min = 0, cur = 0, max = 100;
                     if (GetMonitorBrightness(hp, ref min, ref cur, ref max) && max > min)
-                        SetMonitorBrightness(hp, min + (max - min) * pct / 100);
+                        SetMonitorBrightness(hp, (uint)(min + ((ulong)(max - min) * pct) / 100UL));
                     break;
                 }
                 case DisplayControlKind.Contrast:
                 {
                     uint min = 0, cur = 0, max = 100;
                     if (GetMonitorContrast(hp, ref min, ref cur, ref max) && max > min)
-                        SetMonitorContrast(hp, min + (max - min) * pct / 100);
+                        SetMonitorContrast(hp, (uint)(min + ((ulong)(max - min) * pct) / 100UL));
                     break;
                 }
                 case DisplayControlKind.Volume:
                 {
                     if (GetVCPFeatureAndVCPFeatureReply(hp, VcpAudioSpeakerVolume, IntPtr.Zero, out _, out uint max) && max > 0)
-                        SetVCPFeature(hp, VcpAudioSpeakerVolume, max * pct / 100);
+                        SetVCPFeature(hp, VcpAudioSpeakerVolume, (uint)(((ulong)max * pct) / 100UL));
                     break;
                 }
                 case DisplayControlKind.Mute:
@@ -383,7 +383,7 @@ public static class ControlService
     private static void WriteDdcPercent(IntPtr hp, byte vcp, uint pct)
     {
         if (GetVCPFeatureAndVCPFeatureReply(hp, vcp, IntPtr.Zero, out _, out uint max) && max > 0)
-            SetVCPFeature(hp, vcp, max * pct / 100);
+            SetVCPFeature(hp, vcp, (uint)(((ulong)max * pct) / 100UL));
         else
             SetVCPFeature(hp, vcp, pct);
     }
@@ -394,7 +394,7 @@ public static class ControlService
         {
             if (!GetVCPFeatureAndVCPFeatureReply(hp, vcp, IntPtr.Zero, out uint cur, out uint max) || max == 0)
                 return null;
-            return (int)Math.Min(100u, cur * 100 / max);
+            return (int)Math.Min(100UL, ((ulong)cur * 100UL) / max);
         }
         catch { return null; }
     }
@@ -416,7 +416,7 @@ public static class ControlService
         {
             uint min = 0, cur = 0, max = 0;
             if (!GetMonitorBrightness(hp, ref min, ref cur, ref max) || max <= min || cur < min) return null;
-            return (int)Math.Min(100u, (cur - min) * 100 / (max - min));
+            return (int)Math.Min(100UL, ((ulong)(cur - min) * 100UL) / (max - min));
         }
         catch { return null; }
     }
@@ -427,7 +427,7 @@ public static class ControlService
         {
             uint min = 0, cur = 0, max = 0;
             if (!GetMonitorContrast(hp, ref min, ref cur, ref max) || max <= min || cur < min) return null;
-            return (int)Math.Min(100u, (cur - min) * 100 / (max - min));
+            return (int)Math.Min(100UL, ((ulong)(cur - min) * 100UL) / (max - min));
         }
         catch { return null; }
     }
@@ -438,7 +438,7 @@ public static class ControlService
         {
             if (!GetVCPFeatureAndVCPFeatureReply(hp, VcpAudioSpeakerVolume, IntPtr.Zero, out uint cur, out uint max) || max == 0)
                 return null;
-            return (int)Math.Min(100u, cur * 100 / max);
+            return (int)Math.Min(100UL, ((ulong)cur * 100UL) / max);
         }
         catch { return null; }
     }
@@ -525,7 +525,7 @@ public static class ControlService
 
     /// <summary>无线状态缓存：UI 每次刷新要读两个值，不缓存就是两次 netsh 进程。</summary>
     private static WlanSnapshot? _wlanCache;
-    private static DateTime _wlanCacheAt = DateTime.MinValue;
+    private static long _wlanCacheAtTick = -WlanCacheMs;
     private static readonly object _wlanGate = new();
     private const int WlanCacheMs = 1000;
 
@@ -549,16 +549,17 @@ public static class ControlService
     /// </summary>
     private static WlanSnapshot? ReadWlanState()
     {
+        long nowTick = Environment.TickCount64;
         lock (_wlanGate)
         {
-            if (_wlanCache.HasValue && (DateTime.Now - _wlanCacheAt).TotalMilliseconds < WlanCacheMs)
+            if (_wlanCache.HasValue && (nowTick - _wlanCacheAtTick) < WlanCacheMs)
                 return _wlanCache;
         }
         var snap = QueryWlanState();
         lock (_wlanGate)
         {
             _wlanCache = snap;
-            _wlanCacheAt = DateTime.Now;
+            _wlanCacheAtTick = Environment.TickCount64;
         }
         return snap;
     }
@@ -617,13 +618,14 @@ public static class ControlService
             if (string.IsNullOrWhiteSpace(nic) || nic.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0)
                 return (false, "未找到无线适配器，无法开关无线网络");
 
-            var psi = new System.Diagnostics.ProcessStartInfo("netsh",
+            string netsh = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "netsh.exe");
+            var psi = new System.Diagnostics.ProcessStartInfo(netsh,
                 $"interface set interface name=\"{nic}\" {(enable ? "enable" : "disable")}")
             { UseShellExecute = true, Verb = "runas", CreateNoWindow = true };   // 需管理员
             using var p = System.Diagnostics.Process.Start(psi);
             if (p is null || !p.WaitForExit(4000) || p.ExitCode != 0)
                 return (false, "开关无线网络失败");
-            lock (_wlanGate) { _wlanCache = null; _wlanCacheAt = DateTime.MinValue; }
+            lock (_wlanGate) { _wlanCache = null; _wlanCacheAtTick = Environment.TickCount64 - WlanCacheMs; }
             return (true, enable ? $"已请求开启无线网络（{nic}）" : $"已请求关闭无线网络（{nic}）");
         }
         catch (System.ComponentModel.Win32Exception)
@@ -678,7 +680,8 @@ public static class ControlService
     /// <summary>跑一条 netsh 命令并取回输出（带超时）；超时/失败返回 null。</summary>
     private static string? RunNetsh(string args, int timeoutMs = 3000)
     {
-        var r = Island.Core.Monitoring.ProcessRunner.Run("netsh", args, timeoutMs, useLocalCodePage: true);
+        string netsh = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "netsh.exe");
+        var r = Island.Core.Monitoring.ProcessRunner.Run(netsh, args, timeoutMs, useLocalCodePage: true);
         return r.TimedOut || r.Output.Length == 0 ? null : r.Output;
     }
 

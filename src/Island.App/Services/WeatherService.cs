@@ -41,8 +41,13 @@ public sealed class WeatherService : IDisposable
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            AllowAutoRedirect = false,
         };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(8),
+            MaxResponseContentBufferSize = 1024 * 1024,
+        };
         // UA 用当前产品名与程序集版本，避免对外暴露旧品牌与过期版本号（审查 P2-5）
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{Settings.AppVersion}");
         return client;
@@ -126,9 +131,9 @@ public sealed class WeatherService : IDisposable
         lock (_gate)
         {
             if (_disposed) return _last;
-            bool stale = _last is null || (DateTime.Now - _lastFetch).TotalMinutes > 30;
+            bool stale = _last is null || (DateTime.UtcNow - _lastFetch).TotalMinutes > 30;
             if (!stale) return _last;                                  // 缓存还新鲜
-            if (DateTime.Now < _retryAfter) return _last;              // 退避中：等自愈重试
+            if (DateTime.UtcNow < _retryAfter) return _last;           // 退避中：等自愈重试
             if (!(_fetching is null || _fetching.IsCompleted)) return _last;
 
             _fetchCts?.Dispose();
@@ -178,7 +183,7 @@ public sealed class WeatherService : IDisposable
                 // 只有当前代次可以提交。取消/换城市后完成的旧响应到这里直接丢弃。
                 if (generation != _generation || _disposed || cancellationToken.IsCancellationRequested) return;
                 _last = info;
-                _lastFetch = DateTime.Now;
+                _lastFetch = DateTime.UtcNow;
                 _coords = (lat, lon);
                 _retryDelay = MinRetryDelay;
                 _retryAfter = DateTime.MinValue;
@@ -209,7 +214,7 @@ public sealed class WeatherService : IDisposable
         {
             if (_disposed || generation != _generation) return;
             TimeSpan delay = _retryDelay;
-            _retryAfter = DateTime.Now + delay;
+            _retryAfter = DateTime.UtcNow + delay;
             _retryDelay = TimeSpan.FromTicks(Math.Min(_retryDelay.Ticks * 2, MaxRetryDelay.Ticks));
             _retryTimer ??= new System.Threading.Timer(_ => RetryTick(), null,
                 System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
@@ -269,7 +274,7 @@ public sealed class WeatherService : IDisposable
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 double lat = probe.Lat(root), lon = probe.Lon(root);
-                if (lat is < -90 or > 90 || lon is < -180 or > 180) continue;
+                if (!double.IsFinite(lat) || !double.IsFinite(lon) || lat is < -90 or > 90 || lon is < -180 or > 180) continue;
                 string city = probe.City(root) ?? "本地";
                 // 若 IP 定位返回英文拼音城市名（如 Shanghai / Beijing），尝试经 Open-Meteo 中文地理库转为中文名（与 macOS 时间胶囊对齐）
                 if (HttpGetForTest is null && !string.IsNullOrWhiteSpace(city) && IsAsciiLetters(city))

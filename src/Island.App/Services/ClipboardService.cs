@@ -697,6 +697,7 @@ public static class ClipboardService
     {
         lock (_gate)
         {
+            _initialLoadPending = false;
             if (keepPinned) _items.RemoveAll(x => !x.Pinned);
             else _items.Clear();
         }

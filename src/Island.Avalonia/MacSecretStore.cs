@@ -81,10 +81,17 @@ public sealed class MacSecretStore : ISecretStore
             RestrictToOwner(_fallbackDir, isDirectory: true);
             string p = FallbackPath(key);
             // 先写临时文件再改名：避免写到一半崩溃留下半截明文 token
-            string tmp = p + ".tmp";
-            File.WriteAllText(tmp, value.Trim());
-            RestrictToOwner(tmp, isDirectory: false);
-            File.Move(tmp, p, overwrite: true);
+            string tmp = $"{p}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
+            try
+            {
+                File.WriteAllText(tmp, value.Trim());
+                RestrictToOwner(tmp, isDirectory: false);
+                File.Move(tmp, p, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
         catch { }
     }

@@ -45,7 +45,7 @@ public sealed class MacSampler : ISampler
     private uint _lastCpuUser, _lastCpuSystem, _lastCpuIdle, _lastCpuNice;
     private bool _cpuInit;
     private long _lastIn, _lastOut;
-    private DateTime _lastNetTime;
+    private long _lastNetTick;
     private double _smoothDown, _smoothUp;
     private bool _netInit;
 
@@ -160,12 +160,13 @@ public sealed class MacSampler : ISampler
     // （macmon/Stats 同款）。采用常驻 --serve 模式：首次扫描缓存 SMC 浮点键，后续每轮仅
     // 经 stdin/stdout 问答（<2ms，~10 次内核调用），彻底消除每 3s fork/exec 与 2000+ SMC 键遍历。
     private Temps _temps = Temps.NotRequested;
-    private DateTime _tempChecked = DateTime.MinValue;
+    private long _tempCheckedTick = long.MinValue / 2;
     private string? _thermalProbePath;
     private string _tempError = "";
-    private readonly ThermalHoldFilter _cpuHold = new();
-    private readonly ThermalHoldFilter _gpuHold = new();
-    private readonly ThermalHoldFilter _ssdHold = new();
+    // 收起态每 6s 才采一次温度，保持窗口必须大于采样周期（对齐 Windows 6.5s）
+    private readonly ThermalHoldFilter _cpuHold = new(TimeSpan.FromSeconds(7.5));
+    private readonly ThermalHoldFilter _gpuHold = new(TimeSpan.FromSeconds(7.5));
+    private readonly ThermalHoldFilter _ssdHold = new(TimeSpan.FromSeconds(7.5));
 
     /// <summary>
     /// 读一次温度（<c>CPU=.. GPU=.. SSD=..</c>）。失败返回 null。
@@ -188,9 +189,10 @@ public sealed class MacSampler : ISampler
 
     private Temps SampleTemps(double intervalSec = 3)
     {
-        if ((DateTime.Now - _tempChecked).TotalSeconds < intervalSec) return _temps;
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _tempCheckedTick < intervalSec * 1000) return _temps;
         // 成功、超时和异常都按同一周期节流；失败不能每秒重启一个慢探针。
-        _tempChecked = DateTime.Now;
+        _tempCheckedTick = nowTick;
         try
         {
             if (_thermalProbePath is null)
@@ -199,12 +201,12 @@ public sealed class MacSampler : ISampler
                 if (_thermalProbePath is null)
                 {
                     _tempError = "温度探针缺失（island-thermal）";
-                    _tempChecked = DateTime.Now;
+                    _tempCheckedTick = Environment.TickCount64;
                     return _temps = UnavailableTemps(_tempError);
                 }
             }
             string line = QueryThermalDaemon(_thermalProbePath) ?? "";
-            // 解析 "CPU=48.4 GPU=60.1 SSD=32.0"，并经过 3 秒短暂缺测保持防闪烁
+            // 解析 "CPU=48.4 GPU=60.1 SSD=32.0"，并经过 7.5 秒短暂缺测保持防闪烁
             var nowUtc = DateTime.UtcNow;
             double? cpu = _cpuHold.Update(ParseTempField(line, "CPU="), nowUtc);
             double? gpu = _gpuHold.Update(ParseTempField(line, "GPU="), nowUtc);
@@ -215,7 +217,7 @@ public sealed class MacSampler : ISampler
                     cpu is { } c ? Reading<double>.Of(c) : Reading<double>.Unavailable("传感器无 CPU 读数"),
                     gpu is { } g ? Reading<double>.Of(g) : Reading<double>.Unavailable("传感器无 GPU 读数"),
                     ssd is { } s ? Reading<double>.Of(s) : Reading<double>.Unavailable("传感器无 SSD 读数"));
-                _tempChecked = DateTime.Now;
+                _tempCheckedTick = Environment.TickCount64;
             }
             else
             {
@@ -261,7 +263,7 @@ public sealed class MacSampler : ISampler
     // 无子进程、无 root、无私有 API。实测（macOS 27.2）返回 0=Nominal。
     // 注意 objc_msgSend 是可变参数函数，必须按返回类型分别声明 P/Invoke 签名。
     private string _thermalState = "";
-    private DateTime _thermalChecked = DateTime.MinValue;
+    private long _thermalCheckedTick = long.MinValue / 2;
 
     [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_getClass")]
     private static extern IntPtr ObjcGetClass(string name);
@@ -274,8 +276,9 @@ public sealed class MacSampler : ISampler
 
     private string SampleThermalState()
     {
-        if ((DateTime.Now - _thermalChecked).TotalSeconds < 15) return _thermalState;
-        _thermalChecked = DateTime.Now;
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _thermalCheckedTick < 15_000) return _thermalState;
+        _thermalCheckedTick = nowTick;
         try
         {
             var cls = ObjcGetClass("NSProcessInfo");
@@ -295,15 +298,16 @@ public sealed class MacSampler : ISampler
 
     // ---------- CPU 频率：sysctlbyname("hw.cpufrequency")（无子进程；Apple Silicon 常读不到→隐藏） ----------
     private double _cpuFreqGHz;
-    private DateTime _freqChecked = DateTime.MinValue;
+    private long _freqCheckedTick = long.MinValue / 2;
 
     [DllImport("libSystem.dylib", EntryPoint = "sysctlbyname")]
     private static extern int SysctlByName([MarshalAs(UnmanagedType.LPUTF8Str)] string name, IntPtr oldp, ref nuint oldlenp, IntPtr newp, nuint newlen);
 
     private double SampleCpuFreq()
     {
-        if ((DateTime.Now - _freqChecked).TotalSeconds < 10) return _cpuFreqGHz;
-        _freqChecked = DateTime.Now;
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _freqCheckedTick < 10_000) return _cpuFreqGHz;
+        _freqCheckedTick = nowTick;
         try
         {
             IntPtr buf = Marshal.AllocHGlobal(8);
@@ -324,15 +328,16 @@ public sealed class MacSampler : ISampler
     }
 
     // ---------- GPU：ioreg AGXAccelerator PerformanceStatistics（无 root 官方通道） ----------
-    private DateTime _gpuChecked = DateTime.MinValue;
+    private long _gpuCheckedTick = long.MinValue / 2;
     private double _gpuUsage;
     private double? _gpuMemGB;
 
     private (double usage, double? memGB) SampleGpuIoreg(double intervalSec = 2)
     {
-        if ((DateTime.Now - _gpuChecked).TotalSeconds < intervalSec) return (_gpuUsage, _gpuMemGB);
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _gpuCheckedTick < intervalSec * 1000) return (_gpuUsage, _gpuMemGB);
         // 无论成功或失败都节流 2 秒，避免非 Apple Silicon 或无读数时每秒拉起 ioreg 子进程
-        _gpuChecked = DateTime.Now;
+        _gpuCheckedTick = nowTick;
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo("ioreg", "-r -c AGXAccelerator -l")
@@ -379,7 +384,7 @@ public sealed class MacSampler : ISampler
     }
 
     // ---------- 高占用进程（TotalProcessorTime 差分，跨平台 .NET API，3 秒一采） ----------
-    private DateTime _procChecked = DateTime.MinValue;
+    private long _procCheckedTick;
     // 进程身份：PID 会被系统复用，差分时必须校验"还是不是同一个进程"
     //（主工程 SystemMonitor.IsSameProcess 同款：进程名 + 启动时间 —— 2026-11-23 复审 N-4 对齐）
     private Dictionary<int, (string Name, TimeSpan Cpu, DateTime Start)> _procPrev = new();
@@ -391,11 +396,11 @@ public sealed class MacSampler : ISampler
 
     private void SampleTopProcesses()
     {
-        var now = DateTime.Now;
-        if ((now - _procChecked).TotalSeconds < 3) return;
-        bool first = _procChecked == DateTime.MinValue;
-        double wall = first ? 0 : (now - _procChecked).TotalSeconds;
-        _procChecked = now;
+        long nowTick = Environment.TickCount64;
+        bool first = _procCheckedTick == 0;
+        if (!first && nowTick - _procCheckedTick < 3_000) return;
+        double wall = first ? 0 : (nowTick - _procCheckedTick) / 1000.0;
+        _procCheckedTick = nowTick;
 
         var prev = _procPrev;
         var next = new Dictionary<int, (string, TimeSpan, DateTime)>(256);
@@ -490,7 +495,7 @@ public sealed class MacSampler : ISampler
     }
 
     // ---------- 电池：IOKit IOPSCopyPowerSourcesInfo（30 秒一采；台式 Mac 无电池给 null） ----------
-    private DateTime _battChecked = DateTime.MinValue;
+    private long _battCheckedTick = long.MinValue / 2;
     private Reading<double> _batt = Reading<double>.NotRequested;
     private bool _battCharging;
     /// <summary>接着外部电源（与「正在充电」是两回事：满电/优化充电暂停时仍为 true）。供低电告警判定。</summary>
@@ -498,9 +503,10 @@ public sealed class MacSampler : ISampler
 
     private Reading<double> SampleBattery()
     {
-        if ((DateTime.Now - _battChecked).TotalSeconds >= 30)
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _battCheckedTick >= 30_000)
         {
-            _battChecked = DateTime.Now;
+            _battCheckedTick = nowTick;
             try
             {
                 var (pct, charging, onExternal) = ReadBatteryIOKit();
@@ -688,6 +694,13 @@ public sealed class MacSampler : ISampler
             {
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
                 if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                string n = nic.Name;
+                if (n.StartsWith("utun", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("llw", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("awdl", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("bridge", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("gif", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("stf", StringComparison.OrdinalIgnoreCase)) continue;
                 var stats = nic.GetIPStatistics();
                 inBytes += stats.BytesReceived;
                 outBytes += stats.BytesSent;
@@ -695,15 +708,16 @@ public sealed class MacSampler : ISampler
         }
         catch (Exception ex) { return (Reading<double>.Unavailable(ex.Message), Reading<double>.Unavailable(ex.Message)); }
 
-        var now = DateTime.Now;
-        if (!_netInit) { _lastIn = inBytes; _lastOut = outBytes; _lastNetTime = now; _netInit = true; return (Reading<double>.Unavailable("首个采样周期"), Reading<double>.Unavailable("首个采样周期")); }
-        double sec = (now - _lastNetTime).TotalSeconds;
-        if (sec <= 0) return (Reading<double>.Unavailable("时间间隔无效"), Reading<double>.Unavailable("时间间隔无效"));
+        long nowTick = Environment.TickCount64;
+        if (!_netInit) { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; _netInit = true; return (Reading<double>.Unavailable("首个采样周期"), Reading<double>.Unavailable("首个采样周期")); }
+        double sec = (nowTick - _lastNetTick) / 1000.0;
+        if (sec <= 0 || sec > 30.0)
+        { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; return (Reading<double>.Unavailable("时间间隔无效"), Reading<double>.Unavailable("时间间隔无效")); }
         if (inBytes < _lastIn || outBytes < _lastOut)
-        { _lastIn = inBytes; _lastOut = outBytes; _lastNetTime = now; return (Reading<double>.Unavailable("计数器重置"), Reading<double>.Unavailable("计数器重置")); }
+        { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; return (Reading<double>.Unavailable("计数器重置"), Reading<double>.Unavailable("计数器重置")); }
 
         double rawDown = (inBytes - _lastIn) / sec, rawUp = (outBytes - _lastOut) / sec;
-        _lastIn = inBytes; _lastOut = outBytes; _lastNetTime = now;
+        _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick;
         _smoothDown = _smoothDown * 0.6 + rawDown * 0.4;
         _smoothUp = _smoothUp * 0.6 + rawUp * 0.4;
         return (Reading<double>.Of(_smoothDown), Reading<double>.Of(_smoothUp));
@@ -714,15 +728,16 @@ public sealed class MacSampler : ISampler
     [DllImport("libSystem.dylib")] private static extern int host_statistics64(uint host, int flavor, IntPtr info, ref int count);
     [DllImport("libSystem.dylib")] private static extern int host_statistics(uint host, int flavor, IntPtr info, ref int count);
 
-    private DateTime _diskChecked = DateTime.MinValue;
+    private long _diskCheckedTick = long.MinValue / 2;
     private Reading<double> _disk = Reading<double>.NotRequested;
     private double _driveUsedGB, _driveTotalGB;
 
     /// <summary>根卷用量百分比与容量（GB）；30 秒一采，兼容 arm64 / x64。</summary>
     private Reading<double> SampleDisk()
     {
-        if ((DateTime.Now - _diskChecked).TotalSeconds < 30) return _disk;
-        _diskChecked = DateTime.Now;
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _diskCheckedTick < 30_000) return _disk;
+        _diskCheckedTick = nowTick;
         try
         {
             string mount = Directory.Exists("/System/Volumes/Data") ? "/System/Volumes/Data" : "/";

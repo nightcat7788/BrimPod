@@ -58,9 +58,16 @@ public sealed class WinSecretStore : ISecretStore
             finally { CryptographicOperations.ZeroMemory(plain); }
             if (cipher is null) return;
             string path = FilePathFor(key);
-            string tmp = $"{path}.tmp.{Environment.ProcessId}";
-            File.WriteAllBytes(tmp, cipher);
-            File.Move(tmp, path, overwrite: true);
+            string tmp = $"{path}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
+            try
+            {
+                File.WriteAllBytes(tmp, cipher);
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
         catch { }
     }

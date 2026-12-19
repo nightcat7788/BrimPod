@@ -650,7 +650,7 @@ public static class LocalSessionParsers
 /// <summary>按文件 LastWriteTimeUtc + Length + 首部指纹做增量偏移缓存，避免百 MB 活跃会话每追加一行都从头重扫。</summary>
 public sealed class SessionFileCache
 {
-    private sealed record CacheEntry(DateTime MtimeUtc, long Length, int HeaderHash, List<TokenUsageRecord> Records);
+    private sealed record CacheEntry(DateTime MtimeUtc, long Length, long CompleteOffset, int HeaderHash, List<TokenUsageRecord> Records);
 
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
@@ -709,13 +709,19 @@ public sealed class SessionFileCache
                         long fileLen = fs.Length;
                         var fallbackTs = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
 
+                        long completeEnd = FindLastNewlineEnd(fs, fileLen);
                         if (canAppendIncrementally
                             && prevEntry is not null
-                            && fileLen > prevEntry.Length
+                            && completeEnd > prevEntry.CompleteOffset
+                            && fileLen >= prevEntry.Length
                             && headerHash == prevEntry.HeaderHash)
                         {
-                            fs.Seek(prevEntry.Length, SeekOrigin.Begin);
-                            using var sr = new StreamReader(fs);
+                            long span = completeEnd - prevEntry.CompleteOffset;
+                            var slice = new byte[span];
+                            fs.Seek(prevEntry.CompleteOffset, SeekOrigin.Begin);
+                            int read = ReadExact(fs, slice);
+                            using var ms = new MemoryStream(slice, 0, read, writable: false);
+                            using var sr = new StreamReader(ms);
                             var delta = parser(ReadLines(sr), fallbackTs);
                             if (delta.Count == 0)
                             {
@@ -728,14 +734,33 @@ public sealed class SessionFileCache
                                 cached.AddRange(delta);
                             }
                         }
+                        else if (canAppendIncrementally
+                            && prevEntry is not null
+                            && completeEnd == prevEntry.CompleteOffset
+                            && fileLen >= prevEntry.Length
+                            && headerHash == prevEntry.HeaderHash)
+                        {
+                            cached = prevEntry.Records;
+                        }
                         else
                         {
-                            fs.Seek(0, SeekOrigin.Begin);
-                            using var sr = new StreamReader(fs);
-                            cached = parser(ReadLines(sr), fallbackTs);
+                            long readLen = canAppendIncrementally ? completeEnd : fileLen;
+                            if (readLen <= 0)
+                            {
+                                cached = new List<TokenUsageRecord>();
+                            }
+                            else
+                            {
+                                var buf = new byte[readLen];
+                                fs.Seek(0, SeekOrigin.Begin);
+                                int read = ReadExact(fs, buf);
+                                using var ms = new MemoryStream(buf, 0, read, writable: false);
+                                using var sr = new StreamReader(ms);
+                                cached = parser(ReadLines(sr), fallbackTs);
+                            }
                         }
 
-                        lock (_gate) _cache[path] = new CacheEntry(fi.LastWriteTimeUtc, fileLen, headerHash, cached);
+                        lock (_gate) _cache[path] = new CacheEntry(fi.LastWriteTimeUtc, fileLen, completeEnd, headerHash, cached);
                     }
                     catch
                     {
@@ -764,6 +789,36 @@ public sealed class SessionFileCache
         catch { }
 
         return results;
+    }
+
+    private static long FindLastNewlineEnd(FileStream fs, long fileLen)
+    {
+        if (fileLen <= 0) return 0;
+        const int chunk = 4096;
+        var buf = new byte[chunk];
+        long pos = fileLen;
+        while (pos > 0)
+        {
+            int toRead = (int)Math.Min(chunk, pos);
+            pos -= toRead;
+            fs.Seek(pos, SeekOrigin.Begin);
+            int read = ReadExact(fs, buf.AsSpan(0, toRead));
+            for (int i = read - 1; i >= 0; i--)
+                if (buf[i] == (byte)'\n') return pos + i + 1;
+        }
+        return 0;
+    }
+
+    private static int ReadExact(FileStream fs, Span<byte> dest)
+    {
+        int total = 0;
+        while (total < dest.Length)
+        {
+            int n = fs.Read(dest[total..]);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
     }
 
     private static int ComputeHeaderHash(FileStream fs)

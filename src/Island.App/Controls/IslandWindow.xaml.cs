@@ -384,7 +384,7 @@ public partial class IslandWindow : Window
             handled = true;
         }
         else if (msg == 0x0219 && wParam.ToInt32() == 0x0007) Services.DeviceService.NotifyDevicesChanged();   // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED：外设插拔立即重扫
-        else if (msg == 0x007E) { _targetMonitor = IntPtr.Zero; _screenDip = null; PositionOnEdge(); }   // 显示器拓扑变化后重定位
+        else if (msg == 0x007E) { _targetMonitor = IntPtr.Zero; _dpiScale = 0; _screenDip = null; PositionOnEdge(); }   // 显示器拓扑变化后重定位
         else if (msg == WM_SETTINGCHANGE && _settings.Theme == "Auto") ApplyTheme();   // 壁纸/深浅切换跟随
         else if (msg == WM_HOTKEY)
         {
@@ -848,7 +848,7 @@ public partial class IslandWindow : Window
             }
         }
 
-        if (busy || bodyChanged || petFrames || mediaFrames || needClockRedraw)
+        if (busy || bodyChanged || petFrames || (!_expanded && mediaFrames) || needClockRedraw)
             islandCanvas.InvalidateVisual();
 
         // 「容器先于内容」动效耦合：仅在 openP 实际变化时写 WPF DP，收起完全静止后 Collapsed 退出视觉树
@@ -2586,8 +2586,9 @@ public partial class IslandWindow : Window
     {
         if (!_dockMoving) { ResetMouseGesture(); return; }
         // 按松手时刻光标的物理坐标选定目标显示器（而非窗口面积过半所在的旧屏幕），确保跨屏刚过边线松手即可准确停靠新屏幕。
-        if (GetCursorPos(out var curPhys))
-            _targetMonitor = MonitorFromPoint(curPhys, MONITOR_DEFAULTTONEAREST);
+        if (!GetCursorPos(out var curPhys)) { CancelDockMove(); return; }
+        _targetMonitor = MonitorFromPoint(curPhys, MONITOR_DEFAULTTONEAREST);
+        _dpiScale = 0;
         _screenDip = null;
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         double scale = Math.Max(0.1, DpiScale);

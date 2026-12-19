@@ -84,7 +84,10 @@ public sealed class SystemMonitor : IDisposable
 
     public void SetInterval(int intervalMs)
     {
-        if (!_disposed) _timer.Interval = Math.Clamp(intervalMs, 250, 10000);
+        lock (_resourceLock)
+        {
+            if (!_disposed) _timer.Interval = Math.Clamp(intervalMs, 250, 10000);
+        }
     }
 
     public void Start()
@@ -767,10 +770,13 @@ public sealed class SystemMonitor : IDisposable
         }
     }
 
+    private int _pingInFlight;
+
     private void SamplePing()
     {
         long nowTick = Environment.TickCount64;
         if (_lastPingTick != 0 && nowTick - _lastPingTick < 3_000) return;
+        if (Interlocked.CompareExchange(ref _pingInFlight, 1, 0) != 0) return;
         _lastPingTick = nowTick;
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
@@ -795,6 +801,10 @@ public sealed class SystemMonitor : IDisposable
             catch
             {
                 Volatile.Write(ref _pingMs, -1);
+            }
+            finally
+            {
+                Volatile.Write(ref _pingInFlight, 0);
             }
         });
     }

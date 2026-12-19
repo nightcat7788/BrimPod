@@ -172,15 +172,29 @@ public static class StartupService
                 if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return false;
                 if (!HasAdminOnlyWriteFileAcl(full)) return false;
             }
-            foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            var dirs = new Stack<string>();
+            dirs.Push(dir);
+            while (dirs.Count > 0)
             {
-                string ext = Path.GetExtension(f);
-                if (!ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
-                    && !ext.Equals(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !ext.Equals(".sys", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) return false;
-                if (!HasAdminOnlyWriteFileAcl(f)) return false;
+                string curDir = dirs.Pop();
+                foreach (string sub in Directory.EnumerateDirectories(curDir))
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) return false;
+                    dirs.Push(sub);
+                }
+                foreach (string f in Directory.EnumerateFiles(curDir))
+                {
+                    string name = Path.GetFileName(f);
+                    string ext = Path.GetExtension(f);
+                    bool sensitive = ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                        || ext.Equals(".dll", StringComparison.OrdinalIgnoreCase)
+                        || ext.Equals(".sys", StringComparison.OrdinalIgnoreCase)
+                        || name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase)
+                        || name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase);
+                    if (!sensitive) continue;
+                    if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) return false;
+                    if (!HasAdminOnlyWriteFileAcl(f)) return false;
+                }
             }
             return true;
         }
@@ -205,7 +219,8 @@ public static class StartupService
                 var di = new DirectoryInfo(cur);
                 if (!di.Exists) return false;
                 if ((di.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-                var sec = di.GetAccessControl(AccessControlSections.Access);
+                var sec = di.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                if (!IsTrustedOwnerSid(sec.GetOwner(typeof(SecurityIdentifier)))) return false;
                 var rules = sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
                 if (!ValidateAncestorNoHijack(rules)) return false;
 
@@ -858,8 +873,9 @@ public static class StartupService
 
     private static (int Code, string Output, string Error) RunSchtasks(string args)
     {
+        string schtasks = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe");
         var r = Island.Core.Monitoring.ProcessRunner.Run(
-            "schtasks.exe", args, timeoutMs: 10_000, useLocalCodePage: true, useOemCodePage: true);
+            schtasks, args, timeoutMs: 10_000, useLocalCodePage: true, useOemCodePage: true);
         return (r.ExitCode, r.Output, r.Error);
     }
 }

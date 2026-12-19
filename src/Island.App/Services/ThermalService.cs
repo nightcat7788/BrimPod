@@ -132,7 +132,8 @@ public sealed class ThermalService : IDisposable
             try { await System.Threading.Tasks.Task.Delay(2000).ConfigureAwait(false); } catch { return; }
             lock (_gate)
             {
-                lock (_stateGate) { if (_disposed) return; }
+                bool shouldRun;
+                lock (_stateGate) { shouldRun = !_disposed && _wanted; if (_disposed) return; }
                 try { _computer?.Close(); } catch { }
                 _computer = null;
                 _sleepingSecondaryGpus.Clear();
@@ -142,7 +143,7 @@ public sealed class ThermalService : IDisposable
                 _ssdHold.Reset();
                 _mbHold.Reset();
                 _sampleCount = 0;
-                if (EnsureComputerOpenLocked()) SampleCore();
+                if (shouldRun && EnsureComputerOpenLocked()) SampleCore();
             }
         });
     }
@@ -247,16 +248,26 @@ public sealed class ThermalService : IDisposable
         }
     }
 
+    private int _sampling;
+
     private void Sample()
     {
-        lock (_gate)
+        if (Interlocked.CompareExchange(ref _sampling, 1, 0) != 0) return;
+        try
         {
-            lock (_stateGate)
+            lock (_gate)
             {
-                if (_disposed || !_wanted) return;
+                lock (_stateGate)
+                {
+                    if (_disposed || !_wanted) return;
+                }
+                if (!EnsureComputerOpenLocked()) return;
+                SampleCore();
             }
-            if (!EnsureComputerOpenLocked()) return;
-            SampleCore();
+        }
+        finally
+        {
+            Volatile.Write(ref _sampling, 0);
         }
     }
 

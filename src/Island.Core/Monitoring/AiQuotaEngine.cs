@@ -889,11 +889,17 @@ public sealed class AiQuotaEngine : IDisposable
         }
 
         var now = DateTimeOffset.UtcNow;
-        if ((now - _lastAgyCliUtc) < AntigravityCliCooldown && _lastGoodQuota.TryGetValue(QuotaDeduplicator.QuotaFetchKey(col), out var prev))
-            return prev;
+        lock (_gate)
+        {
+            if ((now - _lastAgyCliUtc) < AntigravityCliCooldown && _lastGoodQuota.TryGetValue(QuotaDeduplicator.QuotaFetchKey(col), out var prev))
+                return prev;
+        }
 
-        _lastAgyCliUtc = now;
-        string agyBin = ResolveAgyBinary();
+        string? agyBin = ResolveAgyBinary();
+        if (string.IsNullOrEmpty(agyBin))
+            return new QuotaFetchResult(false, "", "Antigravity CLI", Array.Empty<QuotaWindow>(),
+                "未安装 CLI", "未检测到 agy CLI 可执行文件");
+
         string? output = await RunShortCliAsync(agyBin, "-p /usage", 20000, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(output))
             return new QuotaFetchResult(false, "", "Antigravity CLI", Array.Empty<QuotaWindow>(),
@@ -904,6 +910,7 @@ public sealed class AiQuotaEngine : IDisposable
             return new QuotaFetchResult(false, "", "Antigravity CLI", Array.Empty<QuotaWindow>(),
                 "未解析到配额", "agy -p /usage 未返回可识别的额度行");
 
+        lock (_gate) _lastAgyCliUtc = DateTimeOffset.UtcNow;
         return new QuotaFetchResult(true, "Antigravity", "agy CLI", windows, "正常");
     }
 
@@ -922,7 +929,7 @@ public sealed class AiQuotaEngine : IDisposable
         return File.Exists(unixBin);
     }
 
-    private static string ResolveAgyBinary()
+    private static string? ResolveAgyBinary()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -938,7 +945,7 @@ public sealed class AiQuotaEngine : IDisposable
                 ".local", "bin", "agy");
             if (File.Exists(localBin)) return localBin;
         }
-        return "agy";
+        return null;
     }
 
     private async Task<QuotaFetchResult> FetchQoderQuotaAsync(QuotaColumnConfig col, bool isCn, CancellationToken ct)
@@ -1263,16 +1270,17 @@ public sealed class AiQuotaEngine : IDisposable
                     string db = Path.Combine(home, ".minimax", "v2", "sqlite", "runtime-state.sqlite");
                     if (_sqlite is not null && File.Exists(db))
                     {
-                        long minMs = cutoffUtc.ToUnixTimeMilliseconds();
+                        long minSec = cutoffUtc.ToUnixTimeSeconds();
                         try
                         {
                             foreach (var row in _sqlite.Query(db,
-                                $"SELECT id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd FROM local_runtime_token_usage WHERE ts >= {minMs}"))
+                                $"SELECT id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd FROM local_runtime_token_usage WHERE ts >= {minSec}"))
                             {
                                 long ts = ToLong(row, "ts");
                                 var dto = ts > 1_000_000_000_000L
                                     ? DateTimeOffset.FromUnixTimeMilliseconds(ts)
                                     : DateTimeOffset.FromUnixTimeSeconds(ts);
+                                if (dto < cutoffUtc) continue;
                                 records.Add(new TokenUsageRecord(
                                     dto,
                                     ToStr(row, "model") ?? "minimax-m2.5",
@@ -1295,16 +1303,17 @@ public sealed class AiQuotaEngine : IDisposable
                     string db = Path.Combine(home, ".zcode", "cli", "db", "db.sqlite");
                     if (_sqlite is not null && File.Exists(db))
                     {
-                        long minMs = cutoffUtc.ToUnixTimeMilliseconds();
+                        long minSec = cutoffUtc.ToUnixTimeSeconds();
                         try
                         {
                             foreach (var row in _sqlite.Query(db,
-                                $"SELECT id, model_id, completed_at, input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens FROM model_usage WHERE completed_at >= {minMs}"))
+                                $"SELECT id, model_id, completed_at, input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens FROM model_usage WHERE completed_at >= {minSec}"))
                             {
                                 long ts = ToLong(row, "completed_at");
                                 var dto = ts > 1_000_000_000_000L
                                     ? DateTimeOffset.FromUnixTimeMilliseconds(ts)
                                     : DateTimeOffset.FromUnixTimeSeconds(ts);
+                                if (dto < cutoffUtc) continue;
                                 records.Add(new TokenUsageRecord(
                                     dto,
                                     ToStr(row, "model_id") ?? "glm-5",

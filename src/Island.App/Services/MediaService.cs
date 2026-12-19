@@ -109,22 +109,34 @@ public sealed class MediaService : IDisposable
 
     private int _idleSkip;
 
-    private async Task PollOnceAsync()
+    private async Task PollOnceAsync(bool force = false)
     {
         if (_disposed || Interlocked.Exchange(ref _polling, 1) != 0) return;
         try
         {
+            bool curPlaying, curHasMedia;
+            GlobalSystemMediaTransportControlsSessionManager? mgr;
+            lock (_gate)
+            {
+                curPlaying = _current.IsPlaying;
+                curHasMedia = _current.HasMedia;
+                mgr = _manager;
+            }
             // 无播放会话或已暂停时降低 WinRT IPC 轮询频率（1.5s -> 4.5s），显著降低待机 CPU 唤醒
-            if (!_current.IsPlaying && Interlocked.Increment(ref _idleSkip) % 3 != 1)
+            if (!force && !curPlaying && Interlocked.Increment(ref _idleSkip) % 3 != 1)
                 return;
 
-            _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-            if (_manager is null) return;
+            if (mgr is null)
+            {
+                mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                lock (_gate) _manager ??= mgr;
+            }
+            if (mgr is null) return;
 
-            var session = _manager.GetCurrentSession();
+            var session = mgr.GetCurrentSession();
             if (session is null)
             {
-                if (_current.HasMedia) Publish(new MediaSnapshot());
+                if (curHasMedia) Publish(new MediaSnapshot());
                 return;
             }
 
@@ -353,13 +365,19 @@ public sealed class MediaService : IDisposable
         {
             try
             {
-                var mgr = _manager ?? await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                GlobalSystemMediaTransportControlsSessionManager? mgr;
+                lock (_gate) mgr = _manager;
+                if (mgr is null)
+                {
+                    mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                    lock (_gate) _manager ??= mgr;
+                }
                 var s = mgr?.GetCurrentSession();
                 if (s is not null)
                 {
                     await act(s);
                     await Task.Delay(180);
-                    await PollOnceAsync();
+                    await PollOnceAsync(force: true);
                 }
             }
             catch { }
@@ -372,15 +390,21 @@ public sealed class MediaService : IDisposable
         bool shouldRun = !_disposed && _wanted && _spectrumWanted && _current.IsPlaying;
         if (shouldRun && _loopback is null)
         {
+            WasapiLoopbackCapture? cap = null;
             try
             {
-                var cap = new WasapiLoopbackCapture();
+                cap = new WasapiLoopbackCapture();
                 cap.DataAvailable += OnAudioData;
                 cap.StartRecording();
                 _loopback = cap;
             }
             catch
             {
+                if (cap is not null)
+                {
+                    cap.DataAvailable -= OnAudioData;
+                    try { cap.Dispose(); } catch { }
+                }
                 _loopback = null;
             }
         }

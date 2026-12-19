@@ -50,6 +50,7 @@ public sealed class MacMediaService : IDisposable
     private string _activePlayer = "";
     private string _artworkTrackKey = "";
     private int _artworkMissCount;
+    private string? _artworkPendingKey;
     private byte[]? _artworkCache;
     private readonly LyricsClient _lyrics = new();
     private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
@@ -151,6 +152,7 @@ public sealed class MacMediaService : IDisposable
             bool changed;
             lock (_gate)
             {
+                if (_disposed) return;
                 changed = _current != snap;
                 _current = snap;
             }
@@ -316,6 +318,11 @@ public sealed class MacMediaService : IDisposable
 
         lock (_gate)
         {
+            if (_artworkPendingKey != key)
+            {
+                _artworkPendingKey = key;
+                _artworkMissCount = 0;
+            }
             if (bytes is not null)
             {
                 _artworkTrackKey = key;

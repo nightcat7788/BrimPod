@@ -307,6 +307,11 @@ internal static class McpAndUxTests
             check("MCP: TryReadNextMessage 支持含中文 UTF-8 Content-Length 帧与超限单行拦截",
                 ok1 && isCl1 && !over1 && msg1 == unicodeBody
                 && ok2 && !isCl2 && over2);
+
+            using var hugeSr = new StringReader("Content-Length: 2147483647\r\n\r\n{}");
+            bool okHuge = McpReadOnlyServer.TryReadNextMessage(hugeSr, 1024, out _, out bool isClHuge, out bool overHuge);
+            check("MCP: TryReadNextMessage 超大 Content-Length 立即返回超限中止而不挂起排空",
+                !okHuge && isClHuge && overHuge);
         }
         finally
         {

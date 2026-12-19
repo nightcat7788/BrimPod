@@ -304,13 +304,16 @@ public static class McpReadOnlyServer
         }
         catch { }
 
-        while (TryReadNextMessage(Console.In, MaxStdioRequestChars, out string? msg, out bool useContentLength, out bool tooLarge))
+        while (true)
         {
+            bool ok = TryReadNextMessage(Console.In, MaxStdioRequestChars, out string? msg, out bool useContentLength, out bool tooLarge);
             if (tooLarge)
             {
                 WriteStdioResponse(ErrorJson(null, -32600, "Request payload exceeds 1 MiB limit"), useContentLength);
+                if (!ok) break;   // Content-Length 超限已放弃排空，直接退出避免帧错位或阻塞
                 continue;
             }
+            if (!ok) break;
             if (string.IsNullOrWhiteSpace(msg)) continue;
             string? response = HandleRequestLine(msg, isEnabled, loadState);
             if (response is not null)
@@ -373,9 +376,9 @@ public static class McpReadOnlyServer
 
                     if (contentLen > maxChars)
                     {
-                        DrainUtf8Bytes(reader, contentLen);
+                        // 不按不可信长度排空，避免攻击者发送 2 GiB Content-Length 挂死 stdio 循环或吞掉后续帧
                         tooLarge = true;
-                        return true;
+                        return false;
                     }
 
                     var bodySb = new StringBuilder(Math.Min(contentLen, 4096));
@@ -426,23 +429,6 @@ public static class McpReadOnlyServer
             else overflow = true;
         }
         return sb.Length > 0 ? sb.ToString().TrimEnd('\r') : null;
-    }
-
-    private static void DrainUtf8Bytes(TextReader reader, int byteCount)
-    {
-        int utf8Bytes = 0;
-        while (utf8Bytes < byteCount)
-        {
-            int bch = reader.Read();
-            if (bch < 0) break;
-            char c = (char)bch;
-            if (char.IsHighSurrogate(c))
-            {
-                int low = reader.Read();
-                if (low >= 0) { utf8Bytes += 4; continue; }
-            }
-            utf8Bytes += c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3);
-        }
     }
 
     public static string? HandleRequestLine(string line, Func<bool> isEnabled, Func<McpStateSnapshot?> loadState)

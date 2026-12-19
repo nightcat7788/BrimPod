@@ -82,16 +82,17 @@ Name: "adminautostart"; Description: "{cm:AdminAutoStart}"; Check: IsAdminInstal
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
 
 [Run]
-Filename: "icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /setowner ""*S-1-5-32-544"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-admin-autostart"; Flags: runhidden runascurrentuser waituntilterminated; Tasks: adminautostart
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode and WizardIsTaskSelected('adminautostart')
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: (not IsAdminInstallMode) or (not WizardIsTaskSelected('adminautostart'))
 
 [UninstallRun]
-Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v BrimPod /f"; Flags: runhidden; RunOnceId: "RemoveBrimPodRun"
-Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v MyIsland /f"; Flags: runhidden; RunOnceId: "RemoveLegacyMyIslandRun"
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""BrimPod-AutoStart"" /F"; Flags: runhidden; RunOnceId: "RemoveBrimPodTask"
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""MyIsland-AutoStart"" /F"; Flags: runhidden; RunOnceId: "RemoveLegacyMyIslandTask"
+Filename: "{sys}\reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v BrimPod /f"; Flags: runhidden; RunOnceId: "RemoveBrimPodRun"
+Filename: "{sys}\reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v MyIsland /f"; Flags: runhidden; RunOnceId: "RemoveLegacyMyIslandRun"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""BrimPod-AutoStart"" /F"; Flags: runhidden; RunOnceId: "RemoveBrimPodTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""MyIsland-AutoStart"" /F"; Flags: runhidden; RunOnceId: "RemoveLegacyMyIslandTask"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -137,6 +138,26 @@ begin
   end;
 end;
 
+function ShouldHardenAppDir(): Boolean;
+var
+  AppDir, Leaf, Pf, Pf32: String;
+begin
+  Result := False;
+  if not IsAdminInstallMode then Exit;
+  AppDir := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  Pf := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf}')));
+  Pf32 := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf32}')));
+  Leaf := LowerCase(ExtractFileName(AppDir));
+  { Only harden dedicated BrimPod/MyIsland folders or subfolders of Program Files }
+  if (Leaf = 'brimpod') or (Leaf = 'myisland') then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if ((Pf <> '') and (Pos(Pf + '\', AppDir) = 1)) or ((Pf32 <> '') and (Pos(Pf32 + '\', AppDir) = 1)) then
+    Result := True;
+end;
+
 procedure CleanupLegacyDir(const OldDir: String; const AllowExecUninstaller: Boolean);
 var
   OldUnins: String;
@@ -153,8 +174,9 @@ begin
     end
     else
     begin
-      { Never execute any binary inside user-writable %LOCALAPPDATA% while elevated: remove legacy files directly }
-      DelTree(OldDir, True, True, True);
+      { Never run binaries or elevated DelTree on user-writable %LOCALAPPDATA%: drop back to the original user token }
+      if Pos('"', OldDir) = 0 then
+        ExecAsOriginalUser(ExpandConstant('{sys}\cmd.exe'), '/d /c rmdir /s /q "' + OldDir + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B1E6C4A-52D8-4E7F-9A63-C5E09FB4D210}_is1');
     end;
   end;
