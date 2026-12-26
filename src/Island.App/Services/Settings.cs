@@ -42,6 +42,8 @@ public sealed class Settings : IDisposable
     public string TranslateTargetLang { get; set; } = "zh-CN";
     /// <summary>可选自定义 OpenAI 兼容 HTTPS 翻译接口地址（API Key 加密保存在系统凭据库）。</summary>
     public string TranslateApiUrl { get; set; } = "";
+    /// <summary>可选自定义翻译模型名（留空默认 gpt-4o-mini，便于对接 DeepSeek / Qwen / Ollama 等接口）。</summary>
+    public string TranslateModel { get; set; } = "";
     /// <summary>允许将底部胶囊拖入任务栏左右空隙停靠（零注入，空间不足自动退回工作区）。</summary>
     public bool TaskbarDockEnabled { get; set; } = true;
     public bool TaskbarDocked { get; set; } = false;
@@ -306,6 +308,7 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(TranslateEnabled), out bool transOn)) TranslateEnabled = transOn;
         if (TryReadField(root, nameof(TranslateTargetLang), out string transLang)) TranslateTargetLang = transLang;
         if (TryReadField(root, nameof(TranslateApiUrl), out string transUrl)) TranslateApiUrl = transUrl;
+        if (TryReadField(root, nameof(TranslateModel), out string transModel)) TranslateModel = transModel;
         if (TryReadField(root, nameof(TaskbarDockEnabled), out bool tbOn)) TaskbarDockEnabled = tbOn;
         if (TryReadField(root, nameof(TaskbarDocked), out bool tbDocked)) TaskbarDocked = tbDocked;
         if (TryReadField(root, nameof(TaskbarSide), out string tbSide)) TaskbarSide = tbSide == "left" ? "left" : "right";

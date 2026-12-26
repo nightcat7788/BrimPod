@@ -17,6 +17,10 @@ public static class WindowPolicy
     /// <summary>窗口右上角控制按钮默认保留宽度（最小化 + 最大化 + 关闭 + 边缘留白）。</summary>
     public const double DefaultWindowButtonsWidth = 148.0;
 
+    /// <summary>窗口隐藏和暂停划词翻译共用同一全屏判断，临时告警不改变它。</summary>
+    public static bool HideForFullscreen(bool hideFullscreen, bool isDistracting, string? processName, string? whitelist)
+        => hideFullscreen && isDistracting && !MatchesProcessWhitelist(processName, whitelist);
+
     /// <summary>按进程名匹配逗号/分号/换行分隔的白名单（自动剥离路径与 .exe 后缀，忽略大小写）。</summary>
     public static bool MatchesProcessWhitelist(string? processName, string? whitelistRaw)
     {
@@ -45,6 +49,21 @@ public static class WindowPolicy
             s = s[..^4];
         return s.Trim();
     }
+
+    /// <summary>
+    /// 判断前景窗口是否应参与顶部胶囊避让：仅针对同屏贴顶且位于右上角（最大化或紧贴工作区右缘）的真实窗口，
+    /// 避免居中胶囊因普通浮窗/左半屏窗口的关闭按钮靠近屏幕中部而左右漂移或下沉。
+    /// </summary>
+    public static bool IsButtonAvoidCandidate(
+        bool isMaximized,
+        double windowTop,
+        double windowRight,
+        double windowWidth,
+        double workTop,
+        double workRight)
+        => windowWidth > 200
+           && windowTop <= workTop + 18
+           && (isMaximized || windowRight >= workRight - 24);
 
     /// <summary>
     /// 顶部收起态胶囊自动避让前景窗口右上角关闭/最大化/最小化按钮。

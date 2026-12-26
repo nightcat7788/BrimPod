@@ -366,6 +366,21 @@ public sealed class IslandCanvas : DpiAwareElement
         return true;
     }
 
+    private const double ActivityLeft = 38, ActivityRight = 14, ActivityGap = 6;
+    private const double ActivityTitleSize = 11.5, ActivityBodySize = 10.5;
+
+    // 与实际绘制使用相同的字体、DPI 和单行格式，避免中文标点或较长的来源标签挤掉短译文。
+    internal double MeasureActivityWidth(string title, string subtitle, double minimum)
+    {
+        const double maximum = 440;
+        var pal = Palette ?? Palette.Dark;
+        var heading = Trimmed(title, ActivityTitleSize, pal.Text, maximum, true, Ppd);
+        var body = Trimmed(subtitle, ActivityBodySize, pal.TextDim, maximum, false, Ppd);
+        double width = ActivityLeft + heading.WidthIncludingTrailingWhitespace + ActivityGap
+            + body.WidthIncludingTrailingWhitespace + ActivityRight;
+        return Math.Clamp(Math.Ceiling(width) + 2, minimum, maximum);
+    }
+
     private void DrawActivity(DrawingContext dc, Palette pal, Rect r, double cy, ActivityView act)
     {
         double ppd = Ppd;
@@ -384,6 +399,8 @@ public sealed class IslandCanvas : DpiAwareElement
         {
             "volume" => act.Muted ? "✕" : "♪",
             "music" => "♫",
+            "translation" => "译",
+            "notification" => "讯",
             "battery" => "!",
             "temp" => "!",
             "quota" => "◈",
@@ -392,18 +409,18 @@ public sealed class IslandCanvas : DpiAwareElement
         var gFt = Text(badgeGlyph, 10.5, tint, true, ppd);
         dc.DrawText(gFt, new Point(badgeC.X - gFt.Width / 2, cy - gFt.Height / 2));
 
-        double leftX = r.X + 38;
-        // 曲目/通知双段式（歌名 + 歌手）
+        double leftX = r.X + ActivityLeft;
+        // 曲目、译文和通知共用标题与正文布局。
         if (!string.IsNullOrWhiteSpace(act.Subtitle))
         {
-            double avail = Math.Max(40, r.Right - 14 - leftX);
-            var titleFt = Trimmed(act.Label, 11.5, pal.Text, avail * 0.62, true, ppd);
+            double avail = Math.Max(40, r.Right - ActivityRight - leftX);
+            var titleFt = Trimmed(act.Label, ActivityTitleSize, pal.Text, avail * 0.62, true, ppd);
             dc.DrawText(titleFt, new Point(leftX, cy - titleFt.Height / 2));
-            double subX = leftX + titleFt.WidthIncludingTrailingWhitespace + 6;
-            double subAvail = Math.Max(0, r.Right - 14 - subX);
+            double subX = leftX + titleFt.WidthIncludingTrailingWhitespace + ActivityGap;
+            double subAvail = Math.Max(0, r.Right - ActivityRight - subX);
             if (subAvail > 24)
             {
-                var subFt = Trimmed(act.Subtitle!, 10.5, pal.TextDim, subAvail, false, ppd);
+                var subFt = Trimmed(act.Subtitle!, ActivityBodySize, pal.TextDim, subAvail, false, ppd);
                 dc.DrawText(subFt, new Point(subX, cy - subFt.Height / 2));
             }
             return;

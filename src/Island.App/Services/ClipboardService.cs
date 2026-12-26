@@ -723,7 +723,7 @@ public static class ClipboardService
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll")]
-    private static extern IntPtr GetClipboardOwner();
+    internal static extern IntPtr GetClipboardOwner();
     [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
+    internal static extern uint GetClipboardSequenceNumber();
 }

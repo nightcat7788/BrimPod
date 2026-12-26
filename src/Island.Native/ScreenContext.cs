@@ -39,9 +39,7 @@ public static class ForegroundDetector
         IntPtr hwnd = GetForegroundWindow();
         var ctx = new ScreenContext { Handle = hwnd };
 
-        bool exclusive = false;
-        if (SHQueryUserNotificationState(out int qns) == 0)
-            exclusive = qns is QUNS_BUSY or QUNS_RUNNING_D3D_FULL_SCREEN or QUNS_PRESENTATION_MODE;
+        bool exclusive = SHQueryUserNotificationState(out int qns) == 0 && IsExclusiveState(qns);
 
         ForegroundKind kind = ForegroundKind.Other;
         string proc = "";
@@ -93,6 +91,10 @@ public static class ForegroundDetector
 
         return ctx with { Kind = kind, Exclusive = exclusive, ProcessName = proc, Title = title };
     }
+
+    // QUNS_BUSY 在退出 F11 后仍可能持续返回。普通忙碌状态由前台窗口实际覆盖范围判断。
+    internal static bool IsExclusiveState(int state)
+        => state is QUNS_RUNNING_D3D_FULL_SCREEN or QUNS_PRESENTATION_MODE;
 
     /// <summary>纯分类逻辑（供单测验证桌面/全屏游戏与视频/最大化判定）。</summary>
     internal static ForegroundKind ClassifyWindow(

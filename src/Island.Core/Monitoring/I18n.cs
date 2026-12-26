@@ -296,6 +296,32 @@ public static class I18n
             result = ForLang(lang, $"{p} procs · {t} threads", $"{p} プロセス · {t} スレッド", $"{p} 行程 · {t} 執行緒");
             return true;
         }
+        var mConns = Regex.Match(s, @"^(\d+)\s*连接$");
+        if (mConns.Success)
+        {
+            string n = mConns.Groups[1].Value;
+            string en = n == "1" ? "1 conn" : $"{n} conns";
+            result = ForLang(lang, en, $"{n} 接続", $"{n} 連線");
+            return true;
+        }
+        if (s.StartsWith("本次会话 ", StringComparison.Ordinal))
+        {
+            string rest = s["本次会话 ".Length..];
+            result = ForLang(lang, $"Session {rest}", $"セッション {rest}", $"本次工作階段 {rest}");
+            return true;
+        }
+        if (s.StartsWith("今日峰值 ", StringComparison.Ordinal))
+        {
+            string rest = s["今日峰值 ".Length..];
+            result = ForLang(lang, $"Peak {rest}", $"最大 {rest}", $"今日峰值 {rest}");
+            return true;
+        }
+        if (s.StartsWith("峰值 ", StringComparison.Ordinal))
+        {
+            string rest = s["峰值 ".Length..];
+            result = ForLang(lang, $"Peak {rest}", $"最大 {rest}", $"峰值 {rest}");
+            return true;
+        }
         if (s.StartsWith("运行 ", StringComparison.Ordinal))
         {
             string up = FormatUptimeLocalized(s["运行 ".Length..], lang);
@@ -542,6 +568,41 @@ public static class I18n
         ["需管理员"] = ("Admin Req.", "管理者必要", "需管理員"),
         ["读不到"] = ("N/A", "取得不可", "無法讀取"),
         ["核显无接口"] = ("iGPU N/A", "iGPU 非対応", "內顯無介面"),
+
+        // 网络流量统计子视图
+        ["网络流量统计"] = ("Network Traffic", "通信量統計", "網路流量統計"),
+        ["统计"] = ("Stats", "統計", "統計"),
+        ["统计 ›"] = ("Stats ›", "統計 ›", "統計 ›"),
+        ["流量统计"] = ("Traffic Stats", "通信量統計", "流量統計"),
+        ["流量统计 ›"] = ("Traffic Stats ›", "通信量統計 ›", "流量統計 ›"),
+        ["← 返回监控"] = ("← Monitor", "← モニター", "← 返回監控"),
+        ["今日累计"] = ("Today Total", "今日の合計", "今日累計"),
+        ["近7日累计"] = ("Last 7 Days", "直近7日合計", "近7日累計"),
+        ["近30日累计"] = ("Last 30 Days", "直近30日合計", "近30日累計"),
+        ["本次会话"] = ("This Session", "今回セッション", "本次工作階段"),
+        ["今日峰值"] = ("Today Peak", "今日の最大速度", "今日峰值"),
+        ["峰值"] = ("Peak", "最大", "峰值"),
+        ["网卡分项"] = ("Adapters", "アダプター別", "網路卡分項"),
+        ["应用流量榜"] = ("App Traffic", "アプリ別通信量", "應用流量榜"),
+        ["实时"] = ("Live", "リアルタイム", "即時"),
+        ["累计"] = ("Total", "累計", "累計"),
+        ["重置"] = ("Reset", "リセット", "重設"),
+        ["确认清零?"] = ("Confirm?", "消去確認?", "確認清零?"),
+        ["确认清零？"] = ("Confirm?", "消去確認？", "確認清零？"),
+        ["需提权统计流量"] = ("Admin required for traffic", "通信量計測には管理者権限が必要", "需提權統計流量"),
+        ["暂无活跃网络应用"] = ("No active network apps", "通信中のアプリはありません", "暫無活躍網路應用"),
+        ["暂无网卡流量记录"] = ("No adapter traffic recorded", "アダプターの通信履歴がありません", "暫無網路卡流量記錄"),
+        ["暂无历史流量记录"] = ("No traffic history yet", "通信履歴がありません", "暫無歷史流量記錄"),
+        ["有线网络"] = ("Ethernet", "有線LAN", "有線網路"),
+        ["无线网络"] = ("Wi-Fi", "Wi-Fi", "無線網路"),
+        ["其他网络"] = ("Other Network", "その他", "其他網路"),
+        ["有线"] = ("LAN", "有線", "有線"),
+        ["无线"] = ("Wi-Fi", "無線", "無線"),
+        ["实时趋势"] = ("Live Trend", "リアルタイム推移", "即時趨勢"),
+        ["近7日趋势"] = ("7-Day Trend", "7日間の推移", "近7日趨勢"),
+        ["近30日趋势"] = ("30-Day Trend", "30日間の推移", "近30日趨勢"),
+        ["连接数"] = ("Connections", "接続数", "連線數"),
+        ["活跃连接"] = ("Active Conns", "アクティブ接続", "活躍連線"),
 
         // 媒体页
         ["播放中"] = ("PLAYING", "再生中", "播放中"),

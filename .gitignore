@@ -17,6 +17,7 @@ packaging/macos/.build-num
 *.user
 *.suo
 .vscode/
+.agents/
 .DS_Store
 Thumbs.db
 

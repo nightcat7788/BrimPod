@@ -86,6 +86,9 @@ public sealed record MonitorSnapshot
     /// <summary>当前活跃连接类型：wifi / ethernet / ""。</summary>
     public string LinkType { get; init; } = "";
 
+    /// <summary>网络流量统计快照（历史趋势 + 物理网卡分项 + 应用流量榜）。</summary>
+    public TrafficStatsSnapshot? TrafficStats { get; init; }
+
     /// <summary>系统运行时长（小时，TickCount64）。</summary>
     public double UptimeHours { get; init; }
     /// <summary>进程数（PDH System\Processes）。</summary>
@@ -273,6 +276,129 @@ public sealed class ProcessOrderFreezer
         // 新行也成为下一轮冻结顺序的一部分；消失的旧行则自然淘汰。
         _frozenKeys.Clear();
         foreach (var p in result) _frozenKeys.Add(KeyOf(p));
+        return result.ToArray();
+    }
+
+    public void Reset()
+    {
+        _frozenKeys.Clear();
+        _lastSortKey = "";
+    }
+}
+
+/// <summary>单日网络流量统计点（按日期升序）。</summary>
+public sealed record DailyTrafficPoint
+{
+    public string Date { get; init; } = ""; // "yyyy-MM-dd"，按日期升序
+    public long DownBytes { get; init; }
+    public long UpBytes { get; init; }
+}
+
+/// <summary>单个物理网卡的网络流量分项统计。</summary>
+public sealed record AdapterTrafficStat
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Kind { get; init; } = "other"; // "wifi" | "ethernet" | "other"
+    public bool IsUp { get; init; }
+    public long SessionDown { get; init; }
+    public long SessionUp { get; init; }
+    public long TodayDown { get; init; }
+    public long TodayUp { get; init; }
+    public long Days7Down { get; init; }
+    public long Days7Up { get; init; }
+    public long Days30Down { get; init; }
+    public long Days30Up { get; init; }
+}
+
+/// <summary>单个应用的网络流量或活跃连接数统计。</summary>
+public sealed record AppTrafficStat
+{
+    public int Pid { get; init; }
+    public string Name { get; init; } = "";
+    public string ExePath { get; init; } = "";
+    public double DownSpeed { get; init; }
+    public double UpSpeed { get; init; }
+    public long SessionDown { get; init; }
+    public long SessionUp { get; init; }
+    public int ActiveConnections { get; init; }
+}
+
+/// <summary>网络流量统计子视图消费的不可变快照。</summary>
+public sealed record TrafficStatsSnapshot
+{
+    public static readonly TrafficStatsSnapshot Empty = new();
+    public long SessionDown { get; init; }
+    public long SessionUp { get; init; }
+    public long TodayDown { get; init; }
+    public long TodayUp { get; init; }
+    public long Days7Down { get; init; }
+    public long Days7Up { get; init; }
+    public long Days30Down { get; init; }
+    public long Days30Up { get; init; }
+    public double PeakDownSpeed { get; init; }
+    public double PeakUpSpeed { get; init; }
+    public DailyTrafficPoint[] DailyHistory { get; init; } = Array.Empty<DailyTrafficPoint>();
+    public AdapterTrafficStat[] Adapters { get; init; } = Array.Empty<AdapterTrafficStat>();
+    public AppTrafficStat[] TopApps { get; init; } = Array.Empty<AppTrafficStat>();
+    public bool AppTrafficNeedsAdmin { get; init; }
+    public bool AppTrafficReady { get; init; }
+}
+
+/// <summary>
+/// 应用流量榜悬停行序冻结器（对齐 <see cref="ProcessOrderFreezer"/>）：
+/// 指针停在榜单上时保持已有行位置不跳动、同时实时刷新各行数值；
+/// 指针移开或切换「实时 / 累计」排序维度后立即按新快照排序。
+/// </summary>
+public sealed class AppTrafficOrderFreezer
+{
+    private readonly List<string> _frozenKeys = new(16);
+    private string _lastSortKey = "";
+
+    private static string KeyOf(AppTrafficStat app)
+        => !string.IsNullOrEmpty(app.ExePath)
+            ? $"{app.Name}\0{app.ExePath}"
+            : !string.IsNullOrEmpty(app.Name)
+                ? app.Name
+                : $"pid:{app.Pid}";
+
+    public AppTrafficStat[] Apply(AppTrafficStat[]? incoming, bool frozen, string sortKey)
+    {
+        if (incoming is null || incoming.Length == 0)
+        {
+            if (!frozen) Reset();
+            return Array.Empty<AppTrafficStat>();
+        }
+
+        if (!frozen || !string.Equals(_lastSortKey, sortKey, StringComparison.Ordinal) || _frozenKeys.Count == 0)
+        {
+            _lastSortKey = sortKey;
+            _frozenKeys.Clear();
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in incoming)
+                if (keys.Add(KeyOf(app))) _frozenKeys.Add(KeyOf(app));
+            return incoming;
+        }
+
+        var freshByKey = new Dictionary<string, AppTrafficStat>(incoming.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var app in incoming)
+            freshByKey[KeyOf(app)] = app;
+
+        var result = new List<AppTrafficStat>(incoming.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string key in _frozenKeys)
+        {
+            if (freshByKey.TryGetValue(key, out var updated))
+            {
+                result.Add(updated);
+                seen.Add(key);
+            }
+        }
+        foreach (var app in incoming)
+            if (seen.Add(KeyOf(app))) result.Add(app);
+
+        _frozenKeys.Clear();
+        foreach (var app in result) _frozenKeys.Add(KeyOf(app));
         return result.ToArray();
     }
 

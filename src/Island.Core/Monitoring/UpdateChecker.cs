@@ -54,12 +54,32 @@ public static class UpdateChecker
         return client;
     });
 
+    /// <summary>判断当前 Windows 实例是否为便携运行（目录中无卸载程序且不在 Program Files 内）。</summary>
+    public static bool IsPortableInstall()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            if (File.Exists(Path.Combine(baseDir, "unins000.exe"))) return false;
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            if ((!string.IsNullOrEmpty(pf) && baseDir.StartsWith(pf, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(pf86) && baseDir.StartsWith(pf86, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
     public static async Task<ReleaseCheckResult> CheckLatestAsync(
         string currentVersion,
         HttpClient? httpClient = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool? preferPortable = null)
     {
         string cur = NormalizeVersionString(currentVersion);
+        bool portable = preferPortable ?? IsPortableInstall();
         try
         {
             var client = httpClient ?? SharedHttp.Value;
@@ -70,7 +90,7 @@ public static class UpdateChecker
                 if (legacyResp.IsSuccessStatusCode)
                 {
                     string legacyJson = await legacyResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    return ParseGitHubReleaseJson(legacyJson, cur);
+                    return ParseGitHubReleaseJson(legacyJson, cur, portable);
                 }
             }
             if ((int)resp.StatusCode == 403 || (int)resp.StatusCode == 429)
@@ -86,7 +106,7 @@ public static class UpdateChecker
                     I18n.T($"检查更新失败（HTTP {(int)resp.StatusCode}）"));
             }
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseGitHubReleaseJson(json, cur);
+            return ParseGitHubReleaseJson(json, cur, portable);
         }
         catch (TaskCanceledException)
         {
@@ -98,7 +118,7 @@ public static class UpdateChecker
         }
     }
 
-    public static ReleaseCheckResult ParseGitHubReleaseJson(string json, string currentVersion)
+    public static ReleaseCheckResult ParseGitHubReleaseJson(string json, string currentVersion, bool preferPortable = false)
     {
         string cur = NormalizeVersionString(currentVersion);
         if (string.IsNullOrWhiteSpace(json))
@@ -126,7 +146,7 @@ public static class UpdateChecker
             int cmp = CompareSemVer(currentVersion, rawTag);
             if (cmp < 0)
             {
-                var asset = SelectPreferredAsset(root);
+                var asset = SelectPreferredAsset(root, preferPortable);
                 return new ReleaseCheckResult(
                     true, true, cur, latest, safeUrl,
                     I18n.T($"发现新版本 v{latest}（当前 v{cur}）"),
@@ -174,6 +194,8 @@ public static class UpdateChecker
             string name = a.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String ? np.GetString() ?? "" : "";
             string dl = a.TryGetProperty("browser_download_url", out var dp) && dp.ValueKind == JsonValueKind.String ? dp.GetString() ?? "" : "";
             long size = a.TryGetProperty("size", out var sp) && sp.TryGetInt64(out long sv) ? sv : 0;
+            if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name || name.Contains("..", StringComparison.Ordinal))
+                continue;
             if (!IsSafeAssetDownloadUrl(dl)) continue;
 
             string? sha = ExtractSha256FromReleaseBody(body, name);
@@ -242,12 +264,14 @@ public static class UpdateChecker
             if (!resp.IsSuccessStatusCode)
                 return (false, $"下载失败（HTTP {(int)resp.StatusCode}）");
 
-            // 重定向终址也必须属于 GitHub 官方发布域或 GitHub CDN
-            string finalHost = resp.RequestMessage?.RequestUri?.Host ?? "";
-            if (!finalHost.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-                && !finalHost.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+            // 重定向终址也必须使用 HTTPS 且属于 GitHub 官方发布域或 GitHub CDN
+            var finalUri = resp.RequestMessage?.RequestUri;
+            string finalHost = finalUri?.Host ?? "";
+            if (finalUri?.Scheme != Uri.UriSchemeHttps
+                || (!finalHost.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                    && !finalHost.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
             {
-                return (false, "拒绝从非官方域名下载更新包");
+                return (false, "拒绝从非官方或非 HTTPS 域名下载更新包");
             }
 
             long total = resp.Content.Headers.ContentLength ?? asset.SizeBytes;
@@ -307,44 +331,55 @@ public static class UpdateChecker
         }
     }
 
-    /// <summary>生成安全的退出/重启更新脚本（兼容安装版 Setup.exe 与便携版 ZIP 原目录覆盖）。</summary>
+    /// <summary>生成安全的退出/重启更新脚本（兼容安装版 Setup.exe 与便携版 ZIP 原目录覆盖，支持中文路径与超时退出）。</summary>
     public static string? ScheduleWindowsUpdate(string packagePath, bool isInstaller, bool restartAfter, int currentPid)
     {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(packagePath) || !File.Exists(packagePath))
+        if (!OperatingSystem.IsWindows() || currentPid <= 0 || !File.Exists(packagePath))
             return null;
         try
         {
-            string appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            string appDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
             string exePath = Environment.ProcessPath ?? Path.Combine(appDir, "BrimPod.exe");
-            string scriptPath = Path.Combine(Path.GetTempPath(), $"brimpod-update-{Environment.ProcessId}.cmd");
-            string escPkg = packagePath.Replace("\"", "");
-            string escDir = appDir.Replace("\"", "");
-            string escExe = exePath.Replace("\"", "");
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine("@echo off");
-            sb.AppendLine($"set PID={currentPid}");
-            sb.AppendLine(":waitloop");
-            sb.AppendLine("tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul");
-            sb.AppendLine("if %ERRORLEVEL%==0 (timeout /t 1 /nobreak >nul & goto waitloop)");
-            if (isInstaller)
-            {
-                sb.AppendLine($"start /wait \"\" \"{escPkg}\" /SILENT /NORESTART");
-            }
-            else
-            {
-                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                sb.AppendLine($"\"{ps}\" -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '{escPkg.Replace("'", "''")}' -DestinationPath '{escDir.Replace("'", "''")}' -Force\"");
-            }
-            if (restartAfter)
-                sb.AppendLine($"start \"\" \"{escExe}\"");
-            sb.AppendLine("del /f /q \"%~f0\" >nul 2>&1");
-            File.WriteAllText(scriptPath, sb.ToString(), System.Text.Encoding.Default);
+            string updDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "updates");
+            Directory.CreateDirectory(updDir);
+            string scriptPath = Path.Combine(updDir, $"brimpod-update-{Guid.NewGuid():N}.ps1");
+            string script = BuildUpdateScript(Path.GetFullPath(packagePath), appDir, exePath, isInstaller, restartAfter, currentPid);
+            // Windows PowerShell 5.1 依赖 BOM 识别脚本中的非 ASCII 路径。
+            File.WriteAllText(scriptPath, script, System.Text.Encoding.UTF8);
             return scriptPath;
         }
         catch
         {
             return null;
         }
+    }
+
+    internal static string BuildUpdateScript(string package, string appDir, string exe, bool installer, bool restart, int pid)
+    {
+        static string Literal(string path) => "'" + path.Replace("'", "''") + "'";
+        string install = installer
+            ? """
+              $setup = Start-Process -FilePath $package -ArgumentList '/SILENT','/NORESTART' -Wait -PassThru
+              if ($setup.ExitCode -ne 0) { throw "安装失败，退出码 $($setup.ExitCode)" }
+              """
+            : $"Expand-Archive -LiteralPath $package -DestinationPath {Literal(appDir)} -Force -ErrorAction Stop";
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            try {
+                $old = $null
+                try { $old = [System.Diagnostics.Process]::GetProcessById({{pid}}) }
+                catch [System.ArgumentException] { } # 旧进程已经退出
+                if ($null -ne $old -and !$old.WaitForExit(60000)) { throw '等待旧进程退出超时，更新已取消' }
+                $package = {{Literal(package)}}
+                {{install}}
+                {{(restart ? $"Start-Process -FilePath {Literal(exe)}" : "")}}
+            } catch {
+                Add-Content -LiteralPath (Join-Path $PSScriptRoot 'update.log') -Encoding UTF8 -Value "$(Get-Date -Format o) $($_.Exception.Message)"
+                exit 1
+            } finally {
+                Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+            }
+            """;
     }
 
     public static string NormalizeVersionString(string? ver)

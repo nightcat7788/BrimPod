@@ -505,6 +505,7 @@ public partial class App : Application
             ApplyAiQuotaConfig = () => _island?.ApplyAiQuotaConfig(),
             McpChanged = () => _island?.NotifyMcpChanged(),
             BehaviorOptionsChanged = () => _island?.NotifyBehaviorOptionsChanged(),
+            NotificationError = () => _island?.NotificationError,
             ScheduleUpdate = (scriptPath, restartNow) =>
             {
                 _pendingUpdateScript = scriptPath;
@@ -515,6 +516,11 @@ public partial class App : Application
             },
             IsElevated = IsElevated(),
         }, initialPage);
+        if (_island is { } island)
+        {
+            island.NotificationFailed += win.RefreshNotificationStatus;
+            win.Closed += (_, _) => island.NotificationFailed -= win.RefreshNotificationStatus;
+        }
         _island?.ResetTransientLockStates();
         win.ShowDialog();
     }
@@ -843,6 +849,7 @@ public partial class App : Application
     private void SetEdge(string edge)
     {
         _settings.Edge = edge;
+        _settings.TaskbarDocked = false;
         _settings.Save();
         _island?.RepositionExternal();
     }
@@ -893,13 +900,15 @@ public partial class App : Application
         {
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_pendingUpdateScript)
+                string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                using var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(powershell)
                 {
-                    UseShellExecute = true,
-                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _pendingUpdateScript },
                 });
             }
-            catch { }
+            catch (Exception ex) { LogException(ex); }
         }
         if (_mutex is not null)
         {

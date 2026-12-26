@@ -33,6 +33,9 @@
     <Compile Include="..\..\src\Island.Avalonia\HotKeyClient.cs" Link="Merged\Avalonia\HotKeyClient.cs" />
     <!-- 剪贴板去重：只测纯判断，不读取系统剪贴板 -->
     <Compile Include="..\..\src\Island.App\Services\ClipboardService.cs" Link="Merged\App\ClipboardService.cs" />
+    <Compile Include="..\..\src\Island.App\Services\SelectionClipboard.cs" Link="Merged\App\SelectionClipboard.cs" />
+    <Compile Include="..\..\src\Island.App\Services\SelectionMouseInput.cs" Link="Merged\App\SelectionMouseInput.cs" />
+    <Compile Include="..\..\src\Island.App\Services\NotificationSession.cs" Link="Merged\App\NotificationSession.cs" />
     <Compile Include="..\..\src\Island.Core\Monitoring\*.cs" Link="Merged\Core\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\Island.App\Themes\Theme.cs" Link="Merged\App\Theme.cs" />
     <!-- 温度驱动探测：纯只读注册表检测 PawnIO 官方签名驱动（已彻底移除旧 inpoutx64 未签名直读） -->
@@ -53,6 +56,8 @@
     <Compile Include="..\..\src\Island.Native\ScreenContext.cs" Link="Merged\ScreenContext.cs" />
     <!-- 进程快照（纯 P/Invoke ntdll，无 NuGet 依赖） -->
     <Compile Include="..\..\src\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
+    <!-- 应用级网络流量采样器（纯 P/Invoke iphlpapi，无 NuGet 依赖） -->
+    <Compile Include="..\..\src\Island.Native\ProcessTrafficSampler.cs" Link="Merged\ProcessTrafficSampler.cs" />
     <!-- macOS 端纯逻辑（零 Avalonia 依赖，2026-12-08 P2-6 新增）：
          ClipLogic 从 ClipboardHistory.cs 拆出，避免测试工程（WPF）链接 Avalonia。 -->
     <Compile Include="..\..\src\Island.Avalonia\ClipLogic.cs" Link="Merged\Avalonia\ClipLogic.cs" />

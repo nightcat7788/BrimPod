@@ -15,6 +15,9 @@ public interface ISampler : IDisposable
 
     /// <summary>动态调整后台采样周期（毫秒）。</summary>
     void SetInterval(int intervalMs) { }
+
+    /// <summary>清空网络流量统计并立即落盘。</summary>
+    void ResetTrafficStats() { }
 }
 
 public static class Samplers
@@ -44,10 +47,18 @@ public sealed class MacSampler : ISampler
     private readonly System.Timers.Timer _timer;
     private uint _lastCpuUser, _lastCpuSystem, _lastCpuIdle, _lastCpuNice;
     private bool _cpuInit;
-    private long _lastIn, _lastOut;
+    private readonly Dictionary<string, (long In, long Out)> _nicPrev = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long In, long Out)> _nicCurrent = new(StringComparer.Ordinal);
+    private readonly List<AdapterTrafficDelta> _adapterDeltasBuf = new(4);
+    private readonly NetworkTrafficLedger _trafficLedger = new();
+    private readonly NettopTrafficTracker _nettopTracker = new();
+    private bool _ledgerLoaded;
+    private long _nettopCheckedTick;
+    private string _linkType = "";
     private long _lastNetTick;
     private double _smoothDown, _smoothUp;
     private bool _netInit;
+    private MonitorSnapshot? _lastSnapshot;
 
     public event Action<MonitorSnapshot>? Snapshot;
 
@@ -79,6 +90,32 @@ public sealed class MacSampler : ISampler
         _disposed = true;
         _timer.Stop();
         _timer.Dispose();
+        _trafficLedger.Save(force: true);
+    }
+
+    public void ResetTrafficStats()
+    {
+        if (_disposed) return;
+        _trafficLedger.Reset();
+        _nettopTracker.Reset();
+        var prev = Volatile.Read(ref _lastSnapshot);
+        if (prev is not null)
+        {
+            var emptyStats = _trafficLedger.BuildSnapshot(
+                _nettopTracker.CurrentApps,
+                appTrafficNeedsAdmin: false,
+                appTrafficReady: _nettopTracker.IsReady);
+            var updated = prev with
+            {
+                SessionDownload = emptyStats.SessionDown,
+                SessionUpload = emptyStats.SessionUp,
+                TodayDownload = emptyStats.TodayDown,
+                TodayUpload = emptyStats.TodayUp,
+                TrafficStats = emptyStats,
+            };
+            Volatile.Write(ref _lastSnapshot, updated);
+            if (!_disposed) Snapshot?.Invoke(updated);
+        }
     }
 
     private volatile SamplerDemand _demand = SamplerDemand.Collapsed;
@@ -99,6 +136,11 @@ public sealed class MacSampler : ISampler
     private void SampleCore()
     {
         if (_disposed) return;
+        if (!_ledgerLoaded)
+        {
+            _ledgerLoaded = true;
+            _trafficLedger.Load();
+        }
         SamplerDemand d = _demand;
         if (d == SamplerDemand.None) return;
 
@@ -108,15 +150,23 @@ public sealed class MacSampler : ISampler
         Reading<double> down = Reading<double>.NotRequested, up = Reading<double>.NotRequested;
         if (d.HasFlag(SamplerDemand.Network)) (down, up) = ReadNetwork();
         Reading<double> batt = d.HasFlag(SamplerDemand.Battery) ? SampleBattery() : Reading<double>.NotRequested;
-        if (d.HasFlag(SamplerDemand.Processes)) SampleTopProcesses();
+        if (d.HasFlag(SamplerDemand.Processes))
+        {
+            SampleTopProcesses();
+            SampleNettopApps();
+        }
         bool expandedMonitor = d.HasFlag(SamplerDemand.Processes);
         var (gpu, gpuMem) = d.HasFlag(SamplerDemand.Gpu) ? SampleGpuIoreg(expandedMonitor ? 2 : 4) : (0, (double?)null);
         double freq = d.HasFlag(SamplerDemand.CpuFrequency) ? SampleCpuFreq() : 0;
         var temps = d.HasFlag(SamplerDemand.Temperatures) ? SampleTemps(expandedMonitor ? 3 : 6) : Temps.NotRequested;
         string thermalState = d.HasFlag(SamplerDemand.Temperatures) ? SampleThermalState() : _thermalState;
         Reading<double> disk = d.HasFlag(SamplerDemand.Disk) ? SampleDisk() : Reading<double>.NotRequested;
+        var trafficStats = _trafficLedger.BuildSnapshot(
+            _nettopTracker.CurrentApps,
+            appTrafficNeedsAdmin: false,
+            appTrafficReady: _nettopTracker.IsReady);
 
-        if (!_disposed) Snapshot?.Invoke(new MonitorSnapshot
+        var snap = new MonitorSnapshot
         {
             CpuUsage = cpu.GetValueOrDefault(0),
             CpuFrequencyGHz = freq,
@@ -137,9 +187,15 @@ public sealed class MacSampler : ISampler
             BatteryCharging = _battCharging,
             BatteryOnExternalPower = _battOnExternalPower,
             TopProcesses = d.HasFlag(SamplerDemand.Processes) ? _topProcesses : null,
-        TopProcessesByMem = d.HasFlag(SamplerDemand.Processes) ? _topProcessesByMem : null,
+            TopProcessesByMem = d.HasFlag(SamplerDemand.Processes) ? _topProcessesByMem : null,
             DownloadSpeed = down.GetValueOrDefault(0),
             UploadSpeed = up.GetValueOrDefault(0),
+            SessionDownload = trafficStats.SessionDown,
+            SessionUpload = trafficStats.SessionUp,
+            TodayDownload = trafficStats.TodayDown,
+            TodayUpload = trafficStats.TodayUp,
+            LinkType = _linkType,
+            TrafficStats = trafficStats,
             UptimeHours = Environment.TickCount64 / 3_600_000.0,
             Status = new ReadingStatus
             {
@@ -147,7 +203,9 @@ public sealed class MacSampler : ISampler
                 CpuTemp = temps.Cpu, GpuTemp = temps.Gpu, SsdTemp = temps.Ssd, Battery = batt,
                 Gpu = d.HasFlag(SamplerDemand.Gpu) ? Reading<double>.Of(gpu) : Reading<double>.NotRequested,
             },
-        });
+        };
+        Volatile.Write(ref _lastSnapshot, snap);
+        if (!_disposed) Snapshot?.Invoke(snap);
     }
 
     private readonly record struct Temps(Reading<double> Cpu, Reading<double> Gpu, Reading<double> Ssd)
@@ -684,10 +742,14 @@ public sealed class MacSampler : ISampler
         catch (Exception ex) { return (Reading<double>.Unavailable(ex.Message), 0, 0); }
     }
 
-    // ---------- 网速：.NET NetworkInterface 差分（与 Windows 版同口径） ----------
+    // ---------- 网速与物理网卡分项：.NET NetworkInterface 差分（与 Windows 版同口径） ----------
     private (Reading<double> down, Reading<double> up) ReadNetwork()
     {
-        long inBytes = 0, outBytes = 0;
+        long deltaIn = 0, deltaOut = 0;
+        string detectedLink = "";
+        _nicCurrent.Clear();
+        _adapterDeltasBuf.Clear();
+
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -700,27 +762,111 @@ public sealed class MacSampler : ISampler
                     || n.StartsWith("awdl", StringComparison.OrdinalIgnoreCase)
                     || n.StartsWith("bridge", StringComparison.OrdinalIgnoreCase)
                     || n.StartsWith("gif", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("stf", StringComparison.OrdinalIgnoreCase)) continue;
+                    || n.StartsWith("stf", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("anpi", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("ap", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("lo", StringComparison.OrdinalIgnoreCase)) continue;
+
                 var stats = nic.GetIPStatistics();
-                inBytes += stats.BytesReceived;
-                outBytes += stats.BytesSent;
+                string kind = ClassifyMacAdapterKind(nic);
+                if (kind == "wifi") detectedLink = "wifi";
+                else if (detectedLink.Length == 0 && kind == "ethernet") detectedLink = "ethernet";
+
+                _nicCurrent[nic.Id] = (stats.BytesReceived, stats.BytesSent);
+                long dIn = 0, dOut = 0;
+                if (_nicPrev.TryGetValue(nic.Id, out var prev))
+                {
+                    if (stats.BytesReceived > prev.In) dIn = stats.BytesReceived - prev.In;
+                    if (stats.BytesSent > prev.Out) dOut = stats.BytesSent - prev.Out;
+                }
+                deltaIn += dIn;
+                deltaOut += dOut;
+                _adapterDeltasBuf.Add(new AdapterTrafficDelta(nic.Id, nic.Name, kind, true, dIn, dOut));
             }
         }
-        catch (Exception ex) { return (Reading<double>.Unavailable(ex.Message), Reading<double>.Unavailable(ex.Message)); }
+        catch (Exception ex)
+        {
+            return (Reading<double>.Unavailable(ex.Message), Reading<double>.Unavailable(ex.Message));
+        }
+
+        _linkType = detectedLink;
+        _nicPrev.Clear();
+        foreach (var kv in _nicCurrent) _nicPrev[kv.Key] = kv.Value;
 
         long nowTick = Environment.TickCount64;
-        if (!_netInit) { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; _netInit = true; return (Reading<double>.Unavailable("首个采样周期"), Reading<double>.Unavailable("首个采样周期")); }
-        double sec = (nowTick - _lastNetTick) / 1000.0;
-        if (sec <= 0 || sec > 30.0)
-        { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; return (Reading<double>.Unavailable("时间间隔无效"), Reading<double>.Unavailable("时间间隔无效")); }
-        if (inBytes < _lastIn || outBytes < _lastOut)
-        { _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick; return (Reading<double>.Unavailable("计数器重置"), Reading<double>.Unavailable("计数器重置")); }
+        if (!_netInit)
+        {
+            _lastNetTick = nowTick;
+            _netInit = true;
+            return (Reading<double>.Unavailable("首个采样周期"), Reading<double>.Unavailable("首个采样周期"));
+        }
 
-        double rawDown = (inBytes - _lastIn) / sec, rawUp = (outBytes - _lastOut) / sec;
-        _lastIn = inBytes; _lastOut = outBytes; _lastNetTick = nowTick;
+        double sec = (nowTick - _lastNetTick) / 1000.0;
+        _lastNetTick = nowTick;
+        if (sec <= 0.05 || sec > 30.0)
+        {
+            _smoothDown = _smoothUp = 0;
+            return (Reading<double>.Unavailable("时间间隔无效"), Reading<double>.Unavailable("时间间隔无效"));
+        }
+
+        double rawDown = deltaIn / sec, rawUp = deltaOut / sec;
         _smoothDown = _smoothDown * 0.6 + rawDown * 0.4;
         _smoothUp = _smoothUp * 0.6 + rawUp * 0.4;
+        _trafficLedger.Record(deltaIn, deltaOut, _smoothDown, _smoothUp, _adapterDeltasBuf);
         return (Reading<double>.Of(_smoothDown), Reading<double>.Of(_smoothUp));
+    }
+
+    private static string ClassifyMacAdapterKind(NetworkInterface nic)
+    {
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
+            || nic.Description.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase)
+            || nic.Description.Contains("AirPort", StringComparison.OrdinalIgnoreCase))
+            return "wifi";
+        if (nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
+            or NetworkInterfaceType.GigabitEthernet
+            or NetworkInterfaceType.FastEthernetT
+            or NetworkInterfaceType.FastEthernetFx
+            or NetworkInterfaceType.Ethernet3Megabit)
+            return "ethernet";
+        return "other";
+    }
+
+    private readonly Dictionary<int, string> _macExePathCache = new(64);
+
+    /// <summary>按需应用流量榜（仅在展开监控页时 3 秒节流运行 nettop，收起态零子进程开销）。</summary>
+    private void SampleNettopApps()
+    {
+        long nowTick = Environment.TickCount64;
+        if (_nettopCheckedTick != 0 && nowTick - _nettopCheckedTick < 3_000) return;
+        double elapsedSec = _nettopCheckedTick == 0 ? 0 : (nowTick - _nettopCheckedTick) / 1000.0;
+        _nettopCheckedTick = nowTick;
+
+        try
+        {
+            var r = ProcessRunner.Run("nettop", "-P -x -L 1 -J bytes_in,bytes_out", timeoutMs: 2500);
+            if (!r.TimedOut && !string.IsNullOrWhiteSpace(r.Output))
+                _nettopTracker.Update(r.Output, elapsedSec, ResolveMacExePath);
+        }
+        catch
+        {
+            // nettop 不可用或超时：保留上次快照，不阻断其它监控采样
+        }
+    }
+
+    private string ResolveMacExePath(int pid)
+    {
+        if (pid <= 0) return "";
+        if (_macExePathCache.TryGetValue(pid, out string? cached)) return cached;
+        if (_macExePathCache.Count > 512) _macExePathCache.Clear();
+        string path = "";
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            path = p.MainModule?.FileName ?? "";
+        }
+        catch { }
+        _macExePathCache[pid] = path;
+        return path;
     }
 
     // ---------- libSystem P/Invoke ----------

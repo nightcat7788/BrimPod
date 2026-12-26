@@ -44,7 +44,8 @@ public static class Translator
         string? customApiUrl = null,
         string? customApiKey = null,
         HttpClient? httpClient = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? customModel = null)
     {
         if (string.IsNullOrWhiteSpace(text))
             return new TranslationResult(false, "", "", "没有可翻译的文本");
@@ -60,7 +61,8 @@ public static class Translator
         {
             if (!IsSafeHttpsEndpoint(customApiUrl))
                 return new TranslationResult(false, "", "自定义 API", "自定义翻译接口必须使用 HTTPS");
-            return await TranslateViaOpenAiAsync(client, customApiUrl.Trim(), customApiKey.Trim(), trimmed, target, ct)
+            string model = string.IsNullOrWhiteSpace(customModel) ? "gpt-4o-mini" : customModel.Trim();
+            return await TranslateViaOpenAiAsync(client, customApiUrl.Trim(), customApiKey.Trim(), model, trimmed, target, ct)
                 .ConfigureAwait(false);
         }
 
@@ -75,17 +77,44 @@ public static class Translator
         _ => "zh-CN",
     };
 
+    /// <summary>保留中日文同语种时的反向翻译。拉丁字母不足以确定英文源，不能因此改写英文目标。</summary>
+    public static (string Source, string Target) ResolveMyMemoryPair(string text, string targetLang)
+    {
+        string target = NormalizeTargetLang(targetLang);
+        if (LooksJapanese(text)) return ("ja", target == "ja" ? "en" : target);
+        if (text.Any(c => c is >= '\uAC00' and <= '\uD7A3' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F'))
+            return ("ko", target);
+        if (LooksMostlyHan(text)) return ("zh-CN", target == "zh-CN" ? "en" : target);
+
+        // ELS 在很短的问候语上容易混淆相近语言，优先使用明确的单词线索。
+        var words = text.AsSpan().TrimStart();
+        int end = 0;
+        while (end < words.Length && char.IsLetter(words[end])) end++;
+        string? source = (text.Length <= 64 ? words[..end].ToString().ToLowerInvariant() : "") switch
+        {
+            "bonjour" or "bonsoir" or "merci" or "salut" => "fr",
+            "hola" or "gracias" => "es",
+            "ciao" or "grazie" => "it",
+            "danke" => "de",
+            "hello" or "thanks" => "en",
+            _ => WindowsLanguageDetector.Detect(text),
+        };
+        if (source is null && target != "en" && text.Any(char.IsAsciiLetter)
+            && !text.Any(c => char.IsLetter(c) && !char.IsAsciiLetter(c)))
+            source = "en";
+        // 不把未知源当作英语反向翻译，也不向 MyMemory 发送非标准语言代码或重复语言对。
+        return (source is null || source == target ? "" : source, target);
+    }
+
     private static async Task<TranslationResult> TranslateViaMyMemoryAsync(
         HttpClient client, string text, string target, CancellationToken ct)
     {
         try
         {
-            string source = LooksMostlyCjk(text) && target.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                ? "zh-CN"
-                : (LooksMostlyCjk(text) ? "auto" : "en");
-            // MyMemory 不接受 auto，英文源与中文互译最稳；混合文本回退 autodetect
-            if (source == "auto") source = "autodetect";
-            string url = $"https://api.mymemory.translated.net/get?q={Uri.EscapeDataString(text)}&langpair={Uri.EscapeDataString(source)}|{Uri.EscapeDataString(target)}";
+            var (source, effTarget) = await Task.Run(() => ResolveMyMemoryPair(text, target), ct).ConfigureAwait(false);
+            if (source.Length == 0)
+                return new TranslationResult(false, "", "MyMemory", "无法确定源语言或与目标语言相同，请选择更长的文本或更换目标语言");
+            string url = $"https://api.mymemory.translated.net/get?q={Uri.EscapeDataString(text)}&langpair={Uri.EscapeDataString(source)}|{Uri.EscapeDataString(effTarget)}";
             using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return new TranslationResult(false, "", "MyMemory", $"HTTP {(int)resp.StatusCode}");
@@ -103,7 +132,7 @@ public static class Translator
     }
 
     private static async Task<TranslationResult> TranslateViaOpenAiAsync(
-        HttpClient client, string endpoint, string apiKey, string text, string target, CancellationToken ct)
+        HttpClient client, string endpoint, string apiKey, string model, string text, string target, CancellationToken ct)
     {
         try
         {
@@ -112,7 +141,7 @@ public static class Translator
                 : endpoint.TrimEnd('/') + "/chat/completions";
             string payload = JsonSerializer.Serialize(new
             {
-                model = "gpt-4o-mini",
+                model,
                 temperature = 0.1,
                 messages = new object[]
                 {
@@ -147,12 +176,29 @@ public static class Translator
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+            int? respStatus = null;
+            if (root.TryGetProperty("responseStatus", out var stProp))
+            {
+                if (stProp.ValueKind == JsonValueKind.Number && stProp.TryGetInt32(out int code))
+                    respStatus = code;
+                else if (stProp.ValueKind == JsonValueKind.String && int.TryParse(stProp.GetString(), out int sCode))
+                    respStatus = sCode;
+            }
+            string details = root.TryGetProperty("responseDetails", out var detProp) && detProp.ValueKind == JsonValueKind.String
+                ? (detProp.GetString() ?? "").Trim()
+                : "";
+            if (respStatus is int rs && rs != 200)
+                return new TranslationResult(false, "", "MyMemory", details.Length > 0 ? details : $"翻译接口错误 ({rs})");
+
             if (root.TryGetProperty("responseData", out var data)
                 && data.ValueKind == JsonValueKind.Object
                 && data.TryGetProperty("translatedText", out var tt)
                 && tt.ValueKind == JsonValueKind.String)
             {
                 string val = (tt.GetString() ?? "").Trim();
+                if (val.StartsWith("MYMEMORY WARNING:", StringComparison.OrdinalIgnoreCase)
+                    || val.StartsWith("PLEASE SELECT TWO DISTINCT LANGUAGES", StringComparison.OrdinalIgnoreCase))
+                    return new TranslationResult(false, "", "MyMemory", val);
                 if (val.Length > 0)
                     return new TranslationResult(true, val, "MyMemory");
             }
@@ -190,15 +236,24 @@ public static class Translator
         }
     }
 
-    private static bool LooksMostlyCjk(string s)
+    private static bool LooksJapanese(string s)
     {
-        int cjk = 0, total = 0;
+        foreach (char c in s)
+        {
+            if (c is >= '\u3040' and <= '\u30FF') return true;
+        }
+        return false;
+    }
+
+    private static bool LooksMostlyHan(string s)
+    {
+        int han = 0, total = 0;
         foreach (char c in s)
         {
             if (char.IsWhiteSpace(c) || char.IsPunctuation(c)) continue;
             total++;
-            if (c is >= '\u4E00' and <= '\u9FFF' or >= '\u3040' and <= '\u30FF') cjk++;
+            if (c is >= '\u4E00' and <= '\u9FFF') han++;
         }
-        return total > 0 && cjk * 2 >= total;
+        return total > 0 && han * 2 >= total;
     }
 }

@@ -13,7 +13,20 @@ internal static class FeatureSuiteTests
             && !WindowPolicy.MatchesProcessWhitelist("notepad", "chrome.exe, code.exe")
             && !WindowPolicy.MatchesProcessWhitelist("chrome", ""));
 
+        check("WindowPolicy: 仅全屏隐藏时暂停划词，白名单、退出全屏及关闭隐藏均恢复",
+            WindowPolicy.HideForFullscreen(true, true, "game", "editor.exe")
+            && !WindowPolicy.HideForFullscreen(true, true, "game", "Game.exe")
+            && !WindowPolicy.HideForFullscreen(true, false, "game", "")
+            && !WindowPolicy.HideForFullscreen(false, true, "game", ""));
+
         // ---------- WindowPolicy: 避让右上角窗口控制按钮 ----------
+        check("WindowPolicy: 仅最大化或贴右上角窗口参与避让，普通浮窗/左半屏窗口不漂移",
+            WindowPolicy.IsButtonAvoidCandidate(isMaximized: true, windowTop: 0, windowRight: 1536, windowWidth: 1536, workTop: 0, workRight: 1536)
+            && WindowPolicy.IsButtonAvoidCandidate(isMaximized: false, windowTop: 0, windowRight: 1536, windowWidth: 768, workTop: 0, workRight: 1536)
+            && !WindowPolicy.IsButtonAvoidCandidate(isMaximized: false, windowTop: 0, windowRight: 1115, windowWidth: 694, workTop: 0, workRight: 1536)
+            && !WindowPolicy.IsButtonAvoidCandidate(isMaximized: false, windowTop: 0, windowRight: 768, windowWidth: 768, workTop: 0, workRight: 1536)
+            && !WindowPolicy.IsButtonAvoidCandidate(isMaximized: false, windowTop: 60, windowRight: 1536, windowWidth: 800, workTop: 0, workRight: 1536));
+
         var noOverlap = WindowPolicy.ComputeButtonAvoidOffset(
             capsuleLeft: 760, capsuleWidth: 260, capsuleTop: 6, capsuleHeight: 36,
             workLeft: 0, workRight: 1920, windowRight: 1920, windowTop: 0, windowNearTop: true);
@@ -66,6 +79,16 @@ internal static class FeatureSuiteTests
               ""browser_download_url"": ""https://github.com/nightcat7788/BrimPod/releases/download/v2.0.0/BrimPod-Setup-2.0.0.exe""
             }},
             {{
+              ""name"": ""BrimPod-2.0.0-portable.zip"",
+              ""size"": 63000000,
+              ""browser_download_url"": ""https://github.com/nightcat7788/BrimPod/releases/download/v2.0.0/BrimPod-2.0.0-portable.zip""
+            }},
+            {{
+              ""name"": ""BrimPod-Setup-..\\evil.exe"",
+              ""size"": 123,
+              ""browser_download_url"": ""https://github.com/nightcat7788/BrimPod/releases/download/v2.0.0/evil.exe""
+            }},
+            {{
               ""name"": ""evil.exe"",
               ""size"": 123,
               ""browser_download_url"": ""https://evil.example/evil.exe""
@@ -80,16 +103,63 @@ internal static class FeatureSuiteTests
             && !UpdateChecker.IsSafeAssetDownloadUrl("https://evil.example/evil.exe"));
 
         using var doc = JsonDocument.Parse(releaseJson);
-        check("UpdateChecker: 忽略非官方域名的 release asset",
-            UpdateChecker.SelectPreferredAsset(doc.RootElement, preferPortable: true)?.Name == "BrimPod-Setup-2.0.0.exe");
+        check("UpdateChecker: 便携模式优先挑便携包并拒绝路径穿越文件名",
+            UpdateChecker.SelectPreferredAsset(doc.RootElement, preferPortable: true)?.Name == "BrimPod-2.0.0-portable.zip"
+            && UpdateChecker.ParseGitHubReleaseJson(releaseJson, "1.5.9", preferPortable: true).PreferredAsset?.IsInstaller == false);
+
+        var portable = UpdateChecker.BuildUpdateScript(@"C:\O'Brien\包.zip", @"C:\应用", "BrimPod.exe", false, true, 123);
+        var setup = UpdateChecker.BuildUpdateScript("setup.exe", "app", "BrimPod.exe", true, false, 123);
+        check("UpdateChecker: 等待进程超时抛错，解压失败停止，中文与单引号路径保留",
+            portable.Contains("GetProcessById(123)") && portable.Contains("!$old.WaitForExit(60000)) { throw")
+            && portable.Contains(@"'C:\O''Brien\包.zip'") && portable.Contains(@"'C:\应用' -Force -ErrorAction Stop")
+            && portable.IndexOf("Expand-Archive", StringComparison.Ordinal) < portable.IndexOf("Start-Process", StringComparison.Ordinal)
+            && portable.Contains("update.log"));
+        check("UpdateChecker: 检查安装器退出码，退出时更新不重启",
+            setup.Contains("-Wait -PassThru") && setup.Contains("$setup.ExitCode -ne 0) { throw")
+            && !setup.Contains("BrimPod.exe") && !setup.Contains("Expand-Archive"));
 
         // ---------- Translator ----------
+        var jpPair = Translator.ResolveMyMemoryPair("こんにちは世界", "zh-CN");
+        var zhPair = Translator.ResolveMyMemoryPair("你好世界", "zh-CN");
+        var enPair = Translator.ResolveMyMemoryPair("Hello world", "zh-CN");
+        check("Translator: 正确区分日文/中文/英文且不拼出相同语言对",
+            jpPair == ("ja", "zh-CN") && zhPair == ("zh-CN", "en") && enPair == ("en", "zh-CN"));
+        check("Translator: 韩语与未知语言保留目标语言",
+            Translator.ResolveMyMemoryPair("안녕하세요", "en") == ("ko", "en")
+            && Translator.ResolveMyMemoryPair("Привет", "zh-TW").Target == "zh-TW"
+            && Translator.ResolveMyMemoryPair("Bonjour le monde", "en-US") == ("fr", "en"));
+        using var handler = new TranslationHandler();
+        using var client = new System.Net.Http.HttpClient(handler);
+        var translated = Translator.TranslateAsync("Bonjour le monde", "en", httpClient: client).GetAwaiter().GetResult();
+        check("Translator: 实际请求不会把不确定的英文源改成英译中",
+            translated.Success && handler.Query.Contains("langpair=fr|en"));
+        var unknown = Translator.TranslateAsync("hello", "en", httpClient: client).GetAwaiter().GetResult();
+        check("Translator: 源语言与英文目标相同时不反向翻译、不发出重复语言对",
+            !unknown.Success && handler.Requests == 1);
+
         check("Translator: 拒绝非 HTTPS 自定义翻译接口",
             !Translator.IsSafeHttpsEndpoint("http://api.example.com/v1")
             && Translator.IsSafeHttpsEndpoint("https://api.openai.com/v1/chat/completions"));
-        var mm = Translator.ParseMyMemoryJson("{\"responseData\":{\"translatedText\":\"你好世界\"}}");
+        var mm = Translator.ParseMyMemoryJson("{\"responseStatus\":200,\"responseData\":{\"translatedText\":\"你好世界\"}}");
+        var mmErr = Translator.ParseMyMemoryJson("{\"responseStatus\":429,\"responseDetails\":\"QUOTA EXCEEDED\",\"responseData\":{\"translatedText\":\"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS\"}}");
         var oa = Translator.ParseOpenAiJson("{\"choices\":[{\"message\":{\"content\":\"Hello\"}}]}");
-        check("Translator: 正确解析 MyMemory 与 OpenAI 兼容响应",
-            mm.Success && mm.Text == "你好世界" && oa.Success && oa.Text == "Hello");
+        check("Translator: 正确解析 MyMemory 与 OpenAI 兼容响应并拦截错误状态码",
+            mm.Success && mm.Text == "你好世界" && !mmErr.Success && oa.Success && oa.Text == "Hello");
+    }
+
+    private sealed class TranslationHandler : System.Net.Http.HttpMessageHandler
+    {
+        public string Query { get; private set; } = "";
+        public int Requests { get; private set; }
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            Query = Uri.UnescapeDataString(request.RequestUri!.Query);
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage
+            {
+                Content = new System.Net.Http.StringContent("""{"responseData":{"translatedText":"Hello world"}}""")
+            });
+        }
     }
 }

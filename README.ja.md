@@ -4,7 +4,7 @@
 
 **BrimPod**（旧称 *MyIsland*）は、**Windows** と **macOS** の両方に対応した軽量ネイティブなデスクトップ・ダイナミックカプセル（Dynamic Capsule）システムモニター、AI 開発ツールのクォータ・トークン追跡、および生産性コントロールデッキです。画面の端にスマートに配置され、CPU / GPU / メモリ / ディスク / 温度、AI コーディングツールの使用枠、同期歌詞付きメディア再生、ワイヤレス機器のバッテリー残量、ミニペットをリアルタイム表示し、ホバー操作で滑らかに Bento パネルへ展開します。
 
-**最新バージョン：1.5.9** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
+**最新バージョン：1.6.1** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
 
 両プラットフォームともゼロアロケーションのネイティブ描画エンジンを採用し、`src/Island.Core` でセンサー保護機構（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4GHz HID ワイヤレス周辺機器プロトコル（`HidPeripheralProtocol`）、解析的バネ物理演算（`IslandMotion`）、LRCLIB 同期歌詞エンジン（`LyricsEngine`）、AI クォータ＆ローカルトークン集計（`AiQuotaEngine`）、オンデマンド更新確認（`UpdateChecker`）、4言語ローカライズ基盤（`I18n`）を共有しています。
 
@@ -33,13 +33,13 @@
 
 ## ダウンロード
 
-**最新リリース v1.5.9（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.9>
+**最新リリース v1.6.1（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.1>
 
 | ファイル | 対応環境 | 説明 |
 |---|---|---|
-| `BrimPod-Setup-1.5.9.exe` | Windows (x64) | 公式単一ファイルインストーラー（約 60 MB・ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 DLL 自動整理） |
-| `BrimPod-1.5.9-portable.zip` | Windows (x64) | 軽量ポータブル版（約 60 MB・全7ファイル・ドライブ直下の専用フォルダ `C:\BrimPod` 等への配置で UAC なし管理者自動起動に対応） |
-| `BrimPod-1.5.9-macos-arm64.zip` | macOS (Apple Silicon) | 自己完結型ネイティブ `BrimPod.app`（`macOS 13+`・約 41 MB、.NET ランタイム導入不要）、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
+| `BrimPod-Setup-1.6.1.exe` | Windows (x64) | 公式単一ファイルインストーラー（約 60 MB・ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 DLL 自動整理） |
+| `BrimPod-1.6.1-portable.zip` | Windows (x64) | 軽量ポータブル版（約 60 MB・全7ファイル・ドライブ直下の専用フォルダ `C:\BrimPod` 等への配置で UAC なし管理者自動起動に対応） |
+| `BrimPod-1.6.1-macos-arm64.zip` | macOS (Apple Silicon) | 自己完結型ネイティブ `BrimPod.app`（`macOS 13+`・約 41 MB、.NET ランタイム導入不要）、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
 | `SHA256SUMS.txt` | — | 全配布ファイルの SHA-256 チェックサム一覧 |
 
 > **macOS 初回起動時のご案内**：現在ローカル ad-hoc 署名を使用しています。初回起動時に「壊れているため開けません」等が表示された場合は、ターミナルで隔離属性を解除してください：
@@ -50,6 +50,9 @@
 変更履歴の詳細は [CHANGELOG.md](CHANGELOG.md) をご覧ください。
 
 ## 主な機能
+
+- **ネットワーク通信量統計（日別推移・NIC 内訳・アプリ別ランキング）**：
+  - モニター画面の通信量ボックス（`統計 ›`）または速度エリアをクリックしてドリルダウン表示（`Esc` で復帰・2段階誤操作防止リセット対応）。**今日 / 7日 / 30日** の日別送受信バーチャート（ホバーで日別詳細表示）、Wi-Fi / 有線 NIC 別シェア、ピーク速度、および展開時のみオンデマンド計測する **`リアルタイム | 累計` アプリ別通信量ランキング**（折りたたみ時の追加負荷 `0%`）を搭載。
 
 - **リキッドガラス光学 UI・超低負荷ネイティブ PDH・導入サイズ 67% 削減**：
   - `145°` 凍結スペキュラベベル、速度に応じて伸縮する連続タブスライダー、アルバムアート色を反映するマイクロドラッグ対応メディアボタン、水滴伸縮スライダー／スイッチ（4段階の質感プリセット、待機時追加 CPU `0%`）を搭載。Windows 導入サイズは `215 MB`（285ファイル）から **`70.8 MB`（全7ファイル）** へ大幅軽量化。

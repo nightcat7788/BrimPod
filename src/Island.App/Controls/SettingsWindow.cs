@@ -58,6 +58,7 @@ public sealed class SettingsWindow : Window
         public Action ApplyAiQuotaConfig = () => { };
         public Action McpChanged = () => { };
         public Action BehaviorOptionsChanged = () => { };
+        public Func<string?> NotificationError = () => null;
         public Action<string, bool> ScheduleUpdate = (_, _) => { };
         public bool IsElevated = true;
     }
@@ -66,6 +67,16 @@ public sealed class SettingsWindow : Window
     private readonly Palette _p;
     private readonly Host _host;
     private bool _ready;
+    private ToggleSwitch? _notificationToggle;
+    private TextBlock? _notificationError;
+
+    internal void RefreshNotificationStatus()
+    {
+        if (_notificationToggle is null || _notificationError is null) return;
+        _notificationToggle.IsChecked = _settings.NotificationsEnabled;
+        _notificationError.Text = _host.NotificationError() ?? "";
+        _notificationError.Visibility = _notificationError.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
     private ControlTemplate? _comboTemplate;
     private ControlTemplate? _ghostBtnTemplate;
     private ControlTemplate? _primaryBtnTemplate;
@@ -541,6 +552,19 @@ public sealed class SettingsWindow : Window
         _settings.ClickThrough = false;
         _settings.IndicatorOnMaximize = true;
         _settings.HideFullscreen = true;
+        _settings.HideInScreenshots = false;
+        _settings.AvoidWindowButtons = true;
+        _settings.FullscreenWhitelist = "";
+        _settings.MaximizeWhitelist = "";
+        _settings.NotificationsEnabled = false;
+        _settings.NotificationsAppFilter = "";
+        _settings.TranslateEnabled = false;
+        _settings.TranslateTargetLang = "zh-CN";
+        _settings.TranslateApiUrl = "";
+        _settings.TranslateModel = "";
+        _settings.TaskbarDockEnabled = true;
+        _settings.TaskbarDocked = false;
+        _settings.TaskbarSide = "right";
         _settings.PetAutoCycle = true;
         _settings.PetHoverOnly = false;
         _settings.PetPhaseSeconds = 10;
@@ -602,6 +626,7 @@ public sealed class SettingsWindow : Window
         _host.SetPreferredNic("");
         _host.SetWeatherCity("");
         _host.SetClickThrough(false);
+        _host.BehaviorOptionsChanged();
     }
 
     // ---------- 四个分页 ----------
@@ -786,23 +811,35 @@ public sealed class SettingsWindow : Window
 
         var fsWlBox = MakeDarkTextBox(_settings.FullscreenWhitelist, "逗号分隔的进程名（如 chrome.exe, code.exe），命中时不隐藏");
         fsWlBox.Width = 220;
-        fsWlBox.LostFocus += (_, _) => { _settings.FullscreenWhitelist = fsWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        fsWlBox.TextChanged += (_, _) => { if (!_ready) return; _settings.FullscreenWhitelist = fsWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
         behavior.Add(Row("全屏隐藏白名单", fsWlBox));
 
         var maxWlBox = MakeDarkTextBox(_settings.MaximizeWhitelist, "逗号分隔的进程名（如 chrome.exe），命中时不缩成小黑条");
         maxWlBox.Width = 220;
-        maxWlBox.LostFocus += (_, _) => { _settings.MaximizeWhitelist = maxWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        maxWlBox.TextChanged += (_, _) => { if (!_ready) return; _settings.MaximizeWhitelist = maxWlBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
         behavior.Add(Row("最大化缩条白名单", maxWlBox));
 
         behavior.Add(Row(alwaysVisLabel, alwaysVisToggle, last: true));
         panel.Children.Add(behavior);
 
         var assistant = Card("系统通知与划词翻译");
-        assistant.Add(ToggleRow("监听 Windows 通知并汇总到灵动岛（不拦截系统横幅）", _settings.NotificationsEnabled,
-            v => { _settings.NotificationsEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        const string notificationLabel = "监听 Windows 通知并汇总到灵动岛（不拦截系统横幅）";
+        _notificationToggle = new ToggleSwitch(_p, _settings.NotificationsEnabled, notificationLabel);
+        _notificationError = Hint("");
+        _notificationError.Foreground = BrushOf(_p.Warning);
+        _notificationToggle.Changed += v =>
+        {
+            _settings.NotificationsEnabled = v;
+            _settings.RequestSave();
+            _host.BehaviorOptionsChanged();
+            RefreshNotificationStatus();
+        };
+        assistant.Add(Row(notificationLabel, _notificationToggle));
+        assistant.Add(_notificationError);
+        RefreshNotificationStatus();
         var notifFilterBox = MakeDarkTextBox(_settings.NotificationsAppFilter, "留空监听全部应用，否则填逗号分隔的应用名关键字");
         notifFilterBox.Width = 220;
-        notifFilterBox.LostFocus += (_, _) => { _settings.NotificationsAppFilter = notifFilterBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
+        notifFilterBox.TextChanged += (_, _) => { if (!_ready) return; _settings.NotificationsAppFilter = notifFilterBox.Text.Trim(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); };
         assistant.Add(Row("通知应用过滤", notifFilterBox));
 
         assistant.Add(ToggleRow("启用划词翻译（拖选文字后光标旁浮出「译」按钮）", _settings.TranslateEnabled,
@@ -813,8 +850,12 @@ public sealed class SettingsWindow : Window
             v => { _settings.TranslateTargetLang = v; _settings.RequestSave(); })));
         var transUrlBox = MakeDarkTextBox(_settings.TranslateApiUrl, "留空使用免费 MyMemory；可填 OpenAI 兼容 HTTPS 接口地址");
         transUrlBox.Width = 220;
-        transUrlBox.LostFocus += (_, _) => { _settings.TranslateApiUrl = transUrlBox.Text.Trim(); _settings.RequestSave(); };
+        transUrlBox.TextChanged += (_, _) => { if (!_ready) return; _settings.TranslateApiUrl = transUrlBox.Text.Trim(); _settings.RequestSave(); };
         assistant.Add(Row("自定义翻译接口（可选）", transUrlBox));
+        var transModelBox = MakeDarkTextBox(_settings.TranslateModel, "留空默认 gpt-4o-mini；可填 deepseek-chat / qwen-turbo 等模型名");
+        transModelBox.Width = 220;
+        transModelBox.TextChanged += (_, _) => { if (!_ready) return; _settings.TranslateModel = transModelBox.Text.Trim(); _settings.RequestSave(); };
+        assistant.Add(Row("自定义翻译模型（可选）", transModelBox));
         var transKeyBox = new PasswordBox
         {
             Width = 220, Height = 28, Padding = new Thickness(6, 3, 6, 3),
@@ -823,8 +864,9 @@ public sealed class SettingsWindow : Window
             ToolTip = "API Key 加密保存在系统凭据库，不会明文写入 settings.json",
         };
         transKeyBox.Password = _host.AiSecrets?.Get("translate_api_key") ?? "";
-        transKeyBox.LostFocus += (_, _) =>
+        transKeyBox.PasswordChanged += (_, _) =>
         {
+            if (!_ready) return;
             string val = transKeyBox.Password.Trim();
             if (string.IsNullOrEmpty(val)) _host.AiSecrets?.Delete("translate_api_key");
             else _host.AiSecrets?.Set("translate_api_key", val);
@@ -1459,7 +1501,10 @@ public sealed class SettingsWindow : Window
             _updateDownloadCts?.Dispose();
             var cts = new System.Threading.CancellationTokenSource();
             _updateDownloadCts = cts;
-            string dest = System.IO.Path.Combine(System.IO.Path.GetTempPath(), latestAsset.Name);
+            string updDir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "updates");
+            string safeName = System.IO.Path.GetFileName(latestAsset.Name);
+            string dest = System.IO.Path.Combine(updDir, safeName);
             var prog = new Progress<UpdateDownloadProgress>(p =>
             {
                 dlProgress.Value = p.Ratio * 100.0;
@@ -1477,7 +1522,9 @@ public sealed class SettingsWindow : Window
             {
                 downloadedPkgPath = dest;
                 dlProgress.Value = 100;
-                updStatus.Text = $"已就绪：{latestAsset.Name}（校验通过）";
+                updStatus.Text = !string.IsNullOrEmpty(latestAsset.Sha256)
+                    ? $"已就绪：{safeName}（SHA-256 校验通过）"
+                    : $"已就绪：{safeName}（未附带校验和）";
                 updStatus.Foreground = BrushOf(_p.Accent);
                 restartUpdBtn.Visibility = Visibility.Visible;
                 exitUpdBtn.Visibility = Visibility.Visible;

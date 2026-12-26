@@ -18,85 +18,53 @@ public sealed class NotificationListenerService : IDisposable
 {
     public event Action<ToastDigest>? NotificationReceived;
 
-    private readonly HashSet<uint> _seenIds = new();
-    private Timer? _timer;
-    private volatile bool _enabled;
+    private readonly NotificationSession _session = new();
     private volatile string _filterRaw = "";
-    private volatile bool _disposed;
-    private int _polling;
-    private bool _accessRequested;
+    public string? LastError => _session.LastError;
+    public event Action<string>? Failed
+    {
+        add => _session.Failed += value;
+        remove => _session.Failed -= value;
+    }
 
     public void Configure(bool enabled, string? appFilter)
     {
         _filterRaw = appFilter ?? "";
-        if (_enabled == enabled) return;
-        _enabled = enabled;
-        if (enabled && !_disposed)
-        {
-            _timer ??= new Timer(_ => _ = PollAsync(), null, 0, 2000);
-        }
-        else
-        {
-            _timer?.Dispose();
-            _timer = null;
-            lock (_seenIds) _seenIds.Clear();
-        }
+        _session.Configure(enabled, RequestAccessAsync, ListenAsync);
     }
 
-    private async Task PollAsync()
+    private static async Task<bool> RequestAccessAsync()
+        => await UserNotificationListener.Current.RequestAccessAsync() == UserNotificationListenerAccessStatus.Allowed;
+
+    private async Task ListenAsync(CancellationToken ct)
     {
-        if (!_enabled || _disposed || Interlocked.Exchange(ref _polling, 1) != 0) return;
-        try
+        var listener = UserNotificationListener.Current;
+        HashSet<uint>? seenIds = null;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        do
         {
-            var listener = UserNotificationListener.Current;
-            if (!_accessRequested)
-            {
-                _accessRequested = true;
-                var access = await listener.RequestAccessAsync();
-                if (access != UserNotificationListenerAccessStatus.Allowed)
-                {
-                    _enabled = false;
-                    return;
-                }
-            }
+            ct.ThrowIfCancellationRequested();
+            if (listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed)
+                throw new UnauthorizedAccessException("系统通知访问权限已被撤销。");
             var items = await listener.GetNotificationsAsync(NotificationKinds.Toast);
-            if (items is null || items.Count == 0) return;
-
-            bool firstSeed;
-            lock (_seenIds) firstSeed = _seenIds.Count == 0;
-
+            ct.ThrowIfCancellationRequested();
             var activeIds = new HashSet<uint>(items.Count);
-            var newItems = new List<ToastDigest>();
             foreach (var n in items)
             {
-                activeIds.Add(n.Id);
-                bool isNew;
-                lock (_seenIds) isNew = _seenIds.Add(n.Id);
-                if (!isNew || firstSeed) continue;
-
+                // 初次只建立快照。空快照也算初始化完成，以免漏掉第一条新通知。
+                if (!activeIds.Add(n.Id) || seenIds is null || seenIds.Contains(n.Id)) continue;
                 string app = n.AppInfo?.DisplayInfo?.DisplayName ?? "";
                 if (!MatchesAppFilter(app, _filterRaw)) continue;
-
                 var binding = n.Notification?.Visual?.GetBinding(KnownNotificationBindings.ToastGeneric);
                 var texts = binding?.GetTextElements()?.Select(t => t.Text?.Trim() ?? "").Where(s => s.Length > 0).ToArray()
                             ?? Array.Empty<string>();
                 if (texts.Length == 0) continue;
-
-                string title = texts[0];
                 string body = texts.Length > 1 ? string.Join(" · ", texts.Skip(1)) : "";
-                newItems.Add(new ToastDigest(n.Id, string.IsNullOrWhiteSpace(app) ? "通知" : app, title, body));
+                ct.ThrowIfCancellationRequested();
+                NotificationReceived?.Invoke(new ToastDigest(n.Id, string.IsNullOrWhiteSpace(app) ? "通知" : app, texts[0], body));
             }
-
-            lock (_seenIds) _seenIds.IntersectWith(activeIds);
-
-            foreach (var d in newItems)
-                NotificationReceived?.Invoke(d);
-        }
-        catch { }
-        finally
-        {
-            Volatile.Write(ref _polling, 0);
-        }
+            seenIds = activeIds;
+        } while (await timer.WaitForNextTickAsync(ct));
     }
 
     private static bool MatchesAppFilter(string appName, string filterRaw)
@@ -111,11 +79,5 @@ public sealed class NotificationListenerService : IDisposable
         return false;
     }
 
-    public void Dispose()
-    {
-        _disposed = true;
-        _enabled = false;
-        _timer?.Dispose();
-        _timer = null;
-    }
+    public void Dispose() => _session.Dispose();
 }

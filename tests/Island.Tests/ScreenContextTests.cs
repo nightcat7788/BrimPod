@@ -13,6 +13,16 @@ internal static class ScreenContextTests
 {
     public static void Run(Action<string, bool> check)
     {
+        bool busy = ForegroundDetector.IsExclusiveState(NativeMethods.QUNS_BUSY);
+        var full = ForegroundDetector.ClassifyWindow("sample", "editor", "Text", busy, true, false);
+        var restored = ForegroundDetector.ClassifyWindow("sample", "editor", "Text", busy, false, false);
+        check("系统持续忙碌时，F11 全屏暂停划词，恢复普通窗口后允许划词",
+            !busy && full == ForegroundKind.Borderless && restored == ForegroundKind.Other
+            && !new ScreenContext { Kind = restored, Exclusive = busy }.IsDistracting);
+        check("独占 Direct3D 和演示模式仍优先隐藏",
+            ForegroundDetector.IsExclusiveState(NativeMethods.QUNS_RUNNING_D3D_FULL_SCREEN)
+            && ForegroundDetector.IsExclusiveState(NativeMethods.QUNS_PRESENTATION_MODE));
+
         var workerDesktop = ForegroundDetector.ClassifyWindow(
             className: "WorkerW", processName: "explorer", title: "",
             exclusive: false, fillsMonitor: true, zoomed: false);

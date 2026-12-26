@@ -106,7 +106,7 @@ public sealed class IslandWindow : Window
     {
         if (!_appIcons.HasPending) return;
         var s = _canvas.Snapshot;
-        if (s?.TopProcesses is null && s?.TopProcessesByMem is null) return;
+        if (s?.TopProcesses is null && s?.TopProcessesByMem is null && s?.TrafficStats?.TopApps is null) return;
         RunBg(() =>
         {
             if (_appIcons.Flush())
@@ -224,6 +224,7 @@ public sealed class IslandWindow : Window
         _sampler = Samplers.Create(Math.Clamp(_settings.MonitorIntervalMs, 250, 10000));
         _sampler.Snapshot += OnSnapshot;
         _sampler.Start();
+        _canvas.ResetTrafficRequested += () => _sampler.ResetTrafficStats();
 
         _frame = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
         _frame.Tick += Frame_Tick;
@@ -244,6 +245,7 @@ public sealed class IslandWindow : Window
             if (e.Key == Key.Escape)
             {
                 if (_canvas.ClipMenuVisible) _canvas.CloseClipMenu();
+                else if (_canvas.Page == "monitor" && _canvas.ExitTrafficDetail()) { }
                 else SetExpanded(false);
                 e.Handled = true;
                 return;
@@ -340,12 +342,10 @@ public sealed class IslandWindow : Window
             bool near = !_expanded && _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             _canvas.PointerNear = near;
             ApplyHoverGrow(near);
-            bool hoverProc = _expanded && _canvas.Page == "monitor" && _canvas.ProcessCardRect.Contains(pos);
-            if (_canvas.HoverProcessCard != hoverProc)
-            {
-                _canvas.HoverProcessCard = hoverProc;
-                _canvas.MarkDirty();
-            }
+            if (_expanded && _canvas.Page == "monitor")
+                _canvas.HandleMonitorHover(pos);
+            else
+                _canvas.ClearMonitorHover();
             UpdateMonitorPause(e.KeyModifiers);
         };
         // 松开/移出不需要强制 flush：实时写入是"合并最新目标 + 写完自动续排"，最后一次一定会落地
@@ -1151,8 +1151,8 @@ public sealed class IslandWindow : Window
 
     private void ResetMonitorInteraction()
     {
-        bool dirty = _canvas.HoverProcessCard || _canvas.MonitorPaused;
-        _canvas.HoverProcessCard = false;
+        bool dirty = _canvas.MonitorPaused;
+        _canvas.ClearMonitorHover();
         _canvas.MonitorPaused = false;
         if (dirty) _canvas.MarkDirty();
     }

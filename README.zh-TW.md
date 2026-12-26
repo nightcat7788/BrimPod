@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款支援 **Windows** 與 **macOS** 的輕量級原生桌面靈動膠囊（Dynamic Capsule）系統監控、AI 開發工具額度追蹤與效率操控台。支援沿螢幕四邊懸浮貼靠，即時呈現硬體指標、AI 編程配額、同步歌詞媒體與無線周邊電量，滑鼠懸停絲滑展開 Bento 全能面板。
 
-**目前版本：1.5.9** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
+**目前版本：1.6.1** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
 
 Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構，共享 `src/Island.Core` 資料模型、讀數三態語意（`Reading<T>`）、硬體感測器護欄與崩潰防護（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 無線周邊協定引擎（`HidPeripheralProtocol`）、解析阻尼彈簧物理（`IslandMotion`）、同步歌詞引擎（`LyricsEngine`）、AI 開發工具額度與本機 Token 統計引擎（`AiQuotaEngine`）、按需版本檢測（`UpdateChecker`）、四語言本地化引擎（`I18n`）及唯讀外掛引擎（`JsonPluginEngine`）。
 
@@ -33,13 +33,13 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 ## 下載
 
-**最新版本 v1.5.9（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.5.9>
+**最新版本 v1.6.1（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.1>
 
 | 產物 | 平台 | 說明 |
 |---|---|---|
-| `BrimPod-Setup-1.5.9.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
-| `BrimPod-1.5.9-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
-| `BrimPod-1.5.9-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.1.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
+| `BrimPod-1.6.1-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
+| `BrimPod-1.6.1-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台產物 SHA256 校驗清單 |
 
 > **macOS 首次開啟說明**：macOS 版本目前使用本機 ad-hoc 簽章，首次開啟若系統提示「已損毀」或「無法驗證開發者」，請在終端機執行以下指令解除隔離屬性：
@@ -50,6 +50,9 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 完整更新記錄請見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 核心特性
+
+- **雙端網路流量統計（歷史趨勢 + 網卡分項 + 應用流量榜）**：
+  - 點擊監控頁流量盒（`統計 ›`）或網速區即可下鑽進入二級 Bento 統計視圖（支援 `Esc` / 滑鼠側鍵一鍵返回與兩步防誤觸清零）：提供 **今日 / 近 7 日 / 近 30 日** 每日上下行雙色柱狀趨勢圖（懸停檢視單日明細）、Wi-Fi / 有線實體網卡分項佔比、工作階段累計與今日峰值網速，以及按需取樣的 **`即時 | 累計` 應用流量榜**（收起態 `0%` 額外開銷；Windows 基於原生 `iphlpapi` EStats / 非管理員自動回退活躍連線數，macOS 基於 `nettop` 差分）。
 
 - **雙端分層液態玻璃 UI、全原生 `pdh.dll` 低耗能與 67% 體積瘦身**：
   - 預凍結 `145°` 雙峰折光膠囊倒角、頂欄 6 頁籤連續彈性拉伸滑塊（支援滾輪打斷與按住橫滑）、媒體頁融合專輯封面主色的可微拖回彈播控鏡片與水滴拉伸滑桿/開關（內建四檔折光質感，靜止態 `0%` 額外 CPU）；Windows 安裝目錄由 `215 MB`（`285` 檔）縮減至 **`70.8 MB`（僅 `7` 個檔案）**。

@@ -106,7 +106,7 @@ public sealed class SystemMonitor : IDisposable
             lock (_resourceLock)
             {
                 if (_disposed) return;
-                LoadTraffic();
+                _trafficLedger.Load();
                 InitNetworkBaseline();
                 // 预热 GetSystemTimes 差分基线（零句柄、零 PerfLib 内存开销）
                 _cpuFallback.Read();
@@ -618,12 +618,17 @@ public sealed class SystemMonitor : IDisposable
         if (wantProcesses)
         {
             SampleTopProcesses();
+            _processTraffic.Sample(ResolveProcessForTraffic);
             SamplePing();
             ReadProcessThreadCounts(out procCount, out threadCount);
         }
         string sysRoot = _sysRoot;
         _driveSpace.TryGetValue(sysRoot, out var sysSpace);
         ReadSystemBattery(out double? battPct, out bool battCharging, out bool battOnExternalPower);
+        var trafficStats = _trafficLedger.BuildSnapshot(
+            _processTraffic.CurrentApps,
+            _processTraffic.NeedsAdmin,
+            _processTraffic.IsReady);
 
         var status = new ReadingStatus
         {
@@ -662,11 +667,12 @@ public sealed class SystemMonitor : IDisposable
             BatteryOnExternalPower = battOnExternalPower,
             DownloadSpeed = down,
             UploadSpeed = up,
-            SessionDownload = _sessionDown,
-            SessionUpload = _sessionUp,
-            TodayDownload = _todayDown,
-            TodayUpload = _todayUp,
+            SessionDownload = trafficStats.SessionDown,
+            SessionUpload = trafficStats.SessionUp,
+            TodayDownload = trafficStats.TodayDown,
+            TodayUpload = trafficStats.TodayUp,
             LinkType = _linkType,
+            TrafficStats = trafficStats,
             UptimeHours = Environment.TickCount64 / 3600000.0,
             ProcessCount = procCount,
             ThreadCount = threadCount,
@@ -836,91 +842,75 @@ public sealed class SystemMonitor : IDisposable
 
         double rawDown = deltaIn / sec;
         double rawUp = deltaOut / sec;
-        _sessionDown += deltaIn;
-        _sessionUp += deltaOut;
-
-        var today = DateTime.Now.Date;
-        if (today != _today)
-        {
-            _today = today;
-            _todayDown = _todayUp = 0;
-        }
-        _todayDown += deltaIn;
-        _todayUp += deltaOut;
-
-        if (_trafficLoaded && (_lastTrafficSaveTick == 0 || nowTick - _lastTrafficSaveTick >= 30_000))
-        {
-            _lastTrafficSaveTick = nowTick;
-            SaveTraffic();
-        }
 
         _smoothDown = _smoothDown * 0.6 + rawDown * 0.4;
         _smoothUp = _smoothUp * 0.6 + rawUp * 0.4;
         down = _smoothDown;
         up = _smoothUp;
+
+        _trafficLedger.Record(deltaIn, deltaOut, down, up, _adapterDeltasBuf);
     }
 
-    private DateTime _today = DateTime.Now.Date;
-    private long _todayDown, _todayUp;
-    private bool _trafficLoaded;
-
-    private static string TrafficFile => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "traffic.json");
-    private long _lastTrafficSaveTick;
-
-    private void LoadTraffic()
-    {
-        try
-        {
-            if (System.IO.File.Exists(TrafficFile))
-            {
-                var json = System.IO.File.ReadAllText(TrafficFile);
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
-                var root = doc.RootElement;
-                string date = root.GetProperty("date").GetString() ?? "";
-                if (date == DateTime.Now.ToString("yyyy-MM-dd"))
-                {
-                    _todayDown += Math.Max(0, root.GetProperty("down").GetInt64());
-                    _todayUp += Math.Max(0, root.GetProperty("up").GetInt64());
-                }
-            }
-        }
-        catch { }
-        finally
-        {
-            _trafficLoaded = true;
-        }
-    }
-
-    private void SaveTraffic()
-    {
-        if (!_trafficLoaded) return;
-        try
-        {
-            var today = DateTime.Now.Date;
-            if (today != _today)
-            {
-                _today = today;
-                _todayDown = _todayUp = 0;
-            }
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(TrafficFile)!);
-            string json = $"{{\"date\":\"{_today:yyyy-MM-dd}\",\"down\":{_todayDown},\"up\":{_todayUp}}}";
-            string tmp = $"{TrafficFile}.tmp.{Environment.ProcessId}";
-            try
-            {
-                System.IO.File.WriteAllText(tmp, json);
-                System.IO.File.Move(tmp, TrafficFile, true);
-            }
-            finally
-            {
-                try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
-            }
-        }
-        catch { }
-    }
-
-    private long _sessionDown, _sessionUp;
+    private readonly NetworkTrafficLedger _trafficLedger = new();
+    private readonly ProcessTrafficSampler _processTraffic = new();
+    private readonly List<AdapterTrafficDelta> _adapterDeltasBuf = new(4);
     private string _linkType = "";
+
+    /// <summary>清空历史与会话网络流量统计并立即原子落盘，同时推送最新归零快照。</summary>
+    public void ResetTrafficStats()
+    {
+        if (_disposed) return;
+        MonitorSnapshot? updated = null;
+        lock (_resourceLock)
+        {
+            if (_disposed) return;
+            _trafficLedger.Reset();
+            _processTraffic.Reset();
+            var emptyStats = _trafficLedger.BuildSnapshot(
+                _processTraffic.CurrentApps,
+                _processTraffic.NeedsAdmin,
+                _processTraffic.IsReady);
+            updated = _current with
+            {
+                SessionDownload = emptyStats.SessionDown,
+                SessionUpload = emptyStats.SessionUp,
+                TodayDownload = emptyStats.TodayDown,
+                TodayUpload = emptyStats.TodayUp,
+                TrafficStats = emptyStats,
+            };
+            Volatile.Write(ref _current, updated);
+        }
+        if (updated is not null && !_stopping && !_disposed)
+            Snapshot?.Invoke(updated);
+    }
+
+    private (string Name, string ExePath) ResolveProcessForTraffic(int pid)
+    {
+        if (_procPrev.TryGetValue(pid, out var entry))
+        {
+            string exe = entry.ExePath ?? "";
+            if (entry.ExePath is null)
+            {
+                exe = QueryProcessImagePath(pid);
+                _procPrev[pid] = (entry.Name, entry.Cpu, entry.Start, exe);
+            }
+            return (entry.Name, exe);
+        }
+
+        string path = QueryProcessImagePath(pid);
+        if (path.Length > 0)
+            return (System.IO.Path.GetFileNameWithoutExtension(path), path);
+
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return (p.ProcessName, "");
+        }
+        catch
+        {
+            return ("", "");
+        }
+    }
 
     private static void ReadSystemBattery(out double? percent, out bool charging, out bool onExternalPower)
     {
@@ -1020,6 +1010,7 @@ public sealed class SystemMonitor : IDisposable
             RefreshCachedNics(preferred, nowTick);
 
         _nicCurrent.Clear();
+        _adapterDeltasBuf.Clear();
         try
         {
             for (int i = 0; i < _cachedNics.Count; i++)
@@ -1030,6 +1021,23 @@ public sealed class SystemMonitor : IDisposable
                 inBytes += stats.BytesReceived;
                 outBytes += stats.BytesSent;
                 _nicCurrent[nic.Id] = (stats.BytesReceived, stats.BytesSent);
+
+                long dIn = 0, dOut = 0;
+                if (_nicPrev.TryGetValue(nic.Id, out var prev))
+                {
+                    if (stats.BytesReceived > prev.In) dIn = stats.BytesReceived - prev.In;
+                    if (stats.BytesSent > prev.Out) dOut = stats.BytesSent - prev.Out;
+                }
+                deltaIn += dIn;
+                deltaOut += dOut;
+
+                _adapterDeltasBuf.Add(new AdapterTrafficDelta(
+                    nic.Id,
+                    nic.Name,
+                    ClassifyAdapterKind(nic),
+                    nic.OperationalStatus == OperationalStatus.Up,
+                    dIn,
+                    dOut));
             }
         }
         catch
@@ -1038,15 +1046,21 @@ public sealed class SystemMonitor : IDisposable
             _cachedNicsTick = 0;
         }
 
-        foreach (var (id, v) in _nicCurrent)
-            if (_nicPrev.TryGetValue(id, out var prev))
-            {
-                long dIn = v.In - prev.In, dOut = v.Out - prev.Out;
-                if (dIn > 0) deltaIn += dIn;
-                if (dOut > 0) deltaOut += dOut;
-            }
         _nicPrev.Clear();
         foreach (var kv in _nicCurrent) _nicPrev[kv.Key] = kv.Value;
+    }
+
+    private static string ClassifyAdapterKind(NetworkInterface nic)
+    {
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
+            return "wifi";
+        if (nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
+            or NetworkInterfaceType.GigabitEthernet
+            or NetworkInterfaceType.FastEthernetT
+            or NetworkInterfaceType.FastEthernetFx
+            or NetworkInterfaceType.Ethernet3Megabit)
+            return "ethernet";
+        return "other";
     }
 
     private string _preferredNicId = "";
@@ -1063,7 +1077,7 @@ public sealed class SystemMonitor : IDisposable
         StopAndWait();
         lock (_resourceLock)
         {
-            SaveTraffic();
+            _trafficLedger.Save(force: true);
             _timer.Dispose();
             _freqPdh?.Dispose(); _freqPdh = null;
             _diskTotalPdh?.Dispose(); _diskTotalPdh = null;
