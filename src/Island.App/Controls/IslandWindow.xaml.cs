@@ -557,8 +557,8 @@ public partial class IslandWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
         {
             if (!IsLoaded) return;
-            string title = res.Success ? $"译文 ({res.SourceLabel})" : "翻译提示";
-            string sub = res.Success ? res.Text : (res.Error ?? "翻译失败");
+            string title = I18n.T(res.Success ? $"译文 ({I18n.T(res.SourceLabel)})" : "翻译提示");
+            string sub = res.Success ? res.Text : I18n.T(res.Error ?? "翻译失败");
             ShowLiveActivity(new ActivityView
             {
                 Kind = "translation",
@@ -1158,7 +1158,7 @@ public partial class IslandWindow : Window
                                 ShowLiveActivity(new ActivityView
                                 {
                                     Kind = "quota",
-                                    Label = $"{snap.Config.EffectiveName} {w.Title}",
+                                    Label = $"{I18n.TryUi(snap.Config.EffectiveName)} {I18n.T(w.Title)}",
                                     Value = Math.Clamp(used.Value / 100.0, 0.05, 1.0),
                                     RightText = $"{used.Value:0}%",
                                     RequiredWidth = 264,
@@ -1866,13 +1866,13 @@ public partial class IslandWindow : Window
             var row = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
             row.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = label, Width = 52, FontSize = 11,
+                Text = I18n.T(label), Width = 52, FontSize = 11,
                 Foreground = RenderKit.BrushOf(pal.TextDim),
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
             });
             row.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = v is { } x ? $"{Math.Round(x)}°  {g.Word}" : note ?? g.Word,
+                Text = v is { } x ? $"{Math.Round(x)}°  {I18n.T(g.Word)}" : I18n.T(note ?? g.Word),
                 FontSize = 11, FontWeight = FontWeights.SemiBold,
                 Foreground = RenderKit.BrushOf(v is null && _tempNeedAdmin ? pal.Warning : g.C),
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
@@ -2206,17 +2206,17 @@ public partial class IslandWindow : Window
                 var enabled = Services.ControlService.WlanAdapterEnabled;
                 if (enabled is null)
                 {
-                    Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show("Wi-Fi 状态读取失败，未做改动。", I18n.BrandName));
+                    Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(I18n.T("Wi-Fi 状态读取失败，未做改动。"), I18n.BrandName));
                     return;
                 }
                 var (wlanOk, wlanMsg) = Services.ControlService.SetWlan(!enabled.Value);
-                if (!wlanOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(wlanMsg, I18n.BrandName));
+                if (!wlanOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(I18n.T(wlanMsg), I18n.BrandName));
                 pd.UpdateControls();
             })),
             new RelayCommand(_ => Task.Run(() =>
             {
                 var (btOk, btMsg) = Services.ControlService.SetBluetooth(!Services.ControlService.BluetoothEnabled);
-                if (!btOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(btMsg, I18n.BrandName));
+                if (!btOk) Dispatcher.BeginInvoke(() => System.Windows.MessageBox.Show(I18n.T(btMsg), I18n.BrandName));
                 pd.UpdateControls();
             })),
             new RelayCommand(_ => Services.ControlService.OpenBluetoothSettings()),

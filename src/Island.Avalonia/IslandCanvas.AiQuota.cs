@@ -225,7 +225,7 @@ public sealed partial class IslandCanvas
 
         // 结构化去重总计胶囊（对齐 Windows v1.3.5 与 I18n 动态翻译正则）
         var totals = QuotaDeduplicator.ComputeUniqueTotals(snaps);
-        string summaryStr = $"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)}) · 7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})";
+        string summaryStr = I18n.T($"今日 {QuotaFormat.FormatTokens(totals.TodayTokens)} ({QuotaFormat.FormatUsd(totals.TodayCost)}) · 7日 {QuotaFormat.FormatTokens(totals.WeekTokens)} ({QuotaFormat.FormatUsd(totals.WeekCost)})");
         var sumFt = RenderKit.Trimmed(summaryStr, 10.2, pal.Text, Math.Max(110, rx - left - 24), true);
         var sumPill = SafeRect(left, contentY + 1, Math.Min(Math.Max(110, rx - left - 6), sumFt.WidthIncludingTrailingWhitespace + 20), 22);
         dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(sumPill, 11));
@@ -281,8 +281,8 @@ public sealed partial class IslandCanvas
 
         // 套餐徽章胶囊（对齐 Windows v1.3.5）
         string sub = !string.IsNullOrWhiteSpace(snap.PlanName)
-            ? snap.PlanName
-            : (!string.IsNullOrWhiteSpace(snap.SourceSubtitle) ? snap.SourceSubtitle : snap.StatusText);
+            ? I18n.T(snap.PlanName)
+            : I18n.T(!string.IsNullOrWhiteSpace(snap.SourceSubtitle) ? snap.SourceSubtitle : snap.StatusText);
         if (snap.IsStale && snap.UpdatedAtUtc is { } upd)
             sub = $"{sub} · {upd.ToLocalTime():HH:mm}";
         var subFt = RenderKit.Trimmed(sub, 9.2, brand, innerW - 12, true);
@@ -309,7 +309,7 @@ public sealed partial class IslandCanvas
                     ? $"{dp:0}%{(showRem ? "余" : "")}"
                     : (!string.IsNullOrEmpty(w.ValueText) ? w.ValueText : "--");
                 var valFt = RenderKit.Text(rightVal, 10.5, barColor, true);
-                var titleFt = RenderKit.Trimmed(w.Title, 10, pal.TextDim, Math.Max(24, innerW - valFt.WidthIncludingTrailingWhitespace - 4), false);
+                var titleFt = RenderKit.Trimmed(I18n.T(w.Title), 10, pal.TextDim, Math.Max(24, innerW - valFt.WidthIncludingTrailingWhitespace - 4), false);
                 dc.DrawText(titleFt, new Point(box.X + pad, y));
                 dc.DrawText(valFt, new Point(box.Right - pad - valFt.WidthIncludingTrailingWhitespace, y));
 
@@ -327,7 +327,7 @@ public sealed partial class IslandCanvas
                 if (string.IsNullOrEmpty(cd)) cd = w.SuffixText;
                 if (!string.IsNullOrEmpty(cd) && rowH >= 31)
                 {
-                    var cdFt = RenderKit.Trimmed(cd, 8.8, pal.TextTertiary, innerW, false);
+                    var cdFt = RenderKit.Trimmed(I18n.T(cd), 8.8, pal.TextTertiary, innerW, false);
                     dc.DrawText(cdFt, new Point(box.X + pad, barY + 7));
                 }
                 y += rowH;
@@ -337,7 +337,7 @@ public sealed partial class IslandCanvas
         {
             string hint = snap.IsLoading ? "正在读取额度…" : (snap.ErrorMessage ?? snap.StatusText);
             if (string.IsNullOrWhiteSpace(hint)) hint = "暂无配额数据";
-            var hintFt = RenderKit.Trimmed(hint, 10, snap.RequiresAuth ? pal.Warning : pal.TextDim, innerW, false);
+            var hintFt = RenderKit.Trimmed(I18n.T(hint), 10, snap.RequiresAuth ? pal.Warning : pal.TextDim, innerW, false);
             dc.DrawText(hintFt, new Point(box.X + pad, y + 6));
         }
 
@@ -382,7 +382,11 @@ public sealed partial class IslandCanvas
     {
         const double hdrH = 24;
         _qBackBtn = DrawQuotaPill(dc, pal, "← 返回", left, top + 1, 56, 22, false);
-        var titleFt = RenderKit.Trimmed($"{snap.Config.EffectiveName} · 模型明细", 12, pal.Text, Math.Max(80, width - 250), true);
+        string effectiveName = I18n.TryUi(snap.Config.EffectiveName);
+        string detailTitle = I18n.T($"{effectiveName} · 模型明细");
+        if (I18n.Current != AppLanguage.ZhCn && detailTitle.EndsWith(" · 模型明细", StringComparison.Ordinal))
+            detailTitle = $"{effectiveName} · {I18n.T("模型明细")}";
+        var titleFt = RenderKit.Trimmed(detailTitle, 12, pal.Text, Math.Max(80, width - 250), true);
         dc.DrawText(titleFt, new Point(left + 64, top + (hdrH - titleFt.Height) / 2));
 
         double rx = left + width;
@@ -459,7 +463,7 @@ public sealed partial class IslandCanvas
 
         double fy = card.Bottom - 24;
         dc.DrawLine(RenderKit.PenOf(pal.Rim, 0.8, 0.5), new Point(card.X + pad, fy - 4), new Point(card.Right - pad, fy - 4));
-        dc.DrawText(RenderKit.Text($"合计（{rows.Length} 个模型）", 10, pal.TextDim, true), new Point(card.X + pad, fy));
+        dc.DrawText(RenderKit.Text(I18n.T($"合计（{rows.Length} 个模型）"), 10, pal.TextDim, true), new Point(card.X + pad, fy));
         dc.DrawText(RenderKit.Text(QuotaFormat.FormatTokens(sumTok), 10.5, pal.Text, true), new Point(card.X + pad + colModelW, fy));
         var fcFt = RenderKit.Text(QuotaFormat.FormatUsd(sumCost), 10.5, pal.Accent, true);
         dc.DrawText(fcFt, new Point(card.Right - pad - fcFt.WidthIncludingTrailingWhitespace, fy));

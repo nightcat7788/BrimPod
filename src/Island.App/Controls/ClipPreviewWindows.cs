@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Island.App.Services;
 using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.App.Controls;
 
@@ -76,7 +77,7 @@ public sealed class ClipDetailWindow : Window
         var bodyBox = new TextBox
         {
             Text = item.Category == "image" && item.ImagePng is { Length: > 0 } p2
-                ? $"（图片条目，{Math.Max(1, p2.Length / 1024)} KB）"
+                ? I18n.T($"（图片条目，{Math.Max(1, p2.Length / 1024)} KB）")
                 : item.Full,
             IsReadOnly = true,
             AcceptsReturn = true,
@@ -122,7 +123,7 @@ public sealed class ClipDetailWindow : Window
         {
             bool ok = ClipboardService.CopyBack(item);
             status.Foreground = RenderKit.BrushOf(ok ? p.Accent : p.Warning);
-            status.Text = ok ? "✓ 已复制到剪贴板" : "剪贴板被占用，请稍后重试";
+            status.Text = I18n.T(ok ? "✓ 已复制到剪贴板" : "剪贴板被占用，请稍后重试");
         };
         var closeBtn = FluentChrome.PillButton("关闭", p);
         closeBtn.Click += (_, _) => Close();
@@ -214,7 +215,7 @@ public sealed class ImagePreviewWindow : Window
 
         _status = new TextBlock
         {
-            Text = $"{Math.Max(1, png.Length / 1024)} KB{dimText} · 按 Esc 快速关闭",
+            Text = $"{Math.Max(1, png.Length / 1024)} KB{dimText} · {I18n.T("按 Esc 快速关闭")}",
             FontSize = 11.5,
             Foreground = RenderKit.BrushOf(_p.TextDim),
             VerticalAlignment = VerticalAlignment.Center,
@@ -236,7 +237,7 @@ public sealed class ImagePreviewWindow : Window
             };
             bool ok = ClipboardService.CopyBack(fake);
             _status.Foreground = RenderKit.BrushOf(ok ? _p.Accent : _p.Warning);
-            _status.Text = ok ? "✓ 已复制图片，可直接 Ctrl+V 粘贴" : "复制失败，剪贴板正被占用";
+            _status.Text = I18n.T(ok ? "✓ 已复制图片，可直接 Ctrl+V 粘贴" : "复制失败，剪贴板正被占用");
         };
 
         var closeBtn = FluentChrome.PillButton("关闭", _p);
@@ -252,7 +253,9 @@ public sealed class ImagePreviewWindow : Window
         footer.Children.Add(leftActions);
         footer.Children.Add(closeBtn);
 
-        string cleanTitle = string.IsNullOrWhiteSpace(sourceName) ? "剪贴板图片预览" : $"剪贴板图片 · {sourceName}";
+        string cleanTitle = string.IsNullOrWhiteSpace(sourceName)
+            ? I18n.T("剪贴板图片预览")
+            : $"{I18n.T("剪贴板图片")} · {sourceName}";
         FluentChrome.ApplyBentoWindow(this, cleanTitle, _p, canvasCard, footer, resizable: true);
 
         PreviewKeyDown += (_, e) =>
@@ -271,7 +274,7 @@ public sealed class ImagePreviewWindow : Window
             string path = Path.Combine(dir, $"剪贴板-{DateTime.Now:yyyyMMdd-HHmmss}.png");
             File.WriteAllBytes(path, _png);
             _status.Foreground = RenderKit.BrushOf(_p.Accent);
-            _status.Text = $"✓ 已保存到 {path}";
+            _status.Text = I18n.T($"✓ 已保存到 {path}");
             try
             {
                 Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
@@ -284,7 +287,7 @@ public sealed class ImagePreviewWindow : Window
         catch (Exception ex)
         {
             _status.Foreground = RenderKit.BrushOf(_p.Warning);
-            _status.Text = $"保存失败：{ex.Message}";
+            _status.Text = I18n.T("保存失败：") + ex.Message;
         }
     }
 }

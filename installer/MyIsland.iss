@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.6.2"
+#define MyAppVersion "1.6.3"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "BrimPod.exe"
 

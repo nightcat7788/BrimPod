@@ -100,6 +100,11 @@ public sealed class MacSettingsWindow : Window
         (10, "10 秒"), (15, "15 秒"), (20, "20 秒"), (30, "30 秒（默认）"), (45, "45 秒"), (60, "60 秒"), (120, "120 秒"),
     };
 
+    private readonly Settings _settings;
+    private Palette _pal;
+    private readonly Host _host;
+    private bool _rebuildingUi;
+    private int _rebuildGeneration;
     private Border? _aiSectionBorder;
     private ScrollViewer? _scroller;
 
@@ -115,12 +120,39 @@ public sealed class MacSettingsWindow : Window
 
     public MacSettingsWindow(Settings settings, Palette pal, Host host, string? initialSection = null)
     {
-        Title = $"{I18n.T("BrimPod 设置中心")} · v{Settings.AppVersion}";
+        _settings = settings;
+        _pal = pal;
+        _host = host;
+
         Width = 560;
         Height = 620;
         MinWidth = 480;
         MinHeight = 460;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        RebuildUi();
+
+        if (!string.IsNullOrEmpty(initialSection))
+            Opened += (_, _) => ScrollToSection(initialSection);
+
+        KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+    }
+
+    /// <summary>按当前语言与主题原地重建设置中心全部控件，保持滚动位置并抑制重建期控件事件递归。</summary>
+    public void RebuildUi(Palette? nextPalette = null)
+    {
+        if (_rebuildingUi) return;
+        _rebuildingUi = true;
+        _rebuildGeneration++;
+        Vector? savedOffset = _scroller?.Offset;
+        try
+        {
+        if (nextPalette is not null) _pal = nextPalette;
+        var settings = _settings;
+        var pal = _pal;
+        var host = _host;
+
+        Title = $"{I18n.T("BrimPod 设置中心")} · v{Settings.AppVersion}";
         Background = new SolidColorBrush(pal.Surface);
         Foreground = new SolidColorBrush(pal.Text);
 
@@ -180,6 +212,7 @@ public sealed class MacSettingsWindow : Window
             cb.SelectedIndex = sel;
             cb.SelectionChanged += (_, _) =>
             {
+                if (_rebuildingUi) return;
                 if (cb.SelectedIndex >= 0 && cb.SelectedIndex < items.Length)
                     onPick(items[cb.SelectedIndex].Id);
             };
@@ -189,13 +222,25 @@ public sealed class MacSettingsWindow : Window
         CheckBox Switch(bool initial, Action<bool> onChanged)
         {
             var chk = new CheckBox { IsChecked = initial };
-            chk.IsCheckedChanged += (_, _) => onChanged(chk.IsChecked == true);
+            chk.IsCheckedChanged += (_, _) =>
+            {
+                if (_rebuildingUi) return;
+                onChanged(chk.IsChecked == true);
+            };
             return chk;
         }
 
         // 1. 外观与收起胶囊
         var appear = new StackPanel { Spacing = 10 };
-        appear.Children.Add(Row("界面语言", Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(settings.Language), host.SetLanguage)));
+        appear.Children.Add(Row("界面语言", Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(settings.Language), lang =>
+        {
+            string norm = I18n.NormalizeSettingCode(lang);
+            if (norm == I18n.NormalizeSettingCode(settings.Language)) return;
+            int gen = _rebuildGeneration;
+            host.SetLanguage(norm);
+            if (_rebuildGeneration == gen)
+                RebuildUi();
+        })));
         appear.Children.Add(Row("面板主题", Combo(Themes, settings.Theme, host.SetTheme)));
         var edgeCombo = Combo(Edges, settings.Edge, host.SetEdge);
         appear.Children.Add(Row("停靠屏幕边缘", edgeCombo));
@@ -336,7 +381,7 @@ public sealed class MacSettingsWindow : Window
 
         var hotkeys = new TextBlock
         {
-            Text = I18n.T("⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏\n右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消（悬停展开模式下按住 Option 再移到胶囊上，不会自动展开）"),
+            Text = I18n.T("⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏\n左键拖动胶囊或面板顶栏空白区：任意位置自由悬浮，靠近屏幕边缘 24px 内自动磁吸；Esc 取消"),
             FontSize = 11.5,
             Foreground = new SolidColorBrush(pal.TextDim),
             TextWrapping = TextWrapping.Wrap,
@@ -399,7 +444,7 @@ public sealed class MacSettingsWindow : Window
                         var (_, msg, _) = await host.AiQuota.TestColumnAsync(col);
                         statusTb.Text = I18n.T(msg);
                     }
-                    catch (Exception ex) { statusTb.Text = ex.Message; }
+                    catch (Exception ex) { statusTb.Text = I18n.T(ex.Message); }
                     finally { testBtn.IsEnabled = true; }
                 };
                 var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -409,7 +454,7 @@ public sealed class MacSettingsWindow : Window
                 hdr.Children.Add(rightBtns);
                 hdr.Children.Add(new TextBlock
                 {
-                    Text = $"#{idx + 1} {col.EffectiveName}",
+                    Text = $"#{idx + 1} {I18n.TryUi(col.EffectiveName)}",
                     FontSize = 12,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = fg,
@@ -460,7 +505,7 @@ public sealed class MacSettingsWindow : Window
                             statusTb.Text = I18n.T("✓ 已加密保存至系统钥匙串");
                             host.ApplyAiQuotaConfig();
                         }
-                        catch (Exception ex) { statusTb.Text = ex.Message; }
+                        catch (Exception ex) { statusTb.Text = I18n.T(ex.Message); }
                         finally { saveBtn.IsEnabled = true; }
                     };
                     var keyPanel = new StackPanel { Orientation = Orientation.Horizontal };
@@ -493,7 +538,7 @@ public sealed class MacSettingsWindow : Window
                             statusTb.Text = $"{I18n.T("✓ 已加密保存")} · https://{desc.OfficialDomain}";
                             host.ApplyAiQuotaConfig();
                         }
-                        catch (Exception ex) { statusTb.Text = ex.Message; }
+                        catch (Exception ex) { statusTb.Text = I18n.T(ex.Message); }
                         finally { ckSave.IsEnabled = true; }
                     };
                     var ckPanel = new StackPanel { Orientation = Orientation.Horizontal };
@@ -618,11 +663,11 @@ public sealed class MacSettingsWindow : Window
             {
                 var res = await UpdateChecker.CheckLatestAsync(Island.App.Services.Settings.AppVersion);
                 macRelUrl = res.ReleaseUrl;
-                updLabel.Text = res.Message;
+                updLabel.Text = I18n.T(res.Message);
                 macOpenBtn.Content = res.HasUpdate ? I18n.T($"下载 v{res.LatestVersion}") : I18n.T("查看发布页");
                 macOpenBtn.IsVisible = res.HasUpdate || !res.Success;
             }
-            catch (Exception ex) { updLabel.Text = ex.Message; }
+            catch (Exception ex) { updLabel.Text = I18n.T(ex.Message); }
             finally { macCheckBtn.IsEnabled = true; }
         };
         var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -666,9 +711,18 @@ public sealed class MacSettingsWindow : Window
         root.Children.Add(_scroller);
         Content = root;
 
-        if (!string.IsNullOrEmpty(initialSection))
-            Opened += (_, _) => ScrollToSection(initialSection);
-
-        KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+        if (savedOffset is { } off)
+        {
+            var scroller = _scroller;
+            scroller.Offset = off;
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(
+                () => scroller.Offset = off,
+                global::Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+        }
+        finally
+        {
+            _rebuildingUi = false;
+        }
     }
 }

@@ -145,10 +145,10 @@ internal static class RenderKit
     }
 
     /// <summary>缓存的文本排版：同一字符串/字号/字重/颜色/DPI 只排版一次，语言切换时自动刷新。</summary>
-    public static FormattedText Text(string s, double size, Color color, bool strong = false, double ppd = 1)
+    public static FormattedText Text(string s, double size, Color color, bool strong = false, double ppd = 1, bool translate = true)
     {
         SyncLanguageCache();
-        s = Island.Core.Monitoring.I18n.T(s);
+        if (translate) s = Island.Core.Monitoring.I18n.T(s);
         double safeSize = double.IsFinite(size) ? Math.Max(1, size) : 1;
         double safePpd = double.IsFinite(ppd) && ppd > 0 ? ppd : 1;
         var k = (s, safeSize, strong, Key(color), safePpd);

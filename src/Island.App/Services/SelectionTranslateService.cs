@@ -28,6 +28,7 @@ public sealed class SelectionTranslateService : IDisposable
     private DispatcherTimer? _pollTimer;
     private DispatcherTimer? _hideTimer;
     private Window? _triggerWin;
+    private TextBlock? _triggerLabel;
     private SelectionMouseInput? _input;
     private SelectionGesture _gesture;
     private bool _polledDown;
@@ -117,6 +118,15 @@ public sealed class SelectionTranslateService : IDisposable
     {
         if (_triggerWin is null)
         {
+            _triggerLabel = new TextBlock
+            {
+                Text = I18n.T("译"),
+                Foreground = Brushes.White,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
             var btn = new Border
             {
                 Width = 26,
@@ -126,15 +136,7 @@ public sealed class SelectionTranslateService : IDisposable
                 BorderBrush = new SolidColorBrush(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
-                Child = new TextBlock
-                {
-                    Text = "译",
-                    Foreground = Brushes.White,
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
+                Child = _triggerLabel,
             };
             btn.MouseLeftButtonDown += async (_, args) =>
             {
@@ -145,7 +147,7 @@ public sealed class SelectionTranslateService : IDisposable
 
             _triggerWin = new Window
             {
-                Title = "划词翻译",
+                Title = I18n.T("划词翻译"),
                 Width = 28,
                 Height = 28,
                 WindowStyle = WindowStyle.None,
@@ -176,6 +178,9 @@ public sealed class SelectionTranslateService : IDisposable
                 if (_triggerWin?.IsMouseOver != true) HideTrigger();
             };
         }
+
+        if (_triggerLabel is not null) _triggerLabel.Text = I18n.T("译");
+        _triggerWin.Title = I18n.T("划词翻译");
 
         if (!_triggerWin.IsVisible)
             _triggerWin.Show();
@@ -278,5 +283,6 @@ public sealed class SelectionTranslateService : IDisposable
         _disposed = true;
         _triggerWin?.Close();
         _triggerWin = null;
+        _triggerLabel = null;
     }
 }

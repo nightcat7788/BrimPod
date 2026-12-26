@@ -365,7 +365,7 @@ public sealed class AiQuotaPage : DpiAwareElement
         // 套餐徽章胶囊（Max 5x / Pro / Coding Plan）
         string sub = !string.IsNullOrWhiteSpace(snap.PlanName)
             ? snap.PlanName
-            : (!string.IsNullOrWhiteSpace(snap.SourceSubtitle) ? snap.SourceSubtitle : snap.StatusText);
+            : I18n.T(!string.IsNullOrWhiteSpace(snap.SourceSubtitle) ? snap.SourceSubtitle : snap.StatusText);
         if (snap.IsStale && snap.UpdatedAtUtc is { } upd)
             sub = $"{sub} · {upd.ToLocalTime():HH:mm}";
         var subFt = RenderKit.Trimmed(sub, 9.2, brand, innerW - 12, true, ppd);
@@ -396,7 +396,7 @@ public sealed class AiQuotaPage : DpiAwareElement
                     ? $"{dp:0}%{(showRem ? "余" : "")}"
                     : (!string.IsNullOrEmpty(w.ValueText) ? w.ValueText : (dispPct is { } dp2 ? $"{dp2:0}%" : "--"));
                 var valFt = RenderKit.Text(rightVal, 10.5, barColor, true, ppd);
-                var titleFt = RenderKit.Trimmed(w.Title, 10, pal.TextDim, Math.Max(24, innerW - valFt.Width - 4), false, ppd);
+                var titleFt = RenderKit.Trimmed(I18n.T(w.Title), 10, pal.TextDim, Math.Max(24, innerW - valFt.Width - 4), false, ppd);
                 dc.DrawText(titleFt, new Point(box.X + pad, y));
                 dc.DrawText(valFt, new Point(box.Right - pad - valFt.Width, y));
 
@@ -419,7 +419,7 @@ public sealed class AiQuotaPage : DpiAwareElement
                     cd = w.SuffixText;
                 if (!string.IsNullOrEmpty(cd) && rowH >= 31)
                 {
-                    var cdFt = RenderKit.Trimmed(cd, 8.8, pal.TextTertiary, innerW, false, ppd);
+                    var cdFt = RenderKit.Trimmed(I18n.T(cd), 8.8, pal.TextTertiary, innerW, false, ppd);
                     dc.DrawText(cdFt, new Point(box.X + pad, barY + 7));
                 }
                 y += rowH;
@@ -429,6 +429,7 @@ public sealed class AiQuotaPage : DpiAwareElement
         {
             string hint = snap.IsLoading ? "正在读取额度…" : (snap.ErrorMessage ?? snap.StatusText);
             if (string.IsNullOrWhiteSpace(hint)) hint = "暂无配额数据";
+            hint = I18n.T(hint);
             var hintFt = new FormattedText(hint, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                 HintTypeface, 10, RenderKit.BrushOf(snap.RequiresAuth ? pal.Warning : pal.TextDim), ppd)
             { MaxTextWidth = innerW, MaxLineCount = 4, Trimming = TextTrimming.CharacterEllipsis };
@@ -454,11 +455,15 @@ public sealed class AiQuotaPage : DpiAwareElement
         dc.DrawText(footFt, new Point(box.Right - pad - footFt.Width, box.Bottom - footFt.Height - 5));
 
         // 记录卡片点击热区与悬停详情提示
-        string tip = snap.Config.EffectiveName;
-        if (!string.IsNullOrWhiteSpace(snap.SourceSubtitle)) tip += $" ({snap.SourceSubtitle})";
-        if (snap.UpdatedAtUtc is { } uAt) tip += $"\n更新于：{uAt.ToLocalTime():HH:mm:ss}";
-        if (!string.IsNullOrWhiteSpace(snap.ErrorMessage)) tip += $"\n状态：{snap.ErrorMessage}";
-        tip += "\n点击查看按模型拆解的 Token 与费用明细";
+        string tip = I18n.TryUi(snap.Config.EffectiveName);
+        if (!string.IsNullOrWhiteSpace(snap.SourceSubtitle)) tip += $" ({I18n.T(snap.SourceSubtitle)})";
+        if (snap.UpdatedAtUtc is { } uAt) tip += "\n" + I18n.T($"更新于：{uAt.ToLocalTime():HH:mm:ss}");
+        if (!string.IsNullOrWhiteSpace(snap.ErrorMessage))
+        {
+            string sep = I18n.Current == AppLanguage.En ? ": " : "：";
+            tip += $"\n{I18n.T("状态")}{sep}{I18n.T(snap.ErrorMessage)}";
+        }
+        tip += "\n" + I18n.T("点击查看按模型拆解的 Token 与费用明细");
         _cardRects.Add((box, snap.Config.Id, tip));
     }
 
@@ -489,7 +494,7 @@ public sealed class AiQuotaPage : DpiAwareElement
         var brand = ReadableColor(rawBrand, pal);
         const double headerH = 26;
         _backBtnRect = DrawPillButton(dc, pal, "← 返回", 0, 2, 56, 22, false, _hoverBtnId == "back", ppd);
-        var titleFt = RenderKit.Trimmed($"{snap.Config.EffectiveName} · 模型明细", 12, pal.Text, Math.Max(80, W - 260), true, ppd);
+        var titleFt = RenderKit.Trimmed(I18n.T($"{snap.Config.EffectiveName} · 模型明细"), 12, pal.Text, Math.Max(80, W - 260), true, ppd);
         dc.DrawText(titleFt, new Point(64, (headerH - titleFt.Height) / 2));
 
         // 日期范围切换（今日 / 7日 / 30日）

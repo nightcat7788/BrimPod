@@ -856,7 +856,7 @@ public sealed partial class IslandCanvas : Control
         var ev = _alert!;
         string value = Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value);
         if (string.IsNullOrEmpty(value)) return;
-        string text = string.IsNullOrWhiteSpace(ev.Label) ? value : $"{ev.Label} · {value}";
+        string text = string.IsNullOrWhiteSpace(ev.Label) ? value : $"{I18n.TryUi(ev.Label)} · {value}";
 
         double fontSize = 10.5;
         var ft = RenderKit.Trimmed(text, fontSize, Colors.White, 220, strong: true);
@@ -1395,17 +1395,18 @@ public sealed partial class IslandCanvas : Control
         double ty = cardRect.Y + 12;
 
         // 来源标签胶囊
-        string appLabel = string.IsNullOrEmpty(m.AppName) ? "系统媒体控制" : m.AppName;
-        var appTxt = RenderKit.Text(appLabel, 9.5, pal.Accent, true);
+        var appTxt = string.IsNullOrEmpty(m.AppName)
+            ? RenderKit.Text("系统媒体控制", 9.5, pal.Accent, true)
+            : RenderKit.Trimmed(m.AppName, 9.5, pal.Accent, Math.Max(40, tw - 14), true);
         var pill = SafeRect(tx, ty, appTxt.WidthIncludingTrailingWhitespace + 14, 18);
         dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.16), RenderKit.PenOf(pal.Accent, 0.7, 0.35), new RoundedRect(pill, 9));
         dc.DrawText(appTxt, new Point(tx + 7, ty + (18 - appTxt.Height) / 2));
         ty += 22;
 
-        string title = m.HasMedia && !string.IsNullOrEmpty(m.Title) ? m.Title : "暂无正在播放的媒体";
+        string title = m.HasMedia && !string.IsNullOrEmpty(m.Title) ? m.Title : I18n.T("暂无正在播放的媒体");
         string artist = m.HasMedia && !string.IsNullOrEmpty(m.Artist)
             ? (string.IsNullOrEmpty(m.Album) ? m.Artist : $"{m.Artist} · {m.Album}")
-            : "打开 Apple Music / Spotify / 浏览器播放音频后自动同步";
+            : I18n.T("打开 Apple Music / Spotify / 浏览器播放音频后自动同步");
         dc.DrawText(RenderKit.Trimmed(title, 16, pal.Text, tw, true), new Point(tx, ty));
         ty += 21;
         dc.DrawText(RenderKit.Trimmed(artist, 11.2, pal.TextDim, tw, false), new Point(tx, ty));
@@ -1662,10 +1663,10 @@ public sealed partial class IslandCanvas : Control
         {
             double cy = y;
             Card(cy, cardPad + 38 + 2 + (hasBuiltinScreen ? rowH : 0) + 24 + cardPad);     // 先画底（含上下 cardPad，防按钮贴底边）
-            double inner = CardHead(cy, Glyph.Laptop, BuiltinOff ? "内建屏（已关闭）" : "笔记本屏幕",
+            double inner = CardHead(cy, Glyph.Laptop, I18n.T(BuiltinOff ? "内建屏（已关闭）" : "笔记本屏幕"),
                 BuiltinOff
-                    ? (BuiltinOffCountdown is { } c && c > 0 ? $"{c} 秒后自动恢复 · 不确认会自动打开" : "已保持关闭 · 退出或拔掉外接屏会自动恢复")
-                    : "关闭内置屏幕后，键盘和触控板仍可使用。");
+                    ? (BuiltinOffCountdown is { } c && c > 0 ? I18n.T($"{c} 秒后自动恢复 · 不确认会自动打开") : I18n.T("已保持关闭 · 退出或拔掉外接屏会自动恢复"))
+                    : I18n.T("关闭内置屏幕后，键盘和触控板仍可使用。"));
             double by = inner + 2;
             // 内建屏的亮度滑块并入这张卡（参考图：内建屏只有一张卡，不单独再出一张）
             var builtinScreen = Screens.FirstOrDefault(t => t.Builtin);
@@ -1703,7 +1704,7 @@ public sealed partial class IslandCanvas : Control
             double cy = y;
             Card(cy, ScreenCardHeight(s, hasBuiltinScreen));     // 先画底
             double inner = CardHead(cy, s.Builtin ? Glyph.Laptop : Glyph.Disk, s.Name,
-                s.Builtin ? "内置显示器 · 系统调光" : "外接显示器 · 硬件调光");
+                I18n.T(s.Builtin ? "内置显示器 · 系统调光" : "外接显示器 · 硬件调光"));
 
             // 亮度（内建屏只有这一行）
             double ry = inner + 2;
@@ -1868,11 +1869,11 @@ public sealed partial class IslandCanvas : Control
 
             // 状态行 + 右侧动作（参考图：左"已读取当前设置"，右是动作按钮）
             bool pausedNow = paused.Count > 0;
-            string msg = pausedNow
+            string rawMsg = pausedNow
                 ? "写入已暂停：显示器未确认目标值 · 检查连接线与 DDC/CI"
                 : string.IsNullOrEmpty(s.Message) ? (s.ValuesLoaded ? "已读取当前设置" : "正在读取…") : s.Message;
             Color mc = pausedNow ? pal.Warning
-                : (msg.Contains("失败") || msg.Contains("超时") || msg.StartsWith("亮度：")) ? pal.Warning : pal.TextTertiary;
+                : (rawMsg.Contains("失败") || rawMsg.Contains("超时") || rawMsg.StartsWith("亮度：")) ? pal.Warning : pal.TextTertiary;
             double right = x + w - cardPad;
             if (pausedNow)
             {
@@ -1883,11 +1884,11 @@ public sealed partial class IslandCanvas : Control
             {
                 var rb = Button(right - 84, ry - 4, "恢复预设", true);
                 ScreenPresetRestoreButtons[s.Id] = rb; right = rb.X - 6;
-                var pt = RenderKit.Text($"预设 {pb0:F0}%", 9.5, pal.TextTertiary);
+                var pt = RenderKit.Text($"{I18n.T("预设")} {pb0:F0}%", 9.5, pal.TextTertiary);
                 right -= pt.WidthIncludingTrailingWhitespace;
                 dc.DrawText(pt, new Point(right, ry + 1));
             }
-            dc.DrawText(RenderKit.Trimmed(msg, 10, mc, Math.Max(40, right - (x + cardPad + iconBox + iconGap) - 10), false),
+            dc.DrawText(RenderKit.Trimmed(LocalizeScreenStatus(rawMsg), 10, mc, Math.Max(40, right - (x + cardPad + iconBox + iconGap) - 10), false),
                 new Point(x + cardPad + iconBox + iconGap, ry + 1));
             ry += 30;
 
@@ -1906,7 +1907,7 @@ public sealed partial class IslandCanvas : Control
                 dc.DrawText(RenderKit.Text("预设", 10, pal.TextTertiary), new Point(lx, ry + 4));
                 var saveBtn = Button(lx + 64, ry - 1, setting?.Brightness is null ? "保存当前为预设" : "更新预设", s.ValuesLoaded);
                 ScreenPresetSaveButtons[s.Id] = saveBtn;
-                var tip = RenderKit.Trimmed("保存亮度 / 对比度 / 音量的当前设备值", 9.5, pal.TextTertiary,
+                var tip = RenderKit.Trimmed(I18n.T("保存亮度 / 对比度 / 音量的当前设备值"), 9.5, pal.TextTertiary,
                     Math.Max(20, x + w - cardPad - saveBtn.Right - 10), false);
                 dc.DrawText(tip, new Point(saveBtn.Right + 10, ry + 4));
                 ry += 32;
@@ -1918,13 +1919,72 @@ public sealed partial class IslandCanvas : Control
         // ---------- 收尾：跟随状态 + 窗口底部说明（对齐参考图最下方那行灰字）----------
         if (!string.IsNullOrEmpty(AutoFollowStatus))
         {
-            var st = RenderKit.Trimmed(AutoFollowStatus, 9.5, pal.TextTertiary, w, false);
+            var st = RenderKit.Trimmed(LocalizeAutoFollowStatus(AutoFollowStatus), 9.5, pal.TextTertiary, w, false);
             dc.DrawText(st, new Point(x, y + 2));
             y += 16;
         }
-        var hint = RenderKit.Trimmed("亮度拖动即生效；对比度、音量同样即时生效。外接屏需在显示器菜单中开启 DDC/CI。", 9.5, pal.TextTertiary, w, false);
+        var hint = RenderKit.Trimmed(I18n.T("亮度拖动即生效；对比度、音量同样即时生效。外接屏需在显示器菜单中开启 DDC/CI。"), 9.5, pal.TextTertiary, w, false);
         dc.DrawText(hint, new Point(x, y + 4));
         ScreensFooterHint = SafeRect(x, y, w, 18);
+    }
+
+    private static string LocalizeScreenStatus(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return raw;
+        string direct = I18n.T(raw);
+        if (direct != raw || I18n.Current == AppLanguage.ZhCn) return direct;
+        string[] parts = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string sep = I18n.Current == AppLanguage.En ? ": " : "：";
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            string tp = I18n.T(p);
+            if (tp == p)
+            {
+                int colon = p.IndexOf('：');
+                if (colon > 0 && colon < p.Length - 1)
+                {
+                    string lhs = p[..colon];
+                    string rhs = p[(colon + 1)..];
+                    string withColon = lhs + "：";
+                    string tlhs = I18n.T(withColon);
+                    tp = tlhs != withColon
+                        ? tlhs + I18n.T(rhs)
+                        : $"{I18n.T(lhs)}{sep}{I18n.T(rhs)}";
+                }
+            }
+            parts[i] = tp;
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private static string LocalizeAutoFollowStatus(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return raw;
+        string direct = I18n.T(raw);
+        if (direct != raw || I18n.Current == AppLanguage.ZhCn) return direct;
+        const string pausePrefix = "自动亮度有屏暂停：";
+        if (raw.StartsWith(pausePrefix, StringComparison.Ordinal))
+        {
+            string[] items = raw[pausePrefix.Length..].Split('；', StringSplitOptions.RemoveEmptyEntries);
+            string sep = I18n.Current == AppLanguage.En ? ": " : "：";
+            for (int i = 0; i < items.Length; i++)
+            {
+                int colon = items[i].IndexOf('：');
+                if (colon > 0 && colon < items[i].Length - 1)
+                    items[i] = $"{items[i][..colon]}{sep}{I18n.T(items[i][(colon + 1)..])}";
+            }
+            return I18n.T(pausePrefix) + string.Join(I18n.Current == AppLanguage.En ? "; " : "；", items);
+        }
+        int cIdx = raw.IndexOf('：');
+        if (cIdx > 0 && cIdx < raw.Length - 1)
+        {
+            string withColon = raw[..(cIdx + 1)];
+            string tlhs = I18n.T(withColon);
+            if (tlhs != withColon)
+                return tlhs + I18n.T(raw[(cIdx + 1)..]);
+        }
+        return direct;
     }
 
     /// <summary>
@@ -1941,7 +2001,7 @@ public sealed partial class IslandCanvas : Control
             dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.8), RenderKit.PenOf(pal.Rim, 0.85, 0.6), new RoundedRect(emptyBox, 14));
             var t1 = RenderKit.Text("未检测到带电量汇报的外设或电池", 12.5, pal.Text, true);
             dc.DrawText(t1, new Point(emptyBox.X + (emptyBox.Width - t1.WidthIncludingTrailingWhitespace) / 2, emptyBox.Y + 30));
-            var t2 = RenderKit.Trimmed("支持蓝牙鼠标 / 键盘 / 耳机 / 手柄及本机内置电池", 10.5, pal.TextDim, emptyBox.Width - 28, false);
+            var t2 = RenderKit.Trimmed(I18n.T("支持蓝牙鼠标 / 键盘 / 耳机 / 手柄及本机内置电池"), 10.5, pal.TextDim, emptyBox.Width - 28, false);
             dc.DrawText(t2, new Point(emptyBox.X + (emptyBox.Width - t2.WidthIncludingTrailingWhitespace) / 2, emptyBox.Y + 56));
             return;
         }
@@ -1956,7 +2016,7 @@ public sealed partial class IslandCanvas : Control
         string sumStr = minPct <= 100
             ? $"已连接 {Devices.Count} 台设备 · 最低电量 {minPct}%{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}"
             : $"已连接 {Devices.Count} 台设备{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}";
-        var sumFt = RenderKit.Trimmed(sumStr, 10.2, pal.TextDim, w - 24, false);
+        var sumFt = RenderKit.Trimmed(I18n.T(sumStr), 10.2, pal.TextDim, w - 24, false);
         var sumPill = SafeRect(x, y, Math.Min(w, sumFt.WidthIncludingTrailingWhitespace + 26), 22);
         dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(sumPill, 11));
         var dotCol = minPct <= 20 ? pal.Up : (chargingCnt > 0 ? DownC : pal.Accent);
@@ -2004,8 +2064,8 @@ public sealed partial class IslandCanvas : Control
             if (history.Count > 0)
             {
                 string historyText = history.Count == 1
-                    ? $"24h 记录 {history.LastPercent}%"
-                    : $"24h {history.FirstPercent}→{history.LastPercent}% · 低 {history.LowestPercent}%";
+                    ? I18n.T($"24h 记录 {history.LastPercent}%")
+                    : I18n.T($"24h {history.FirstPercent}→{history.LastPercent}% · 低 {history.LowestPercent}%");
                 var ht = RenderKit.Trimmed(historyText, 8.5, pal.TextTertiary, cardW - 12, false);
                 dc.DrawText(ht, new Point(rx - ht.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 51));
             }
@@ -2632,7 +2692,7 @@ public sealed partial class IslandCanvas : Control
         }
         // 行高 44：进度条下方留 16px 给历史曲线（否则曲线会压到下一行的标签上）
         string diskLabel = (s is not null && (s.DiskReadSpeed + s.DiskWriteSpeed) >= 1024)
-            ? $"磁盘  读{MonitorSnapshot.FormatSpeedFixed(s.DiskReadSpeed).Trim()} 写{MonitorSnapshot.FormatSpeedFixed(s.DiskWriteSpeed).Trim()}"
+            ? $"{I18n.T("磁盘")}  {I18n.T($"读 {MonitorSnapshot.FormatSpeedFixed(s.DiskReadSpeed).Trim()} 写 {MonitorSnapshot.FormatSpeedFixed(s.DiskWriteSpeed).Trim()}")}"
             : "磁盘";
         Row(x1, cy,       Glyph.Cpu,  ResColor(Res.Cpu, pal),  "CPU",      Pct(stt.Cpu, s?.CpuUsage ?? 0),           (s?.CpuUsage ?? 0) / 100,  null, HistoryBuffer.Kind.Cpu);
         Row(x1, cy + 44,  Glyph.Mem,  ResColor(Res.Mem, pal),  "内存",     Pct(stt.Memory, s?.MemoryUsagePercent ?? 0), (s?.MemoryUsagePercent ?? 0) / 100, null, HistoryBuffer.Kind.Mem);
@@ -2686,11 +2746,14 @@ public sealed partial class IslandCanvas : Control
         }
         Speed(cy,      Glyph.Down, DownC, "下行", s?.DownloadSpeed ?? 0, HistoryBuffer.Kind.Down);
         Speed(cy + 46, Glyph.Up,   UpC,   "上行", s?.UploadSpeed ?? 0, HistoryBuffer.Kind.Up);
-        // 卡底信息位：今日流量 / 已开机时长（可点击下钻流量统计） + 右侧电池
+        // 卡底信息位：今日流量 / 运行时长（可点击下钻流量统计） + 右侧电池
+        string uptimePart = s is { UptimeHours: > 0 }
+            ? $" · {I18n.T($"运行 {MonitorSnapshot.FormatUptime(s.UptimeHours)}")}"
+            : "";
+        string linkTypeText = !string.IsNullOrEmpty(s?.LinkType) ? I18n.T(s.LinkType) : "--";
         string netFooter = s is not null && (s.TodayDownload > 0 || s.TodayUpload > 0)
-            ? $"今日 ↓{MonitorSnapshot.FormatBytes(s.TodayDownload)} ↑{MonitorSnapshot.FormatBytes(s.TodayUpload)}"
-              + (s.UptimeHours > 0 ? $" · 已开机 {MonitorSnapshot.FormatUptime(s.UptimeHours)}" : "")
-            : $"网络 {s?.LinkType ?? "--"}" + (s is { UptimeHours: > 0 } ? $" · 已开机 {MonitorSnapshot.FormatUptime(s.UptimeHours)}" : "");
+            ? $"{I18n.T("今日")} ↓{MonitorSnapshot.FormatBytes(s.TodayDownload)} ↑{MonitorSnapshot.FormatBytes(s.TodayUpload)}{uptimePart}"
+            : $"{I18n.T("网络")} {linkTypeText}{uptimePart}";
         double footMaxW = s?.BatteryPercent is not null ? cardW * 0.62 : cardW - 30;
         var link = RenderKit.Trimmed(netFooter, 9.5, _hoverTrafficEntry ? pal.Accent : pal.TextTertiary, footMaxW, _hoverTrafficEntry);
         var footHit = SafeRect(x1 + 11, y2 + botH - 21, Math.Min(cardW - 22, link.WidthIncludingTrailingWhitespace + 10), 17);
@@ -2704,7 +2767,8 @@ public sealed partial class IslandCanvas : Control
         if (s?.BatteryPercent is { } bp0)
         {
             Color bc0 = bp0 <= 20 ? pal.Up : ResColor(Res.Batt, pal);
-            var bt = RenderKit.Text($"电池 {Math.Round(bp0)}%" + (s.BatteryCharging ? " · 充电中" : ""), 10, bc0, true);
+            string battText = $"{I18n.T("电池")} {Math.Round(bp0)}%" + (s.BatteryCharging ? $" · {I18n.T("充电中")}" : "");
+            var bt = RenderKit.Text(battText, 10, bc0, true);
             dc.DrawText(bt, new Point(x1 + cardW - 16 - bt.WidthIncludingTrailingWhitespace, y2 + botH - 18));
         }
 
@@ -2772,7 +2836,8 @@ public sealed partial class IslandCanvas : Control
             {
                 if (r.HasValue || r.Reason == "尚未读取" || r.Reason == "首个采样周期") return;
                 if (r.Reason == "无内置电池") return;   // 台式机，正常
-                problems.Add($"{name}：{r.Reason}");
+                string colon = I18n.Current == AppLanguage.En ? ": " : "：";
+                problems.Add($"{I18n.T(name)}{colon}{I18n.T(r.Reason)}");
             }
             Check("CPU", stt.Cpu); Check("内存", stt.Memory); Check("磁盘", stt.Disk);
             Check("网速", stt.NetDown); Check("CPU 温度", stt.CpuTemp); Check("GPU 温度", stt.GpuTemp);
@@ -2942,7 +3007,7 @@ public sealed partial class IslandCanvas : Control
         double centerRight = rx - 6;
         if (centerRight > centerLeft + 24)
         {
-            var titleFt = RenderKit.Trimmed("网络流量统计", 11, pal.Text, centerRight - centerLeft, true);
+            var titleFt = RenderKit.Trimmed(I18n.T("网络流量统计"), 11, pal.Text, centerRight - centerLeft, true);
             dc.DrawText(titleFt, new Point(centerLeft, topY + (22 - titleFt.Height) / 2));
 
             double pillStart = centerLeft + titleFt.WidthIncludingTrailingWhitespace + 6;
@@ -3323,7 +3388,7 @@ public sealed partial class IslandCanvas : Control
         dc.DrawText(cumT, new Point(_trafficAppSortBtn.X + halfW + halfW / 2 - cumT.WidthIncludingTrailingWhitespace / 2, y + (segH - cumT.Height) / 2 - 0.3));
 
         double titleMaxW = Math.Max(40, _trafficAppSortBtn.X - (x0 + 7) - 5);
-        var titleFt = RenderKit.Trimmed("应用流量榜", 10.8, pal.Text, titleMaxW, true);
+        var titleFt = RenderKit.Trimmed(I18n.T("应用流量榜"), 10.8, pal.Text, titleMaxW, true);
         dc.DrawText(titleFt, new Point(x0 + 7, headCy - titleFt.Height / 2));
         y += segH + 5;
 
@@ -4144,7 +4209,7 @@ public sealed partial class IslandCanvas : Control
             SecPillW = Math.Max(secTxt.WidthIncludingTrailingWhitespace, secPairW) + ClockLayout.SecPillPadX * 2,
             SecProgress = now.Second / 60.0,
             ColonBright = colonBright,
-            DateTop = RenderKit.Text($"{WeekdayShort(now.DayOfWeek)} · {TimePeriodLabel(now.Hour)}", 9.5, pal.TextDim, true),
+            DateTop = RenderKit.Text($"{I18n.T(WeekdayShort(now.DayOfWeek))} · {I18n.T(TimePeriodLabel(now.Hour))}", 9.5, pal.TextDim, true),
             DateBottom = RenderKit.Text(now.ToString("M月d日"), 11.5, pal.Text, true),
             Icon = wGlyph,
             IconColor = wColor,
@@ -4262,7 +4327,7 @@ public sealed partial class IslandCanvas : Control
         string label = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent)
             ? $"♪ {m.LyricCurrent}"
             : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
-        double textW = Math.Min(230, RenderKit.Text(label, FontBody, Palette.Text, true).WidthIncludingTrailingWhitespace);
+        double textW = Math.Min(230, RenderKit.Trimmed(label, FontBody, Palette.Text, 230, true).WidthIncludingTrailingWhitespace);
         return 14 + 28 + 10 + textW + 12 + 24 + 14;
     }
 

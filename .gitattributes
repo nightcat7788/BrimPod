@@ -4,3 +4,7 @@
 #     所以显式声明：*.sh 永远是 LF。
 #   · .ps1 / .cs 等不写在这里 —— 保持仓库现状（索引 LF），避免一次全仓重新规范化。
 *.sh text eol=lf
+
+# GitHub Linguist 语言识别修正：tools/ 下的 macOS 原生探针源码为 Objective-C（避免 .m 被误判为 Wolfram Language）
+tools/**/*.m linguist-language=Objective-C
+tools/**/*.h linguist-language=Objective-C

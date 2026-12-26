@@ -1463,7 +1463,7 @@ public sealed class IslandCanvas : DpiAwareElement
         string label = m.IsPlaying && !string.IsNullOrWhiteSpace(m.LyricCurrent)
             ? $"♪ {m.LyricCurrent}"
             : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
-        var full = Text(label, FontBody, pal.Text, true, ppd);
+        var full = Text(label, FontBody, pal.Text, true, ppd, translate: false);
         double textW = Math.Min(230, full.WidthIncludingTrailingWhitespace);
         // 左封面 28 + 间距 10 + 文本 + 间距 12 + 5 根律动柱(24) + 左右内边距 28
         return 14 + 28 + 10 + textW + 12 + 24 + 14;
@@ -1534,7 +1534,7 @@ public sealed class IslandCanvas : DpiAwareElement
             ? $"♪ {m.LyricCurrent}"
             : (string.IsNullOrEmpty(m.Artist) ? m.Title : $"{m.Title} · {m.Artist}");
         var fg = showLyric ? accent : pal.Text;
-        var txt = Text(label, FontBody, fg, true, ppd);
+        var txt = Text(label, FontBody, fg, true, ppd, translate: false);
         if (txt.WidthIncludingTrailingWhitespace > availTextW)
             txt = Trimmed(label, FontBody, fg, availTextW, true, ppd);
         dc.DrawText(txt, new Point(x, cy - txt.Height / 2));
@@ -1650,9 +1650,10 @@ public sealed class IslandCanvas : DpiAwareElement
         double x = r.X + 16;
         DrawIcon(dc, Glyph.ClipBox, x, cy, pal.Accent, 1.0);
         x += 18;
-        string preview = string.IsNullOrEmpty(last) ? "剪贴板为空" : last;
-        var previewColor = string.IsNullOrEmpty(last) ? pal.TextDim : pal.Text;
-        var t = Text(preview, 11.5, previewColor, ppd: ppd);
+        bool isEmpty = string.IsNullOrEmpty(last);
+        string preview = isEmpty ? "剪贴板为空" : last!;
+        var previewColor = isEmpty ? pal.TextDim : pal.Text;
+        var t = Text(preview, 11.5, previewColor, ppd: ppd, translate: isEmpty);
         const double maxPreview = 260;
         if (t.Width > maxPreview)
             t = Trimmed(preview, 11.5, previewColor, maxPreview, false, ppd);
@@ -1678,14 +1679,15 @@ public sealed class IslandCanvas : DpiAwareElement
         x += 16;
 
         var (proc, title) = ActiveWindow ?? ("", "");
-        string procText = string.IsNullOrEmpty(proc) ? "桌面" : proc;
-        var p = Text(procText, 11.5, pal.Accent, true, ppd);
+        bool isDesktop = string.IsNullOrEmpty(proc);
+        string procText = isDesktop ? "桌面" : proc;
+        var p = Text(procText, 11.5, pal.Accent, true, ppd, translate: isDesktop);
         dc.DrawText(p, new Point(x, cy - p.Height / 2));
         x += p.Width + 10;
 
         const double maxTitle = 300;
         string tt = string.IsNullOrEmpty(title) ? "" : title;
-        var t = Text(tt, 11, pal.TextDim, ppd: ppd);
+        var t = Text(tt, 11, pal.TextDim, ppd: ppd, translate: false);
         if (t.Width > maxTitle)
             t = Trimmed(tt, 11, pal.TextDim, maxTitle, false, ppd);
         if (!string.IsNullOrEmpty(tt))

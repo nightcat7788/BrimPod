@@ -15,12 +15,12 @@
     另外，产物文件名（BrimPod-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.6.2 —— 双端自由拖动位置、24px 外边缘智能磁吸、智能内向展开与位置锁定 -->
-    <Version>1.6.2</Version>
+    <!-- 语义化版本：1.6.3 —— 双端四语言全量补齐、动态文本与设置中心实时热刷新、用户原文防篡改与仓库语言识别修正 -->
+    <Version>1.6.3</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.6.0.0</AssemblyVersion>
-    <FileVersion>1.6.2.0</FileVersion>
-    <InformationalVersion>1.6.2</InformationalVersion>
+    <FileVersion>1.6.3.0</FileVersion>
+    <InformationalVersion>1.6.3</InformationalVersion>
   </PropertyGroup>
 
   <!--

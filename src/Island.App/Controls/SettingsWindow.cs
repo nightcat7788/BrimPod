@@ -72,12 +72,16 @@ public sealed class SettingsWindow : Window
     private ToggleSwitch? _notificationToggle;
     private TextBlock? _notificationError;
     private ComboBox? _edgeCombo;
+    private Action? _refreshAutostartText;
+    private Action? _refreshPawnIoText;
+    private Action? _refreshAiColumnsUi;
+    private string? _lastStatusRaw;
 
     internal void RefreshNotificationStatus()
     {
         if (_notificationToggle is null || _notificationError is null) return;
         _notificationToggle.IsChecked = _settings.NotificationsEnabled;
-        _notificationError.Text = _host.NotificationError() ?? "";
+        _notificationError.Text = I18n.T(_host.NotificationError() ?? "");
         _notificationError.Visibility = _notificationError.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
     private ControlTemplate? _comboTemplate;
@@ -511,11 +515,13 @@ public sealed class SettingsWindow : Window
     {
         if (string.IsNullOrWhiteSpace(message))
         {
+            _lastStatusRaw = null;
             _statusText.Text = "";
             _statusBar.Visibility = Visibility.Collapsed;
             return;
         }
-        _statusText.Text = message;
+        _lastStatusRaw = message;
+        _statusText.Text = I18n.T(message);
         _statusBar.Visibility = Visibility.Visible;
     }
 
@@ -699,6 +705,11 @@ public sealed class SettingsWindow : Window
                 if (langCb is { Items.Count: > 0 } && langCb.Items[0] is ComboBoxItem autoItem)
                     autoItem.Content = I18n.GetLanguageChoices()[0].Label;
                 FluentChrome.LocalizeTree(this);
+                RefreshNotificationStatus();
+                _refreshAutostartText?.Invoke();
+                _refreshPawnIoText?.Invoke();
+                _refreshAiColumnsUi?.Invoke();
+                if (_lastStatusRaw is not null) ShowStatus(_lastStatusRaw);
             });
         Cell(2, 1, "界面语言", langCb);
 
@@ -977,8 +988,8 @@ public sealed class SettingsWindow : Window
             + "Ctrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\n"
             + "Ctrl + Alt + S：循环切换展开面板页签\n"
             + "收起胶囊上滚动滚轮 / 单击鼠标中键：快速切换胶囊视图\n"
-            + "右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消（悬停展开模式下按住 Alt 再移到胶囊上，不会自动展开）\n"
-            + "连续左键三击胶囊：一键进入半透明鼠标穿透专注模式"));
+            + "左键拖动胶囊或面板顶栏空白区：任意位置自由悬浮，靠近屏幕边缘 24px 内自动磁吸；Esc 取消\n"
+            + "连续左键三击胶囊：一键进入半透明专注模式"));
         panel.Children.Add(hotkeys);
         return panel;
     }
@@ -1110,9 +1121,9 @@ public sealed class SettingsWindow : Window
                 {
                     if (_host.AiQuota is null) return;
                     btnTest.IsEnabled = false;
-                    statusTb.Text = "正在测试…";
+                    statusTb.Text = I18n.T("正在测试…");
                     var (ok, msg, _) = await _host.AiQuota.TestColumnAsync(col);
-                    statusTb.Text = msg;
+                    statusTb.Text = I18n.T(msg);
                     statusTb.Foreground = BrushOf(ok ? _p.Down : _p.Warning);
                     btnTest.IsEnabled = true;
                 };
@@ -1135,7 +1146,7 @@ public sealed class SettingsWindow : Window
                 hdr.Children.Add(btns);
                 hdr.Children.Add(new TextBlock
                 {
-                    Text = $"#{idx + 1}  {col.EffectiveName}",
+                    Text = $"#{idx + 1}  {I18n.TryUi(col.EffectiveName)}",
                     FontSize = 12.5, FontWeight = FontWeights.SemiBold,
                     Foreground = BrushOf(_p.Text), VerticalAlignment = VerticalAlignment.Center,
                 });
@@ -1239,7 +1250,7 @@ public sealed class SettingsWindow : Window
                         _host.AiSecrets.Set(secKey, pb.Password);
                         pb.Clear();
                         clearKeyBtn.IsEnabled = true;
-                        statusTb.Text = "✓ 密钥已通过 DPAPI 加密保存（不写入 settings.json）";
+                        statusTb.Text = I18n.T("✓ 密钥已通过 DPAPI 加密保存（不写入 settings.json）");
                         statusTb.Foreground = BrushOf(_p.Down);
                         _host.ApplyAiQuotaConfig();
                     };
@@ -1247,7 +1258,7 @@ public sealed class SettingsWindow : Window
                     {
                         _host.AiSecrets?.Delete(secKey);
                         clearKeyBtn.IsEnabled = false;
-                        statusTb.Text = "已清除本机加密密钥";
+                        statusTb.Text = I18n.T("已清除本机加密密钥");
                         statusTb.Foreground = BrushOf(_p.TextDim);
                         _host.ApplyAiQuotaConfig();
                     };
@@ -1274,14 +1285,14 @@ public sealed class SettingsWindow : Window
                         string url = $"https://{desc.OfficialDomain}";
                         if (BrowserLoginHelper.LaunchIsolatedLogin(url, out string? isolatedProfile, out string err))
                         {
-                            statusTb.Text = isolatedProfile is not null
+                            statusTb.Text = I18n.T(isolatedProfile is not null
                                 ? $"已以独立临时配置打开 {url}（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。"
-                                : $"未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 {url}。";
+                                : $"未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 {url}。");
                             statusTb.Foreground = BrushOf(_p.Accent);
                         }
                         else
                         {
-                            statusTb.Text = $"打开浏览器失败：{err}";
+                            statusTb.Text = I18n.T($"打开浏览器失败：{err}");
                             statusTb.Foreground = BrushOf(_p.Warning);
                         }
                     };
@@ -1294,7 +1305,7 @@ public sealed class SettingsWindow : Window
                         btnLogout.Click += (_, _) =>
                         {
                             _host.AiSecrets?.Delete(bKey);
-                            statusTb.Text = "已退出登录并删除本地加密凭据";
+                            statusTb.Text = I18n.T("已退出登录并删除本地加密凭据");
                             RebuildColumnsUi();
                             _host.ApplyAiQuotaConfig();
                         };
@@ -1320,7 +1331,7 @@ public sealed class SettingsWindow : Window
                         if (_host.AiSecrets is null || string.IsNullOrWhiteSpace(cookiePb.Password)) return;
                         _host.AiSecrets.Set(bKey, cookiePb.Password);
                         cookiePb.Clear();
-                        statusTb.Text = $"✓ 已加密保存，仅发往 https://{desc.OfficialDomain}";
+                        statusTb.Text = I18n.T($"✓ 已加密保存，仅发往 https://{desc.OfficialDomain}");
                         statusTb.Foreground = BrushOf(_p.Down);
                         _host.ApplyAiQuotaConfig();
                     };
@@ -1381,6 +1392,7 @@ public sealed class SettingsWindow : Window
         topActions.Children.Add(btnRefreshNow);
         colsCard.Add(topActions);
         colsCard.Add(colsHost);
+        _refreshAiColumnsUi = RebuildColumnsUi;
         RebuildColumnsUi();
         panel.Children.Add(colsCard);
 
@@ -1543,9 +1555,9 @@ public sealed class SettingsWindow : Window
                 double mb = p.BytesRead / 1048576.0;
                 double tot = p.TotalBytes / 1048576.0;
                 double spd = p.BytesPerSecond / 1048576.0;
-                updStatus.Text = p.TotalBytes > 0
+                updStatus.Text = I18n.T(p.TotalBytes > 0
                     ? $"下载中：{mb:F1}/{tot:F1} MB（{spd:F1} MB/s）"
-                    : $"下载中：{mb:F1} MB（{spd:F1} MB/s）";
+                    : $"下载中：{mb:F1} MB（{spd:F1} MB/s）");
             });
             var (ok, err) = await UpdateChecker.DownloadAssetAsync(latestAsset, dest, prog, cts.Token);
             if (!IsLoaded) return;
@@ -1554,16 +1566,16 @@ public sealed class SettingsWindow : Window
             {
                 downloadedPkgPath = dest;
                 dlProgress.Value = 100;
-                updStatus.Text = !string.IsNullOrEmpty(latestAsset.Sha256)
+                updStatus.Text = I18n.T(!string.IsNullOrEmpty(latestAsset.Sha256)
                     ? $"已就绪：{safeName}（SHA-256 校验通过）"
-                    : $"已就绪：{safeName}（未附带校验和）";
+                    : $"已就绪：{safeName}（未附带校验和）");
                 updStatus.Foreground = BrushOf(_p.Accent);
                 restartUpdBtn.Visibility = Visibility.Visible;
                 exitUpdBtn.Visibility = Visibility.Visible;
             }
             else
             {
-                updStatus.Text = err;
+                updStatus.Text = I18n.T(err);
                 updStatus.Foreground = BrushOf(_p.Warning);
                 dlBtn.Visibility = Visibility.Visible;
             }
@@ -1581,7 +1593,7 @@ public sealed class SettingsWindow : Window
             if (script is not null)
             {
                 _host.ScheduleUpdate(script, false);
-                updStatus.Text = "已安排在退出时自动更新";
+                updStatus.Text = I18n.T("已安排在退出时自动更新");
                 exitUpdBtn.IsEnabled = false;
             }
         };
@@ -1596,7 +1608,7 @@ public sealed class SettingsWindow : Window
             var res = await UpdateChecker.CheckLatestAsync(Settings.AppVersion);
             latestUrl = res.ReleaseUrl;
             latestAsset = res.PreferredAsset;
-            updStatus.Text = res.Message;
+            updStatus.Text = I18n.T(res.Message);
             updStatus.Foreground = BrushOf(!res.Success ? _p.Warning : (res.HasUpdate ? _p.Accent : _p.Text));
             openRelBtn.Content = res.HasUpdate ? I18n.T($"发布页 v{res.LatestVersion}") : I18n.T("查看发布页");
             openRelBtn.Visibility = (res.HasUpdate || !res.Success) ? Visibility.Visible : Visibility.Collapsed;
@@ -1693,6 +1705,28 @@ public sealed class SettingsWindow : Window
             Margin = new Thickness(0, 6, 0, 0),
         };
 
+        (PawnIoStatus Status, string Hw, bool Elevated)? lastPawnIo = null;
+
+        void ApplyPawnIoDisplay(PawnIoStatus st, string hw, bool elevated)
+        {
+            bool ok = st.IsInstalled && !st.IsDisabled;
+            statusDot.Background = BrushOf(ok ? (elevated ? _p.Accent : _p.Warning) : _p.Warning);
+            statusLabel.Foreground = BrushOf(ok && elevated ? _p.Text : _p.Warning);
+            statusLabel.Text = I18n.T(ok
+                ? (elevated ? $"{st.Summary} · 管理员权限正常" : $"{st.Summary}（需以管理员重启后读取温度）")
+                : st.Summary);
+            downloadBtn.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
+            hwSummaryText.Text = hw.StartsWith("已识别硬件：", StringComparison.Ordinal)
+                ? I18n.T("已识别硬件：") + hw["已识别硬件：".Length..]
+                : I18n.T(hw);
+            hwSummaryText.Visibility = string.IsNullOrWhiteSpace(hw) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        _refreshPawnIoText = () =>
+        {
+            if (lastPawnIo is { } p) ApplyPawnIoDisplay(p.Status, p.Hw, p.Elevated);
+        };
+
         void RefreshPawnIo()
         {
             bool elevated = _host.IsElevated;
@@ -1703,15 +1737,8 @@ public sealed class SettingsWindow : Window
                     var (st, hw) = t.Result;
                     Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
                     {
-                        bool ok = st.IsInstalled && !st.IsDisabled;
-                        statusDot.Background = BrushOf(ok ? (elevated ? _p.Accent : _p.Warning) : _p.Warning);
-                        statusLabel.Foreground = BrushOf(ok && elevated ? _p.Text : _p.Warning);
-                        statusLabel.Text = ok
-                            ? (elevated ? $"{st.Summary} · 管理员权限正常" : $"{st.Summary}（需以管理员重启后读取温度）")
-                            : st.Summary;
-                        downloadBtn.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
-                        hwSummaryText.Text = hw;
-                        hwSummaryText.Visibility = string.IsNullOrWhiteSpace(hw) ? Visibility.Collapsed : Visibility.Visible;
+                        lastPawnIo = (st, hw, elevated);
+                        ApplyPawnIoDisplay(st, hw, elevated);
                     }));
                 });
         }
@@ -2110,9 +2137,11 @@ public sealed class SettingsWindow : Window
         var autoToggle = new ToggleSwitch(_p, false, "开机自动启动");
         var adminToggle = new ToggleSwitch(_p, false, "管理员权限自启");
         bool syncing = false;
+        (StartupMode Mode, string? Error)? lastBanner = null;
 
         void UpdateModeBanner(StartupMode mode, string? error = null)
         {
+            lastBanner = (mode, error);
             syncing = true;
             try
             {
@@ -2181,6 +2210,10 @@ public sealed class SettingsWindow : Window
         }
 
         // 异步探测真实自启状态（精确区分 AdminTask 与 StandardRunKey）
+        _refreshAutostartText = () =>
+        {
+            if (lastBanner is { } b) UpdateModeBanner(b.Mode, b.Error);
+        };
         _ = System.Threading.Tasks.Task.Run(StartupService.GetMode)
             .ContinueWith(t =>
             {
@@ -2244,7 +2277,9 @@ public sealed class SettingsWindow : Window
                         int selected = 0;
                         for (int i = 0; i < nics.Count; i++)
                         {
-                            cb.Items.Add(new ComboBoxItem { Content = nics[i].Name, Tag = nics[i].Id });
+                            var item = new ComboBoxItem { Content = nics[i].Name, Tag = nics[i].Id };
+                            if (string.IsNullOrEmpty(nics[i].Id)) FluentChrome.LocalizeTree(item);
+                            cb.Items.Add(item);
                             if (nics[i].Id == currentPref) selected = i;
                         }
                         if (cb.Items.Count > 0) cb.SelectedIndex = selected;
@@ -2325,7 +2360,9 @@ public sealed class SettingsWindow : Window
                 return;
             }
         int at = cb.Items.Count > 0 ? cb.Items.Count - 1 : 0;   // 插在「自定义…」前面
-        cb.Items.Insert(at, new ComboBoxItem { Content = $"当前值：{city}", Tag = city });
+        var cityItem = new ComboBoxItem { Content = $"当前值：{city}", Tag = city };
+        FluentChrome.LocalizeTree(cityItem);
+        cb.Items.Insert(at, cityItem);
         _cityUpdating = true;
         try { cb.SelectedIndex = at; } finally { _cityUpdating = false; }
     }

@@ -2365,12 +2365,7 @@ public sealed class IslandWindow : Window
         _islandSwitchTimer.Stop();
         if (name == "IslandAuto") ScheduleIslandSwitch();
         UpdateSetting(s => s.Theme = name);
-        if (_settingsWin is not null)
-        {
-            try { _settingsWin.Close(); } catch { }
-            _settingsWin = null;
-            OpenSettingsWindow();
-        }
+        _settingsWin?.RebuildUi(_canvas.Palette);
     }
 
     private void ApplyTheme()
@@ -2427,7 +2422,7 @@ public sealed class IslandWindow : Window
         var live = _canvas.Screens;
         if (live.Count == 0)
         {
-            menu.Items.Add(new NativeMenuItem("正在检测屏幕（或打开一次屏幕页）…") { IsEnabled = false });
+            menu.Items.Add(new NativeMenuItem(I18n.T("正在检测屏幕（或打开一次屏幕页）…")) { IsEnabled = false });
             RunBg(() =>
             {
                 var detected = DisplayControl.ListNames();
@@ -2453,7 +2448,7 @@ public sealed class IslandWindow : Window
             // 范围钳制、暂停检查、写后回读。旧实现在这里另写了一份"写成功就把 UI 设成目标值"，
             // 没用设备回读值，也没走范围和暂停，和面板两个入口行为不一致。
             {
-                var bri = new NativeMenuItem("亮度");
+                var bri = new NativeMenuItem(I18n.T("亮度"));
                 var briSub = new NativeMenu();
                 bool briPaused = DisplayControl.IsWritePaused(sc.Uuid, DisplayControl.VcpBrightness);
                 var (rmin, rmax) = DisplayControl.GetBrightnessRange(sc.Uuid);
@@ -2461,7 +2456,7 @@ public sealed class IslandWindow : Window
                 {
                     int pct = p;
                     bool inRange = pct >= rmin && pct <= rmax;
-                    var item = new NativeMenuItem(inRange ? $"{pct}%" : $"{pct}%（范围外）")
+                    var item = new NativeMenuItem(inRange ? $"{pct}%" : I18n.T($"{pct}%（范围外）"))
                     {
                         ToggleType = NativeMenuItemToggleType.Radio,
                         IsChecked = sc.BrightnessOk && sc.ValuesLoaded && Math.Abs(sc.Brightness - pct) < 6,
@@ -2469,7 +2464,7 @@ public sealed class IslandWindow : Window
                         // 但要让用户看得见"这一档不在范围内"。亮度项被暂停时全部禁用。
                         IsEnabled = !briPaused,
                     };
-                    if (briPaused) item.ToolTip = "此项写入已暂停，请到屏幕页点\"允许重试\"";
+                    if (briPaused) item.ToolTip = I18n.T("此项写入已暂停，请到屏幕页点\"允许重试\"");
                     string u = sc.Uuid; uint id = sc.Id; bool builtin = sc.Builtin;
                     item.Click += (_, _) => RunBg(() =>
                     {
@@ -2496,9 +2491,9 @@ public sealed class IslandWindow : Window
                     briSub.Items.Add(item);
                 }
                 if (briPaused)
-                    briSub.Items.Add(new NativeMenuItem("写入已暂停 · 到屏幕页点\"允许重试\"") { IsEnabled = false });
+                    briSub.Items.Add(new NativeMenuItem(I18n.T("写入已暂停 · 到屏幕页点\"允许重试\"")) { IsEnabled = false });
                 else if (rmin > 0 || rmax < 100)
-                    briSub.Items.Add(new NativeMenuItem($"当前范围 {rmin}–{rmax}%，范围外会写到边界") { IsEnabled = false });
+                    briSub.Items.Add(new NativeMenuItem(I18n.T($"当前范围 {rmin}–{rmax}%，范围外会写到边界")) { IsEnabled = false });
                 bri.Menu = briSub;
                 sub.Items.Add(bri);
             }
@@ -2506,7 +2501,7 @@ public sealed class IslandWindow : Window
             // 自动跟随内建屏（只在真有内建屏时才有意义）
             if (live.Any(s => s.Builtin))
             {
-                var follow = new NativeMenuItem("自动亮度 · 跟随内建屏")
+                var follow = new NativeMenuItem(I18n.T("自动亮度 · 跟随内建屏"))
                 {
                     ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = setting?.FollowBuiltin ?? false,
                 };
@@ -2533,7 +2528,7 @@ public sealed class IslandWindow : Window
             if (sc.Mute is { } mv)
             {
                 bool muted = mv == 1;   // 1=静音 2=有声
-                var muteItem = new NativeMenuItem(muted ? "取消静音" : "静音")
+                var muteItem = new NativeMenuItem(I18n.T(muted ? "取消静音" : "静音"))
                 {
                     ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = muted,
                 };
@@ -2563,7 +2558,7 @@ public sealed class IslandWindow : Window
             foreach (var (name, lo, hi) in new[] { ("全范围 0-100", 0, 100), ("护眼 10-90", 10, 90), ("窄范围 20-80", 20, 80) })
             {
                 string n = name;
-                var item = new NativeMenuItem(n)
+                var item = new NativeMenuItem(I18n.T(n))
                 {
                     ToggleType = NativeMenuItemToggleType.Radio,
                     IsChecked = setting is not null && setting.Min == lo && setting.Max == hi,
@@ -2575,11 +2570,11 @@ public sealed class IslandWindow : Window
                 sub.Items.Add(item);
             }
             sub.Items.Add(new NativeMenuItem(
-                setting is null ? "当前亮度 " + (sc.ValuesLoaded ? $"{sc.Brightness}%" : "读取中")
-                                : $"当前 {setting.Min}-{setting.Max}% · 预设 {setting.Brightness:F0}%") { IsEnabled = false });
+                setting is null ? I18n.T("当前亮度 ") + (sc.ValuesLoaded ? $"{sc.Brightness}%" : I18n.T("读取中"))
+                                : I18n.T($"当前 {setting.Min}-{setting.Max}% · 预设 {setting.Brightness:F0}%")) { IsEnabled = false });
 
             string name2 = sc.Name.Length > 12 ? sc.Name[..12] : sc.Name;
-            menu.Items.Add(new NativeMenuItem($"屏幕 {name2}") { Menu = sub });
+            menu.Items.Add(new NativeMenuItem($"{I18n.T("屏幕")} {name2}") { Menu = sub });
         }
     }
 
@@ -3674,12 +3669,7 @@ public sealed class IslandWindow : Window
             try { _tray.IsVisible = false; _tray.Dispose(); _tray = null; } catch { }
             SetupTray();
         }
-        if (_settingsWin is not null)
-        {
-            try { _settingsWin.Close(); } catch { }
-            _settingsWin = null;
-            OpenSettingsWindow();
-        }
+        _settingsWin?.RebuildUi();
     }
 
     /// <summary>显示器插拔/分辨率变化时重新居中贴顶（P3-4：具名处理器，便于 OnClosed 成对退订）。</summary>

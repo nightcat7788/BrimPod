@@ -262,6 +262,69 @@ public static class I18n
             result = ForLang(lang, $"Network error: {err}", $"通信エラー：{err}", $"網路請求失敗：{err}");
             return true;
         }
+        var mPubVer = Regex.Match(s, @"^发布页 v([^\s]+)$");
+        if (mPubVer.Success)
+        {
+            string v = mPubVer.Groups[1].Value;
+            result = ForLang(lang, $"Release v{v}", $"リリース v{v}", $"發佈頁 v{v}");
+            return true;
+        }
+        var mDlProg = Regex.Match(s, @"^下载中：([\d.,]+(?:/[\d.,]+)? MB)[（(]([\d.,]+ MB/s)[）)]$");
+        if (mDlProg.Success)
+        {
+            string sz = mDlProg.Groups[1].Value, spd = mDlProg.Groups[2].Value;
+            result = ForLang(lang, $"Downloading: {sz} ({spd})", $"ダウンロード中：{sz}（{spd}）", $"下載中：{sz}（{spd}）");
+            return true;
+        }
+        var mDlReady = Regex.Match(s, @"^已就绪：(.+?)[（(](SHA-256 校验通过|未附带校验和)[）)]$");
+        if (mDlReady.Success)
+        {
+            string fn = mDlReady.Groups[1].Value;
+            bool verified = mDlReady.Groups[2].Value.StartsWith("SHA-256", StringComparison.Ordinal);
+            result = verified
+                ? ForLang(lang, $"Ready: {fn} (SHA-256 verified)", $"準備完了：{fn}（SHA-256 検証済み）", $"已就緒：{fn}（SHA-256 校驗通過）")
+                : ForLang(lang, $"Ready: {fn} (no checksum provided)", $"準備完了：{fn}（チェックサムなし）", $"已就緒：{fn}（未附帶校驗碼）");
+            return true;
+        }
+        var mDlFail = Regex.Match(s, @"^下载失败[（(]HTTP (\d+)[）)]$");
+        if (mDlFail.Success)
+        {
+            string code = mDlFail.Groups[1].Value;
+            result = ForLang(lang, $"Download failed (HTTP {code})", $"ダウンロード失敗 (HTTP {code})", $"下載失敗（HTTP {code}）");
+            return true;
+        }
+
+        // 1b. 日期、星期时段、划词翻译标题与错误
+        var mDate = Regex.Match(s, @"^(\d{1,2})月(\d{1,2})日$");
+        if (mDate.Success
+            && int.TryParse(mDate.Groups[1].Value, out int mon) && mon is >= 1 and <= 12
+            && int.TryParse(mDate.Groups[2].Value, out int day) && day is >= 1 and <= 31)
+        {
+            result = ForLang(lang, $"{EnMonths[mon - 1]} {day}", $"{mon}月{day}日", $"{mon}月{day}日");
+            return true;
+        }
+        var mWkPeriod = Regex.Match(s, @"^(周[一二三四五六日])\s*·\s*(深夜|清晨|上午|中午|下午|傍晚|晚上)$");
+        if (mWkPeriod.Success
+            && Tables.Dict.TryGetValue(mWkPeriod.Groups[1].Value, out var wkEntry)
+            && Tables.Dict.TryGetValue(mWkPeriod.Groups[2].Value, out var pdEntry))
+        {
+            result = $"{SelectEntry(wkEntry, lang)} · {SelectEntry(pdEntry, lang)}";
+            return true;
+        }
+        var mTransTitle = Regex.Match(s, @"^译文\s*[（(](.+)[）)]$");
+        if (mTransTitle.Success)
+        {
+            string srcLbl = TranslateCore(mTransTitle.Groups[1].Value, lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Translation ({srcLbl})", $"翻訳 ({srcLbl})", $"譯文 ({srcLbl})");
+            return true;
+        }
+        var mTransErr = Regex.Match(s, @"^翻译接口错误 \((.+)\)$");
+        if (mTransErr.Success)
+        {
+            string rs = mTransErr.Groups[1].Value;
+            result = ForLang(lang, $"Translation API error ({rs})", $"翻訳 API エラー ({rs})", $"翻譯介面錯誤 ({rs})");
+            return true;
+        }
 
         // 2. 监控页动态指标
         if (s.StartsWith("显存 ", StringComparison.Ordinal))
@@ -282,11 +345,56 @@ public static class I18n
             result = ForLang(lang, $"Board {val}", $"マザー {val}", $"主機板 {val}");
             return true;
         }
+        var mDiskRw = Regex.Match(s, @"^磁盘\s+读(.+?)\s+写(.+)$");
+        if (mDiskRw.Success)
+        {
+            string r = mDiskRw.Groups[1].Value.Trim(), w = mDiskRw.Groups[2].Value.Trim();
+            result = ForLang(lang, $"Disk  R {r} W {w}", $"ディスク  読{r} 書{w}", $"磁碟  讀{r} 寫{w}");
+            return true;
+        }
         var mRw = Regex.Match(s, @"^读\s+(.+?)\s+写\s+(.+)$");
         if (mRw.Success)
         {
             string r = mRw.Groups[1].Value, w = mRw.Groups[2].Value;
             result = ForLang(lang, $"R {r}  W {w}", $"読 {r}  書 {w}", $"讀 {r}  寫 {w}");
+            return true;
+        }
+        var mNetSum = Regex.Match(s, @"^今日 (↓.+? ↑.+?) · 会话 (↓.+? ↑.+?)$");
+        if (mNetSum.Success)
+        {
+            string td = mNetSum.Groups[1].Value, ss = mNetSum.Groups[2].Value;
+            result = ForLang(lang, $"Today {td} · Session {ss}", $"今日 {td} · セッション {ss}", $"今日 {td} · 工作階段 {ss}");
+            return true;
+        }
+        var mTodayUp = Regex.Match(s, @"^今日 (↓.+? ↑.+?)(?:\s*·\s*已开机 (.+))?$");
+        if (mTodayUp.Success)
+        {
+            string td = mTodayUp.Groups[1].Value;
+            string up = mTodayUp.Groups[2].Success ? FormatUptimeLocalized(mTodayUp.Groups[2].Value, lang) : "";
+            result = up.Length > 0
+                ? ForLang(lang, $"Today {td} · Up {up}", $"今日 {td} · 稼働 {up}", $"今日 {td} · 已開機 {up}")
+                : ForLang(lang, $"Today {td}", $"今日 {td}", $"今日 {td}");
+            return true;
+        }
+        var mNetUp = Regex.Match(s, @"^网络 (.+?)(?:\s*·\s*已开机 (.+))?$");
+        if (mNetUp.Success)
+        {
+            string link = TranslateCore(mNetUp.Groups[1].Value, lang, allowZhTwFallback: false);
+            string up = mNetUp.Groups[2].Success ? FormatUptimeLocalized(mNetUp.Groups[2].Value, lang) : "";
+            result = up.Length > 0
+                ? ForLang(lang, $"Network {link} · Up {up}", $"ネットワーク {link} · 稼働 {up}", $"網路 {link} · 已開機 {up}")
+                : ForLang(lang, $"Network {link}", $"ネットワーク {link}", $"網路 {link}");
+            return true;
+        }
+        var mBattFoot = Regex.Match(s, @"^电池 (\d+)%( · 充电中)?$");
+        if (mBattFoot.Success)
+        {
+            string pct = mBattFoot.Groups[1].Value;
+            bool chg = mBattFoot.Groups[2].Success;
+            result = ForLang(lang,
+                $"Battery {pct}%" + (chg ? " · Charging" : ""),
+                $"バッテリー {pct}%" + (chg ? " · 充電中" : ""),
+                $"電池 {pct}%" + (chg ? " · 充電中" : ""));
             return true;
         }
         var mProc = Regex.Match(s, @"^(\d+)\s*进程\s*·\s*(\d+)\s*线程$");
@@ -334,7 +442,7 @@ public static class I18n
             return true;
         }
 
-        // 3. 设备页汇总与状态
+        // 3. 设备页汇总、24h 电量历史与外设状态
         var mDev = Regex.Match(s, @"^已连接\s*(\d+)\s*台设备(?:\s*·\s*最低电量\s*(\d+)%)?(?:\s*·\s*(\d+)\s*台充电中)?$");
         if (mDev.Success)
         {
@@ -347,11 +455,54 @@ public static class I18n
             result = ForLang(lang, en, ja, tw);
             return true;
         }
-
-        // 4. AI 额度汇总与百分比
-        if (s.EndsWith("%余", StringComparison.Ordinal))
+        var m24One = Regex.Match(s, @"^24h 记录 (\d+)%$");
+        if (m24One.Success)
         {
-            string num = s[..^1];
+            string p = m24One.Groups[1].Value;
+            result = ForLang(lang, $"24h logged {p}%", $"24h 記録 {p}%", $"24h 記錄 {p}%");
+            return true;
+        }
+        var m24Range = Regex.Match(s, @"^24h (\d+)→(\d+)% · 低 (\d+)%$");
+        if (m24Range.Success)
+        {
+            string a = m24Range.Groups[1].Value, b = m24Range.Groups[2].Value, lo = m24Range.Groups[3].Value;
+            result = ForLang(lang, $"24h {a}→{b}% · Low {lo}%", $"24h {a}→{b}% · 最低 {lo}%", $"24h {a}→{b}% · 低 {lo}%");
+            return true;
+        }
+        var mRemTime = Regex.Match(s, @"^剩余 (\d+)h (\d{1,2})m$");
+        if (mRemTime.Success)
+        {
+            string h = mRemTime.Groups[1].Value, m = mRemTime.Groups[2].Value;
+            result = ForLang(lang, $"{h}h {m}m left", $"残り {h}時間 {m}分", $"剩餘 {h}h {m}m");
+            return true;
+        }
+        var mChgVolt = Regex.Match(s, @"^充电中 · ([\d.]+V)$");
+        if (mChgVolt.Success)
+        {
+            string v = mChgVolt.Groups[1].Value;
+            result = ForLang(lang, $"Charging · {v}", $"充電中 · {v}", $"充電中 · {v}");
+            return true;
+        }
+        var mCtrlIdx = Regex.Match(s, @"^无线控制器 #(\d+)$");
+        if (mCtrlIdx.Success)
+        {
+            string n = mCtrlIdx.Groups[1].Value;
+            result = ForLang(lang, $"Wireless Controller #{n}", $"ワイヤレスコントローラー #{n}", $"無線控制器 #{n}");
+            return true;
+        }
+        var mDispIdx = Regex.Match(s, @"^显示器 (\d+)$");
+        if (mDispIdx.Success)
+        {
+            string n = mDispIdx.Groups[1].Value;
+            result = ForLang(lang, $"Display {n}", $"ディスプレイ {n}", $"顯示器 {n}");
+            return true;
+        }
+
+        // 4. AI 额度汇总、模型明细、倒计时与状态
+        var mPctRem = Regex.Match(s, @"^(\d+(?:[.,]\d+)?%)余$");
+        if (mPctRem.Success)
+        {
+            string num = mPctRem.Groups[1].Value;
             result = ForLang(lang, $"{num} left", $"残{num}", $"{num}餘");
             return true;
         }
@@ -368,13 +519,196 @@ public static class I18n
             result = ForLang(lang, $"Updated {ts}", $"更新 {ts}", $"更新於 {ts}");
             return true;
         }
+        var mModelDetail = Regex.Match(s, @"^(.+?)\s*·\s*模型明细$");
+        if (mModelDetail.Success)
+        {
+            string name = TranslateCore(mModelDetail.Groups[1].Value, lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"{name} · Models", $"{name} · モデル内訳", $"{name} · 模型明細");
+            return true;
+        }
+        var mModelTotal = Regex.Match(s, @"^合计[（(](\d+)\s*个模型[）)]$");
+        if (mModelTotal.Success)
+        {
+            string n = mModelTotal.Groups[1].Value;
+            string en = n == "1" ? "Total (1 model)" : $"Total ({n} models)";
+            result = ForLang(lang, en, $"合計（{n} モデル）", $"合計（{n} 個模型）");
+            return true;
+        }
+        var mCdMin = Regex.Match(s, @"^(\d+)分后$");
+        if (mCdMin.Success)
+        {
+            string m = mCdMin.Groups[1].Value;
+            result = ForLang(lang, $"in {m}m", $"{m}分後", $"{m}分後");
+            return true;
+        }
+        var mCdHm = Regex.Match(s, @"^(\d+)时(\d+)分后$");
+        if (mCdHm.Success)
+        {
+            string h = mCdHm.Groups[1].Value, m = mCdHm.Groups[2].Value;
+            result = ForLang(lang, $"in {h}h {m}m", $"{h}時間{m}分後", $"{h}時{m}分後");
+            return true;
+        }
+        var mCdDh = Regex.Match(s, @"^(\d+)天(\d+)时后$");
+        if (mCdDh.Success)
+        {
+            string d = mCdDh.Groups[1].Value, h = mCdDh.Groups[2].Value;
+            result = ForLang(lang, $"in {d}d {h}h", $"{d}日{h}時間後", $"{d}天{h}時後");
+            return true;
+        }
+        var mQuotaRem = Regex.Match(s, @"^余 (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$");
+        if (mQuotaRem.Success)
+        {
+            string r = mQuotaRem.Groups[1].Value, t = mQuotaRem.Groups[2].Value;
+            result = ForLang(lang, $"{r}/{t} left", $"残 {r}/{t}", $"餘 {r}/{t}");
+            return true;
+        }
+        var mQuotaIdx = Regex.Match(s, @"^额度 (\d+)$");
+        if (mQuotaIdx.Success)
+        {
+            string n = mQuotaIdx.Groups[1].Value;
+            result = ForLang(lang, $"Quota {n}", $"クォータ {n}", $"額度 {n}");
+            return true;
+        }
+        var mRateLim = Regex.Match(s, @"^限流暂停至 (.+)$");
+        if (mRateLim.Success)
+        {
+            string t = mRateLim.Groups[1].Value;
+            result = ForLang(lang, $"Rate-limited until {t}", $"{t} までレート制限中", $"限流暫停至 {t}");
+            return true;
+        }
+        var mRate429 = Regex.Match(s, @"^接口(?:返回 )?429 限流，(?:将于|暂停至) ([^\s（(]+)(?: 后恢复请求|（退避期内不重复请求）)$");
+        if (mRate429.Success)
+        {
+            string t = mRate429.Groups[1].Value;
+            result = ForLang(lang, $"HTTP 429 rate-limited; paused until {t}", $"HTTP 429 レート制限中（{t} まで一時停止）", $"介面 429 限流，暫停至 {t}");
+            return true;
+        }
+        var mApiHttp = Regex.Match(s, @"^(?:(Kimi|OpenCode|官网)\s*)?接口返回 HTTP (\d+)$");
+        if (mApiHttp.Success)
+        {
+            string src = mApiHttp.Groups[1].Value;
+            string code = mApiHttp.Groups[2].Value;
+            string srcEn = src == "官网" ? "Official " : (src.Length > 0 ? src + " " : "");
+            string srcJa = src == "官网" ? "公式 " : (src.Length > 0 ? src + " " : "");
+            string srcTw = src == "官网" ? "官網" : src;
+            result = ForLang(lang, $"{srcEn}API returned HTTP {code}", $"{srcJa}API が HTTP {code} を返しました", $"{srcTw}介面傳回 HTTP {code}");
+            return true;
+        }
+        var mKimiSite = Regex.Match(s, @"^Kimi 开放平台 · (.+)$");
+        if (mKimiSite.Success)
+        {
+            string site = TranslateCore(mKimiSite.Groups[1].Value, lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Kimi Open Platform · {site}", $"Kimi オープンプラットフォーム · {site}", $"Kimi 開放平台 · {site}");
+            return true;
+        }
+        var mLoggedVer = Regex.Match(s, @"^已登录 · (v.+)$");
+        if (mLoggedVer.Success)
+        {
+            string v = mLoggedVer.Groups[1].Value;
+            result = ForLang(lang, $"Signed in · {v}", $"ログイン済み · {v}", $"已登入 · {v}");
+            return true;
+        }
+        var mLocalAppend = Regex.Match(s, @"^(.+?)；本地今日 (.+?) / 7日 (.+)$");
+        if (mLocalAppend.Success)
+        {
+            string pre = TranslateCore(mLocalAppend.Groups[1].Value, lang, allowZhTwFallback: false);
+            string d1 = mLocalAppend.Groups[2].Value, d7 = mLocalAppend.Groups[3].Value;
+            result = ForLang(lang, $"{pre}; Local Today {d1} / 7d {d7}", $"{pre}；ローカル今日 {d1} / 7日 {d7}", $"{pre}；本機今日 {d1} / 7日 {d7}");
+            return true;
+        }
+        var mPriceRow = Regex.Match(s, @"^(.+?)\s+—\s+输入 (\$\S+)\s*/\s*输出 (\$\S+)$");
+        if (mPriceRow.Success)
+        {
+            string mk = mPriceRow.Groups[1].Value, inp = mPriceRow.Groups[2].Value, outp = mPriceRow.Groups[3].Value;
+            result = ForLang(lang, $"{mk}  —  In {inp} / Out {outp}", $"{mk}  —  入力 {inp} / 出力 {outp}", $"{mk}  —  輸入 {inp} / 輸出 {outp}");
+            return true;
+        }
+        var mReLogin = Regex.Match(s, @"^请重新在浏览器登录 (\S+)$");
+        if (mReLogin.Success)
+        {
+            string dom = mReLogin.Groups[1].Value;
+            result = ForLang(lang, $"Please sign in again at {dom}", $"{dom} にブラウザで再ログインしてください", $"請重新在瀏覽器登入 {dom}");
+            return true;
+        }
+        var mClickLogin = Regex.Match(s, @"^请在设置中点击「浏览器登录 (\S+)」（仅发往官网，本机加密保存）$");
+        if (mClickLogin.Success)
+        {
+            string dom = mClickLogin.Groups[1].Value;
+            result = ForLang(lang, $"Click 'Browser Login {dom}' in Settings (sent only to official site, stored encrypted)", $"設定で「ブラウザログイン {dom}」をクリックしてください（公式サイトのみ送信・暗号化保存）", $"請在設定中點擊「瀏覽器登入 {dom}」（僅發往官網，本機加密儲存）");
+            return true;
+        }
+        var mLocalLogin = Regex.Match(s, @"^请在本机登录 (.+?) 桌面版/CLI 或在设置填写凭据$");
+        if (mLocalLogin.Success)
+        {
+            string lbl = mLocalLogin.Groups[1].Value;
+            result = ForLang(lang, $"Sign in to {lbl} Desktop/CLI locally or enter credentials in Settings", $"{lbl} デスクトップ/CLI でログインするか設定で認証情報を入力してください", $"請在本機登入 {lbl} 桌面版/CLI 或在設定填寫憑據");
+            return true;
+        }
+        if (s.StartsWith("× 异常：", StringComparison.Ordinal))
+        {
+            string ex = s["× 异常：".Length..];
+            result = ForLang(lang, $"× Error: {ex}", $"× エラー：{ex}", $"× 例外：{ex}");
+            return true;
+        }
 
-        // 5. 剪贴板相对时间与行数徽章
-        var mLines = Regex.Match(s, @"^(\d+)\s*行$");
+        // 5. 剪贴板相对时间、条数、行数与图片预览模板
+        var mItems = Regex.Match(s, @"^(\d+)\s*条$");
+        if (mItems.Success)
+        {
+            string n = mItems.Groups[1].Value;
+            string en = n == "1" ? "1 item" : $"{n} items";
+            result = ForLang(lang, en, $"{n} 件", $"{n} 筆");
+            return true;
+        }
+        var mLines = Regex.Match(s, @"^(\+?)(\d+)\s*行$");
         if (mLines.Success)
         {
-            string n = mLines.Groups[1].Value;
-            result = ForLang(lang, $"{n} lines", $"{n} 行", $"{n} 行");
+            string plus = mLines.Groups[1].Value;
+            string n = mLines.Groups[2].Value;
+            string en = n == "1" ? $"{plus}1 line" : $"{plus}{n} lines";
+            result = ForLang(lang, en, $"{plus}{n} 行", $"{plus}{n} 行");
+            return true;
+        }
+        var mImgItem = Regex.Match(s, @"^[（(]图片条目，(\d+)\s*KB[）)]$");
+        if (mImgItem.Success)
+        {
+            string kb = mImgItem.Groups[1].Value;
+            result = ForLang(lang, $"(Image item, {kb} KB)", $"（画像項目、{kb} KB）", $"（圖片項目，{kb} KB）");
+            return true;
+        }
+        var mImgEsc = Regex.Match(s, @"^(\d+\s*KB(?:\s*·\s*\d+×\d+)?)\s*·\s*按 Esc 快速关闭$");
+        if (mImgEsc.Success)
+        {
+            string info = mImgEsc.Groups[1].Value;
+            result = ForLang(lang, $"{info} · Press Esc to close", $"{info} · Esc キーで閉じる", $"{info} · 按 Esc 快速關閉");
+            return true;
+        }
+        var mImgTitle = Regex.Match(s, @"^剪贴板图片 · (.+)$");
+        if (mImgTitle.Success)
+        {
+            string src = mImgTitle.Groups[1].Value;
+            result = ForLang(lang, $"Clipboard Image · {src}", $"クリップボード画像 · {src}", $"剪貼簿圖片 · {src}");
+            return true;
+        }
+        var mImgDim = Regex.Match(s, @"^图片 (\d+×\d+)$");
+        if (mImgDim.Success)
+        {
+            string dim = mImgDim.Groups[1].Value;
+            result = ForLang(lang, $"Image {dim}", $"画像 {dim}", $"圖片 {dim}");
+            return true;
+        }
+        var mImgKb = Regex.Match(s, @"^图片 (\d+) KB$");
+        if (mImgKb.Success)
+        {
+            string kb = mImgKb.Groups[1].Value;
+            result = ForLang(lang, $"Image {kb} KB", $"画像 {kb} KB", $"圖片 {kb} KB");
+            return true;
+        }
+        var mFileTray = Regex.Match(s, @"^文件中转[（(](\d+)[）)]\s*·\s*点击定位$");
+        if (mFileTray.Success)
+        {
+            string n = mFileTray.Groups[1].Value;
+            result = ForLang(lang, $"File Tray ({n}) · Click to reveal", $"ファイルトレイ（{n}）· クリックで表示", $"檔案中轉（{n}）· 點擊定位");
             return true;
         }
         var mRel = Regex.Match(s, @"^(\d+)\s*(秒|分钟|小时|天)前$");
@@ -428,11 +762,82 @@ public static class I18n
             result = ForLang(lang, $"✓ Copied back to clipboard ({ts})", $"✓ クリップボードへ書き戻しました ({ts})", $"✓ 已寫回剪貼簿（{ts}）");
             return true;
         }
+        if (s.StartsWith("保存失败：", StringComparison.Ordinal))
+        {
+            string inner = s["保存失败：".Length..];
+            result = ForLang(lang, $"Save failed: {inner}", $"保存失敗：{inner}", $"儲存失敗：{inner}");
+            return true;
+        }
+        if (s.StartsWith("当前值：", StringComparison.Ordinal))
+        {
+            string val = s["当前值：".Length..];
+            result = ForLang(lang, $"Current: {val}", $"現在値：{val}", $"目前值：{val}");
+            return true;
+        }
+        var mPawnOk = Regex.Match(s, @"^(.+?) · 管理员权限正常$");
+        if (mPawnOk.Success)
+        {
+            string pre = TranslateCore(mPawnOk.Groups[1].Value, lang, allowZhTwFallback: true);
+            result = ForLang(lang, $"{pre} · Admin privileges OK", $"{pre} · 管理者権限正常", $"{pre} · 管理員權限正常");
+            return true;
+        }
+        var mPawnAdm = Regex.Match(s, @"^(.+?)（需以管理员重启后读取温度）$");
+        if (mPawnAdm.Success)
+        {
+            string pre = TranslateCore(mPawnAdm.Groups[1].Value, lang, allowZhTwFallback: true);
+            result = ForLang(lang, $"{pre} (Restart as Admin to read temperatures)", $"{pre}（温度取得には管理者として再起動が必要）", $"{pre}（需以管理員重啟後讀取溫度）");
+            return true;
+        }
+        var mWlanReq = Regex.Match(s, @"^已请求(开启|关闭)无线网络[（(](.+)[）)]$");
+        if (mWlanReq.Success)
+        {
+            bool on = mWlanReq.Groups[1].Value == "开启";
+            string nic = mWlanReq.Groups[2].Value;
+            result = on
+                ? ForLang(lang, $"Requested Wi-Fi ON ({nic})", $"Wi-Fi オンを要求しました（{nic}）", $"已請求開啟無線網路（{nic}）")
+                : ForLang(lang, $"Requested Wi-Fi OFF ({nic})", $"Wi-Fi オフを要求しました（{nic}）", $"已請求關閉無線網路（{nic}）");
+            return true;
+        }
+        var mBtErr = Regex.Match(s, @"^(开关|启动|停止)蓝牙服务失败[（(]错误码 (\d+)[）)]$");
+        if (mBtErr.Success)
+        {
+            string act = mBtErr.Groups[1].Value, err = mBtErr.Groups[2].Value;
+            result = act switch
+            {
+                "启动" => ForLang(lang, $"Failed to start Bluetooth service (error {err})", $"Bluetooth サービスの開始に失敗（エラー {err}）", $"啟動藍牙服務失敗（錯誤碼 {err}）"),
+                "停止" => ForLang(lang, $"Failed to stop Bluetooth service (error {err})", $"Bluetooth サービスの停止に失敗（エラー {err}）", $"停止藍牙服務失敗（錯誤碼 {err}）"),
+                _ => ForLang(lang, $"Failed to toggle Bluetooth service (error {err})", $"Bluetooth サービスの切替に失敗（エラー {err}）", $"切換藍牙服務失敗（錯誤碼 {err}）"),
+            };
+            return true;
+        }
+        if (s.StartsWith("无法监听系统通知：", StringComparison.Ordinal))
+        {
+            string err = s["无法监听系统通知：".Length..];
+            result = ForLang(lang, $"Cannot monitor system notifications: {err}", $"システム通知を監視できません：{err}", $"無法監聽系統通知：{err}");
+            return true;
+        }
+        var mExeMiss = Regex.Match(s, @"^自启程序不存在：(.+)，未(创建计划任务|写入开机自启)$");
+        if (mExeMiss.Success)
+        {
+            string exe = mExeMiss.Groups[1].Value;
+            bool task = mExeMiss.Groups[2].Value == "创建计划任务";
+            result = task
+                ? ForLang(lang, $"Executable not found: {exe}; startup task not created", $"実行ファイルが見つかりません：{exe}（タスク未作成）", $"自啟程式不存在：{exe}，未建立工作排程")
+                : ForLang(lang, $"Executable not found: {exe}; auto-start not configured", $"実行ファイルが見つかりません：{exe}（自動起動未登録）", $"自啟程式不存在：{exe}，未寫入開機自啟");
+            return true;
+        }
         var mRevert = Regex.Match(s, @"^(\d+)\s*秒后自动恢复\s*·\s*点「保持关闭」确认仅用外接屏$");
         if (mRevert.Success)
         {
             string n = mRevert.Groups[1].Value;
             result = ForLang(lang, $"Restoring in {n}s · Click 'Keep Off' to confirm external-only", $"{n}秒後に自動復帰 · 「オフを維持」で外部ディスプレイのみ使用", $"{n} 秒後自動恢復 · 點「保持關閉」確認僅用外接螢幕");
+            return true;
+        }
+        var mMacRevert = Regex.Match(s, @"^(\d+)\s*秒后自动恢复\s*·\s*不确认会自动打开$");
+        if (mMacRevert.Success)
+        {
+            string n = mMacRevert.Groups[1].Value;
+            result = ForLang(lang, $"Restoring in {n}s · Re-enables automatically unless confirmed", $"{n}秒後に自動復帰 · 未確認時は自動でオンに戻ります", $"{n} 秒後自動恢復 · 不確認會自動開啟");
             return true;
         }
         var mPreset = Regex.Match(s, @"^恢复预设\s*\((\d+)%\)$");
@@ -442,15 +847,227 @@ public static class I18n
             result = ForLang(lang, $"Restore Preset ({pct}%)", $"プリセット適用 ({pct}%)", $"恢復預設 ({pct}%)");
             return true;
         }
-        if (s.StartsWith("独立浏览器登录 ", StringComparison.Ordinal))
+        var mPresetVal = Regex.Match(s, @"^预设 (\d+)%$");
+        if (mPresetVal.Success)
         {
-            string dom = s["独立浏览器登录 ".Length..];
+            string pct = mPresetVal.Groups[1].Value;
+            result = ForLang(lang, $"Preset {pct}%", $"プリセット {pct}%", $"預設 {pct}%");
+            return true;
+        }
+        var mModeIdx = Regex.Match(s, @"^档 (\d+)$");
+        if (mModeIdx.Success)
+        {
+            string n = mModeIdx.Groups[1].Value;
+            result = ForLang(lang, $"Mode {n}", $"モード {n}", $"檔 {n}");
+            return true;
+        }
+        var mBrowserLogin = Regex.Match(s, @"^独立浏览器登录 ([A-Za-z0-9.-]+)$");
+        if (mBrowserLogin.Success)
+        {
+            string dom = mBrowserLogin.Groups[1].Value;
             result = ForLang(lang, $"Isolated Browser Login ({dom})", $"独立ブラウザでログイン ({dom})", $"獨立瀏覽器登入 {dom}");
+            return true;
+        }
+        var mIsoOpen = Regex.Match(s, @"^已以独立临时配置打开 (https?://\S+)（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。$");
+        if (mIsoOpen.Success)
+        {
+            string url = mIsoOpen.Groups[1].Value;
+            result = ForLang(lang, $"Opened {url} in an isolated profile (won't affect your main browser). Paste Cookie/Token below after signing in.", $"独立した一時プロファイルで {url} を開きました（通常のブラウザには影響しません）。ログイン後に Cookie/Token を下欄に貼り付けて保存してください。", $"已以獨立臨時設定檔開啟 {url}（不影響日常瀏覽器）。登入後可將 Cookie/Token 貼上至下方儲存。");
+            return true;
+        }
+        var mDefOpen = Regex.Match(s, @"^未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 (https?://\S+)。$");
+        if (mDefOpen.Success)
+        {
+            string url = mDefOpen.Groups[1].Value;
+            result = ForLang(lang, $"No isolated Chromium browser found; opened {url} in your default browser.", $"独立対応の Chromium ブラウザが見つからないため、既定のブラウザで {url} を開きました。", $"未偵測到獨立 Chromium 核心瀏覽器，已用系統預設瀏覽器開啟 {url}。");
+            return true;
+        }
+        if (s.StartsWith("打开浏览器失败：", StringComparison.Ordinal))
+        {
+            string err = s["打开浏览器失败：".Length..];
+            result = ForLang(lang, $"Failed to open browser: {err}", $"ブラウザを開けませんでした：{err}", $"開啟瀏覽器失敗：{err}");
+            return true;
+        }
+        var mOnlyTo = Regex.Match(s, @"^仅发往 (https?://\S+)$");
+        if (mOnlyTo.Success)
+        {
+            string url = mOnlyTo.Groups[1].Value;
+            result = ForLang(lang, $"Sent only to {url}", $"{url} のみに送信", $"僅發往 {url}");
+            return true;
+        }
+        var mSavedTo = Regex.Match(s, @"^✓ 已加密保存，仅发往 (https?://\S+)$");
+        if (mSavedTo.Success)
+        {
+            string url = mSavedTo.Groups[1].Value;
+            result = ForLang(lang, $"✓ Encrypted & saved — sent only to {url}", $"✓ 暗号化保存しました（{url} のみに送信）", $"✓ 已加密儲存，僅發往 {url}");
+            return true;
+        }
+
+        // 8. macOS 屏幕控制、自动亮度跟随与快捷键报错模板
+        var mFollowOk = Regex.Match(s, @"^正在跟随内建屏：(\d+)% · 已调 (\d+) 块$");
+        if (mFollowOk.Success)
+        {
+            string src = mFollowOk.Groups[1].Value, cnt = mFollowOk.Groups[2].Value;
+            result = ForLang(lang, $"Following built-in: {src}% · Adjusted {cnt}", $"内蔵画面に追従中：{src}% · {cnt} 台調整済み", $"正在跟隨內建螢幕：{src}% · 已調 {cnt} 台");
+            return true;
+        }
+        if (s.StartsWith("无法读取内建屏，已暂停跟随：", StringComparison.Ordinal))
+        {
+            string inner = TranslateCore(s["无法读取内建屏，已暂停跟随：".Length..], lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Cannot read built-in display; auto-follow paused: {inner}", $"内蔵ディスプレイを読み取れず追従を一時停止：{inner}", $"無法讀取內建螢幕，已暫停跟隨：{inner}");
+            return true;
+        }
+        if (s.StartsWith("自动亮度有屏暂停：", StringComparison.Ordinal))
+        {
+            string rest = s["自动亮度有屏暂停：".Length..];
+            string[] parts = rest.Split('；');
+            for (int i = 0; i < parts.Length; i++)
+                parts[i] = TranslateCore(parts[i], lang, allowZhTwFallback: false);
+            string joined = string.Join(lang == AppLanguage.En ? "; " : "；", parts);
+            result = ForLang(lang, $"Auto brightness paused: {joined}", $"自動輝度が一部の画面で一時停止：{joined}", $"自動亮度有螢幕暫停：{joined}");
+            return true;
+        }
+        var mDispFail = Regex.Match(s, @"^(.+?)：(亮度读不到|亮度读取失败|写入未确认，已暂停|写入失败)$");
+        if (mDispFail.Success)
+        {
+            string name = mDispFail.Groups[1].Value, reason = mDispFail.Groups[2].Value;
+            string rLoc = reason switch
+            {
+                "亮度读不到" => ForLang(lang, "brightness unreadable", "輝度を読み取れません", "亮度無法讀取"),
+                "亮度读取失败" => ForLang(lang, "brightness read failed", "輝度の取得に失敗", "亮度讀取失敗"),
+                "写入未确认，已暂停" => ForLang(lang, "write unconfirmed, paused", "書込未確認のため一時停止", "寫入未確認，已暫停"),
+                _ => ForLang(lang, "write failed", "書き込み失敗", "寫入失敗"),
+            };
+            result = ForLang(lang, $"{name}: {rLoc}", $"{name}：{rLoc}", $"{name}：{rLoc}");
+            return true;
+        }
+        if (s.StartsWith("亮度：", StringComparison.Ordinal) || s.StartsWith("对比度：", StringComparison.Ordinal))
+        {
+            string[] lines = s.Split('\n');
+            var sb = new StringBuilder();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (i > 0) sb.Append('\n');
+                string ln = lines[i];
+                if (ln.StartsWith("亮度：", StringComparison.Ordinal))
+                {
+                    string inner = TranslateCore(ln["亮度：".Length..], lang, allowZhTwFallback: false);
+                    sb.Append(ForLang(lang, $"Brightness: {inner}", $"輝度：{inner}", $"亮度：{inner}"));
+                }
+                else if (ln.StartsWith("对比度：", StringComparison.Ordinal))
+                {
+                    string inner = TranslateCore(ln["对比度：".Length..], lang, allowZhTwFallback: false);
+                    sb.Append(ForLang(lang, $"Contrast: {inner}", $"コントラスト：{inner}", $"對比度：{inner}"));
+                }
+                else
+                {
+                    sb.Append(TranslateCore(ln, lang, allowZhTwFallback: false));
+                }
+            }
+            result = sb.ToString();
+            return true;
+        }
+        var mBuiltinRead = Regex.Match(s, @"^无法读取内置屏幕亮度[（(](-?\d+)[）)]。$");
+        if (mBuiltinRead.Success)
+        {
+            string st = mBuiltinRead.Groups[1].Value;
+            result = ForLang(lang, $"Cannot read built-in display brightness ({st}).", $"内蔵ディスプレイの輝度を取得できません（{st}）。", $"無法讀取內建螢幕亮度（{st}）。");
+            return true;
+        }
+        var mBuiltinSet = Regex.Match(s, @"^系统拒绝设置内置屏幕亮度[（(](-?\d+)[）)]。$");
+        if (mBuiltinSet.Success)
+        {
+            string st = mBuiltinSet.Groups[1].Value;
+            result = ForLang(lang, $"System rejected built-in brightness update ({st}).", $"システムが内蔵輝度の設定を拒否しました（{st}）。", $"系統拒絕設定內建螢幕亮度（{st}）。");
+            return true;
+        }
+        var mHkFail = Regex.Match(s, @"^快捷键注册失败：(-?\d+)[（(]-9878 表示已被其他应用占用[）)]$");
+        if (mHkFail.Success)
+        {
+            string code = mHkFail.Groups[1].Value;
+            result = ForLang(lang, $"Hotkey registration failed: {code} (-9878 means already used by another app)", $"ショートカット登録失敗：{code}（-9878 は他アプリと競合）", $"快速鍵註冊失敗：{code}（-9878 表示已被其他應用佔用）");
+            return true;
+        }
+        var mCtPreset = Regex.Match(s, @"^已切到显示器的色温档位[（(]预设 (\d+)[）)]$");
+        if (mCtPreset.Success)
+        {
+            string n = mCtPreset.Groups[1].Value;
+            result = ForLang(lang, $"Switched to monitor color temp mode (Preset {n})", $"モニターの色温度モードに切替（プリセット {n}）", $"已切至顯示器的色溫檔位（預設 {n}）");
+            return true;
+        }
+        var mCtUnsup = Regex.Match(s, @"^该显示器不支持色温档位 (\d+)$");
+        if (mCtUnsup.Success)
+        {
+            string n = mCtUnsup.Groups[1].Value;
+            result = ForLang(lang, $"Display does not support color temp mode {n}", $"このディスプレイは色温度モード {n} に非対応です", $"該顯示器不支援色溫檔位 {n}");
+            return true;
+        }
+        var mOutRange = Regex.Match(s, @"^(\d+)%[（(]范围外[）)]$");
+        if (mOutRange.Success)
+        {
+            string p = mOutRange.Groups[1].Value;
+            result = ForLang(lang, $"{p}% (Out of range)", $"{p}%（範囲外）", $"{p}%（範圍外）");
+            return true;
+        }
+        var mCurRange = Regex.Match(s, @"^当前范围 (\d+)–(\d+)%，范围外会写到边界$");
+        if (mCurRange.Success)
+        {
+            string a = mCurRange.Groups[1].Value, b = mCurRange.Groups[2].Value;
+            result = ForLang(lang, $"Range {a}–{b}% (out-of-range values clamp to edge)", $"現在の範囲 {a}–{b}%（範囲外は境界値に丸められます）", $"目前範圍 {a}–{b}%，範圍外會寫入邊界");
+            return true;
+        }
+        var mCurBri = Regex.Match(s, @"^当前亮度 (.+)$");
+        if (mCurBri.Success)
+        {
+            string v = TranslateCore(mCurBri.Groups[1].Value, lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Brightness {v}", $"現在の輝度 {v}", $"目前亮度 {v}");
+            return true;
+        }
+        var mCurPreset = Regex.Match(s, @"^当前 (\d+)-(\d+)% · 预设 (\d+)%$");
+        if (mCurPreset.Success)
+        {
+            string a = mCurPreset.Groups[1].Value, b = mCurPreset.Groups[2].Value, p = mCurPreset.Groups[3].Value;
+            result = ForLang(lang, $"Range {a}-{b}% · Preset {p}%", $"範囲 {a}-{b}% · プリセット {p}%", $"目前 {a}-{b}% · 預設 {p}%");
+            return true;
+        }
+        var mScreenName = Regex.Match(s, @"^屏幕 ([A-Za-z0-9][^\r\n]*)$");
+        if (mScreenName.Success)
+        {
+            string nm = mScreenName.Groups[1].Value;
+            result = ForLang(lang, $"Display {nm}", $"画面 {nm}", $"螢幕 {nm}");
+            return true;
+        }
+        var mUnconf = Regex.Match(s, @"^(\d+)/(\d+) 项写入未确认[（(](\d+) 项已跳过[）)]$");
+        if (mUnconf.Success)
+        {
+            string f = mUnconf.Groups[1].Value, t = mUnconf.Groups[2].Value, sk = mUnconf.Groups[3].Value;
+            result = ForLang(lang, $"{f}/{t} writes unconfirmed ({sk} skipped)", $"{f}/{t} 項目の書込未確認（{sk} 項目スキップ）", $"{f}/{t} 項寫入未確認（{sk} 項已略過）");
+            return true;
+        }
+        if (s.StartsWith("写入失败：", StringComparison.Ordinal))
+        {
+            string inner = TranslateCore(s["写入失败：".Length..], lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Write failed: {inner}", $"書き込み失敗：{inner}", $"寫入失敗：{inner}");
+            return true;
+        }
+        if (s.StartsWith("内建屏开关操作失败：", StringComparison.Ordinal))
+        {
+            string inner = TranslateCore(s["内建屏开关操作失败：".Length..], lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Built-in display toggle failed: {inner}", $"内蔵ディスプレイ切替失敗：{inner}", $"內建螢幕切換操作失敗：{inner}");
+            return true;
+        }
+        if (s.StartsWith("关闭失败：", StringComparison.Ordinal))
+        {
+            string inner = TranslateCore(s["关闭失败：".Length..], lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"Turn-off failed: {inner}", $"オフに失敗：{inner}", $"關閉失敗：{inner}");
             return true;
         }
 
         return false;
     }
+
+    private static readonly string[] EnMonths =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
     private static string FormatUptimeLocalized(string raw, AppLanguage lang)
     {
@@ -613,7 +1230,7 @@ public static class I18n
 
         // 媒体页
         ["播放中"] = ("PLAYING", "再生中", "播放中"),
-        ["已暂停"] = ("PAUSED", "一時停止", "已暫停"),
+        ["已暂停"] = ("Paused", "一時停止", "已暫停"),
         ["正在播放"] = ("Now Playing", "再生中", "正在播放"),
         ["暂无正在播放的媒体"] = ("No Active Media Playback", "再生中のメディアはありません", "暫無正在播放的媒體"),
         ["播放音乐或视频时将自动提取封面主色与实时音频律动"] = ("Play music or video to sync artwork aura, lyrics, and live audio spectrum", "音楽や動画を再生するとアートワークと波形が自動連動します", "播放音樂或影片時將自動擷取封面主色與即時音訊律動"),
@@ -821,7 +1438,6 @@ public static class I18n
         ["复制 AI 配置指令"] = ("Copy AI Setup Prompt", "AI 向け設定指示をコピー", "複製 AI 設定指令"),
         ["快捷接入"] = ("Quick Setup", "クイック接続", "快速存取"),
         ["已复制"] = ("Copied", "コピー済み", "已複製"),
-        ["已暂停"] = ("Paused", "一時停止", "已暫停"),
         ["20%（默认）"] = ("20% (Default)", "20%（既定）", "20%（預設）"),
         ["全局快捷键与手势速查"] = ("Global Shortcuts & Gestures", "ショートカットとジェスチャー", "全域快速鍵與手勢速查"),
         ["全局快捷键与手势"] = ("Global Shortcuts & Gestures", "ショートカットとジェスチャー", "全域快速鍵與手勢"),
@@ -871,7 +1487,6 @@ public static class I18n
         ["未检测到 PawnIO（CPU 温度需安装）"] = ("PawnIO Not Installed (Required for CPU Temp)", "PawnIO 未検出（CPU温度取得に必要）", "未偵測到 PawnIO（CPU 溫度需安裝）"),
         ["硬件诊断摘要"] = ("Hardware Diagnostics", "ハードウェア診断", "硬體診斷摘要"),
         ["复制诊断信息"] = ("Copy Diagnostics", "診断情報をコピー", "複製診斷資訊"),
-        ["已复制"] = ("Copied!", "コピー完了", "已複製"),
         ["AI 额度与统计"] = ("AI Quota & Token Accounting", "AI クォータとトークン統計", "AI 額度與統計"),
         ["自动探测工具"] = ("Auto-Detect Tools", "ツール自動検出", "自動偵測工具"),
         ["+ 添加列"] = ("+ Add Column", "+ 列を追加", "+ 新增欄"),
@@ -1041,8 +1656,435 @@ public static class I18n
         ["占用最高 · CPU"] = ("Top Apps · CPU", "上位アプリ · CPU", "使用最高 · CPU"),
         ["占用最高 · 内存"] = ("Top Apps · RAM", "上位アプリ · メモリ", "使用最高 · 記憶體"),
         ["按需省电模式：仅在查看「AI 额度」胶囊或展开「额度」页时刷新（3 分钟冷却），离开零后台开销。密钥与凭据通过 macOS 钥匙串加密保存。"] = ("On-demand power saving: refreshes only while viewing the AI Quota capsule or tab (3-min cooldown), zero background overhead. Keys & credentials are encrypted in macOS Keychain.", "オンデマンド省電力：AI クォータ表示中のみ更新（3分クールダウン）、バックグラウンド負荷ゼロ。認証情報は macOS キーチェーンに暗号化保存されます。", "按需省電模式：僅在檢視「AI 額度」膠囊或展開「額度」頁時重新整理（3 分鐘冷卻），離開零背景開銷。金鑰與憑據透過 macOS 鑰匙圈加密儲存。"),
-        ["⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏\n右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消（悬停展开模式下按住 Option 再移到胶囊上，不会自动展开）"] = ("⌘ + ⌥ + M: Expand / Collapse BrimPod\n⌘ + ⌥ + D: Cycle capsule views\n⌘ + ⌥ + S: Cycle expanded tabs\nTwo-finger scroll on capsule: switch view · Drag files onto capsule: stage in File Tray\nRight-drag / Alt + click: move the whole capsule, snaps to the nearest edge on release · Esc cancels (in hover-to-expand mode, hold Option while moving onto the capsule to keep it collapsed)", "⌘ + ⌥ + M：展開 / 折りたたみ\n⌘ + ⌥ + D：カプセル表示を切替\n⌘ + ⌥ + S：展開タブを切替\nカプセル上で2本指スクロール：表示切替 · ファイルドロップ：トレイに一時保管\n右ドラッグ / Alt + クリック：カプセル全体を移動、離すと最も近い端に吸着 · Esc でキャンセル（ホバー展開モードでは Option を押しながら重ねると自動展開されません）", "⌘ + ⌥ + M：展開 / 收起膠囊\n⌘ + ⌥ + D：循環切換收起膠囊樣式\n⌘ + ⌥ + S：循環切換展開分頁\n膠囊上雙指捲動：切換視圖；拖曳檔案至膠囊：暫存至剪貼簿頁底部中轉欄\n右鍵拖曳 / Alt + 左鍵：移動整條膠囊，放開後吸附最近的邊；Esc 取消（懸停展開模式下按住 Option 再移到膠囊上，不會自動展開）"),
-        ["Ctrl + Alt + Space：展开 / 收起灵动岛\nCtrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\nCtrl + Alt + S：循环切换展开面板页签\n收起胶囊上滚动滚轮 / 单击鼠标中键：快速切换胶囊视图\n右键拖动 / Alt + 左键：移动整条胶囊，松手吸附最近边；Esc 取消（悬停展开模式下按住 Alt 再移到胶囊上，不会自动展开）\n连续左键三击胶囊：一键进入半透明鼠标穿透专注模式"] = ("Ctrl + Alt + Space: Expand / Collapse BrimPod\nCtrl + Alt + D: Cycle capsule views (Info / Clock / Media / Dashboard)\nCtrl + Alt + S: Cycle expanded panel tabs\nScroll wheel / middle-click on the capsule: quickly switch capsule view\nRight-drag / Alt + click: move the whole capsule, snaps to the nearest edge on release · Esc cancels (in hover-to-expand mode, hold Alt while moving onto the capsule to keep it collapsed)\nTriple-click the capsule with the left button: enter the translucent click-through focus mode", "Ctrl + Alt + Space：展開 / 折りたたみ\nCtrl + Alt + D：カプセル表示を切替（情報 / 時計 / メディア / ダッシュボード）\nCtrl + Alt + S：展開パネルのタブを切替\nカプセル上でホイール / 中クリック：カプセル表示を素早く切替\n右ドラッグ / Alt + クリック：カプセル全体を移動、離すと最も近い端に吸着 · Esc でキャンセル（ホバー展開モードでは Alt を押しながら重ねると自動展開されません）\nカプセルを左クリック3回：半透明のクリック透過フォーカスモードに切り替え", "Ctrl + Alt + Space：展開 / 收起膠囊\nCtrl + Alt + D：循環切換收起膠囊樣式（資訊膠囊 / 時間膠囊 / 媒體 / 儀表板）\nCtrl + Alt + S：循環切換展開面板分頁\n收起膠囊上捲動滾輪 / 單擊滑鼠中鍵：快速切換膠囊視圖\n右鍵拖曳 / Alt + 左鍵：移動整條膠囊，放開後吸附最近的邊；Esc 取消（懸停展開模式下按住 Alt 再移到膠囊上，不會自動展開）\n連續左鍵三擊膠囊：一鍵進入半透明滑鼠穿透專注模式"),
+        ["⌘ + ⌥ + M：展开 / 收起灵动岛\n⌘ + ⌥ + D：循环切换收起胶囊样式\n⌘ + ⌥ + S：循环切换展开页签\n胶囊上双指滚动：切换视图；拖拽文件到灵动岛：暂存至剪贴板页底部中转栏\n左键拖动胶囊或面板顶栏空白区：任意位置自由悬浮，靠近屏幕边缘 24px 内自动磁吸；Esc 取消"] = ("⌘ + ⌥ + M: Expand / Collapse BrimPod\n⌘ + ⌥ + D: Cycle capsule views\n⌘ + ⌥ + S: Cycle expanded tabs\nTwo-finger scroll on capsule: switch view · Drag files onto capsule: stage in File Tray\nLeft-drag the capsule or panel top bar: free-float anywhere, auto-snaps within 24px of screen edges; Esc cancels", "⌘ + ⌥ + M：展開 / 折りたたみ\n⌘ + ⌥ + D：カプセル表示を切替\n⌘ + ⌥ + S：展開タブを切替\nカプセル上で2本指スクロール：表示切替 · ファイルドロップ：トレイに一時保管\nカプセルまたはパネル上端の空き領域を左ドラッグ：任意の位置へ自由配置、画面端 24px 以内で自動吸着；Esc でキャンセル", "⌘ + ⌥ + M：展開 / 收起靈動島\n⌘ + ⌥ + D：循環切換收起膠囊樣式\n⌘ + ⌥ + S：循環切換展開分頁\n膠囊上雙指捲動：切換視圖；拖曳檔案至靈動島：暫存至剪貼簿頁底部中轉欄\n左鍵拖曳膠囊或面板頂欄空白區：任意位置自由懸浮，靠近螢幕邊緣 24px 內自動磁吸；Esc 取消"),
+        ["Ctrl + Alt + Space：展开 / 收起灵动岛\nCtrl + Alt + D：循环切换收起胶囊样式（信息胶囊 / 时间胶囊 / 媒体 / 仪表盘）\nCtrl + Alt + S：循环切换展开面板页签\n收起胶囊上滚动滚轮 / 单击鼠标中键：快速切换胶囊视图\n左键拖动胶囊或面板顶栏空白区：任意位置自由悬浮，靠近屏幕边缘 24px 内自动磁吸；Esc 取消\n连续左键三击胶囊：一键进入半透明专注模式"] = ("Ctrl + Alt + Space: Expand / Collapse BrimPod\nCtrl + Alt + D: Cycle capsule views (Info / Clock / Media / Dashboard)\nCtrl + Alt + S: Cycle expanded panel tabs\nScroll wheel / middle-click on the capsule: quickly switch capsule view\nLeft-drag the capsule or panel top bar: free-float anywhere, auto-snaps within 24px of screen edges; Esc cancels\nTriple-click the capsule with the left button: enter translucent focus mode", "Ctrl + Alt + Space：展開 / 折りたたみ\nCtrl + Alt + D：カプセル表示を切替（情報 / 時計 / メディア / ダッシュボード）\nCtrl + Alt + S：展開パネルのタブを切替\nカプセル上でホイール / 中クリック：カプセル表示を素早く切替\nカプセルまたはパネル上端の空き領域を左ドラッグ：任意の位置へ自由配置、画面端 24px 以内で自動吸着；Esc でキャンセル\nカプセルを左クリック3回：半透明のフォーカスモードに切り替え", "Ctrl + Alt + Space：展開 / 收起靈動島\nCtrl + Alt + D：循環切換收起膠囊樣式（資訊膠囊 / 時間膠囊 / 媒體 / 儀表板）\nCtrl + Alt + S：循環切換展開面板分頁\n收起膠囊上捲動滾輪 / 單擊滑鼠中鍵：快速切換膠囊視圖\n左鍵拖曳膠囊或面板頂欄空白區：任意位置自由懸浮，靠近螢幕邊緣 24px 內自動磁吸；Esc 取消\n連續左鍵三擊膠囊：一鍵進入半透明專注模式"),
+
+        // v1.6.0 ~ v1.6.2 行为、系统通知、划词翻译与应用内更新
+        ["截图中隐藏（防截图/录屏入镜）"] = ("Hide from Screenshots & Screen Recording", "スクリーンショット・画面収録から隠す", "截圖中隱藏（防截圖/錄影入鏡）"),
+        ["顶部胶囊避让窗口关闭按钮"] = ("Avoid Top-Right Window Close Buttons", "上端カプセルをウィンドウの閉じるボタンから避ける", "頂部膠囊避讓視窗關閉按鈕"),
+        ["允许拖入底部任务栏空隙吸附（零注入）"] = ("Allow Snapping into Bottom Taskbar Gap (Zero-Injection)", "下部タスクバーの隙間に吸着を許可（非インジェクション）", "允許拖入底部工作列空隙吸附（零注入）"),
+        ["逗号分隔的进程名（如 chrome.exe, code.exe），命中时不隐藏"] = ("Comma-separated process names (e.g. chrome.exe, code.exe) to keep visible", "カンマ区切りのプロセス名（例: chrome.exe, code.exe）、一致時は非表示にしない", "逗號分隔的行程名（如 chrome.exe, code.exe），命中時不隱藏"),
+        ["全屏隐藏白名单"] = ("Fullscreen Hide Allowlist", "フルスクリーン非表示の除外", "全螢幕隱藏白名單"),
+        ["逗号分隔的进程名（如 chrome.exe），命中时不缩成小黑条"] = ("Comma-separated process names (e.g. chrome.exe) that will not shrink", "カンマ区切りのプロセス名（例: chrome.exe）、一致時は縮小しない", "逗號分隔的行程名（如 chrome.exe），命中時不縮成細條"),
+        ["最大化缩条白名单"] = ("Maximized Shrink Allowlist", "最大化縮小の除外", "最大化縮條白名單"),
+        ["系统通知与划词翻译"] = ("Notifications & Selection Translate", "システム通知と選択テキスト翻訳", "系統通知與劃詞翻譯"),
+        ["监听 Windows 通知并汇总到灵动岛（不拦截系统横幅）"] = ("Mirror Windows notifications to BrimPod (non-intrusive)", "Windows 通知を BrimPod に集約（システムバナーは妨げない）", "監聽 Windows 通知並彙總至靈動島（不攔截系統橫幅）"),
+        ["留空监听全部应用，否则填逗号分隔的应用名关键字"] = ("Leave blank for all apps, or enter comma-separated app name keywords", "空欄ですべてのアプリを監視、またはカンマ区切りでアプリ名を指定", "留空監聽全部應用，否則填逗號分隔的應用名關鍵字"),
+        ["通知应用过滤"] = ("Notification App Filter", "通知アプリフィルター", "通知應用過濾"),
+        ["启用划词翻译（拖选文字后光标旁浮出「译」按钮）"] = ("Enable Selection Translate (floating 'Tr' button on text selection)", "選択テキスト翻訳を有効化（選択時に「訳」ボタンを表示）", "啟用劃詞翻譯（拖選文字後游標旁浮出「譯」按鈕）"),
+        ["翻译目标语言"] = ("Target Language", "翻訳先の言語", "翻譯目標語言"),
+        ["留空使用免费 MyMemory；可填 OpenAI 兼容 HTTPS 接口地址"] = ("Leave blank for free MyMemory, or enter an OpenAI-compatible HTTPS endpoint", "空欄で無料 MyMemory を使用、または OpenAI 互換 HTTPS URL を入力", "留空使用免費 MyMemory；可填 OpenAI 相容 HTTPS 介面網址"),
+        ["自定义翻译接口（可选）"] = ("Custom Translate API (Optional)", "カスタム翻訳 API（任意）", "自訂翻譯介面（可選）"),
+        ["留空默认 gpt-4o-mini；可填 deepseek-chat / qwen-turbo 等模型名"] = ("Defaults to gpt-4o-mini; e.g. deepseek-chat / qwen-turbo", "空欄時は gpt-4o-mini、deepseek-chat / qwen-turbo 等も指定可", "留空預設 gpt-4o-mini；可填 deepseek-chat / qwen-turbo 等模型名"),
+        ["自定义翻译模型（可选）"] = ("Custom Translate Model (Optional)", "カスタム翻訳モデル（任意）", "自訂翻譯模型（可選）"),
+        ["API Key 加密保存在系统凭据库，不会明文写入 settings.json"] = ("API key is encrypted in the system credential store, never saved in plaintext", "API キーはシステム資格情報ストアに暗号化保存されます", "API Key 加密儲存在系統憑證庫，不會明文寫入 settings.json"),
+        ["翻译 API Key（加密存储）"] = ("Translate API Key (Encrypted)", "翻訳 API キー（暗号化保存）", "翻譯 API Key（加密儲存）"),
+        ["划词翻译"] = ("Selection Translate", "選択テキスト翻訳", "劃詞翻譯"),
+        ["翻译提示"] = ("Translation Notice", "翻訳ヒント", "翻譯提示"),
+        ["翻译失败"] = ("Translation Failed", "翻訳失敗", "翻譯失敗"),
+        ["没有可翻译的文本"] = ("No text to translate", "翻訳するテキストがありません", "沒有可翻譯的文字"),
+        ["自定义 API"] = ("Custom API", "カスタム API", "自訂 API"),
+        ["自定义翻译接口必须使用 HTTPS"] = ("Custom translation endpoint must use HTTPS", "カスタム翻訳 API には HTTPS が必要です", "自訂翻譯介面必須使用 HTTPS"),
+        ["无法确定源语言或与目标语言相同，请选择更长的文本或更换目标语言"] = ("Cannot detect source language or it matches target; select longer text or change target language", "原文の言語を判定できないか翻訳先と同一です。長めの文を選ぶか翻訳先を変更してください", "無法確定來源語言或與目標語言相同，請選取更長的文字或更換目標語言"),
+        ["翻译超时"] = ("Translation timed out", "翻訳がタイムアウトしました", "翻譯逾時"),
+        ["未返回译文"] = ("No translation returned", "翻訳結果が空でした", "未傳回譯文"),
+        ["译文解析失败"] = ("Failed to parse translation response", "翻訳結果の解析に失敗しました", "譯文解析失敗"),
+        ["无法安全读取选区，请重试"] = ("Could not safely read selection, please retry", "選択テキストを読み取れませんでした。再試行してください", "無法安全讀取選取範圍，請重試"),
+        ["通知"] = ("Notification", "通知", "通知"),
+        ["未授予系统通知访问权限，请检查 Windows 通知访问设置。"] = ("System notification access not granted. Check Windows Notification Access settings.", "システム通知へのアクセス権がありません。Windows の通知設定を確認してください。", "未授予系統通知存取權限，請檢查 Windows 通知存取設定。"),
+        ["下载更新"] = ("Download Update", "更新をダウンロード", "下載更新"),
+        ["取消下载"] = ("Cancel Download", "ダウンロード中止", "取消下載"),
+        ["立即重启更新"] = ("Restart & Update Now", "今すぐ再起動して更新", "立即重啟更新"),
+        ["退出时更新"] = ("Update on Exit", "終了時に更新", "結束時更新"),
+        ["已安排在退出时自动更新"] = ("Update scheduled on exit", "終了時の自動更新を予約しました", "已安排在結束時自動更新"),
+        ["返回内容为空"] = ("Empty response", "応答が空です", "傳回內容為空"),
+        ["响应格式无效"] = ("Invalid response format", "応答形式が無効です", "回應格式無效"),
+        ["未读取到有效版本号"] = ("No valid version number found", "有効なバージョン番号が見つかりません", "未讀取到有效版本號"),
+        ["解析版本信息失败"] = ("Failed to parse release info", "バージョン情報の解析に失敗しました", "解析版本資訊失敗"),
+        ["下载地址不在官方白名单内"] = ("Download URL is not on the official allowlist", "ダウンロード URL が公式許可リストにありません", "下載網址不在官方白名單內"),
+        ["拒绝从非官方或非 HTTPS 域名下载更新包"] = ("Refused to download update from non-official or non-HTTPS host", "公式外のホストまたは非 HTTPS からの更新取得を拒否しました", "拒絕從非官方或非 HTTPS 網域下載更新包"),
+        ["更新包 SHA-256 校验失败，已自动删除"] = ("Update SHA-256 verification failed; file removed", "更新パッケージの SHA-256 検証に失敗したため削除しました", "更新包 SHA-256 校驗失敗，已自動刪除"),
+        ["已取消下载"] = ("Download cancelled", "ダウンロードをキャンセルしました", "已取消下載"),
+
+        // 收起态胶囊、时段、星期、天气与短图标字
+        ["译"] = ("Tr", "訳", "譯"),
+        ["讯"] = ("N", "報", "訊"),
+        ["文"] = ("F", "文", "檔"),
+        ["深夜"] = ("Late Night", "深夜", "深夜"),
+        ["清晨"] = ("Early Morning", "早朝", "清晨"),
+        ["上午"] = ("Morning", "午前", "上午"),
+        ["中午"] = ("Noon", "正午", "中午"),
+        ["下午"] = ("Afternoon", "午後", "下午"),
+        ["傍晚"] = ("Evening", "夕方", "傍晚"),
+        ["晚上"] = ("Night", "夜", "晚上"),
+        ["周一"] = ("Mon", "月", "週一"),
+        ["周二"] = ("Tue", "火", "週二"),
+        ["周三"] = ("Wed", "水", "週三"),
+        ["周四"] = ("Thu", "木", "週四"),
+        ["周五"] = ("Fri", "金", "週五"),
+        ["周六"] = ("Sat", "土", "週六"),
+        ["周日"] = ("Sun", "日", "週日"),
+        ["未检测到无线设备电量（蓝牙/HID）"] = ("No wireless battery detected (BT/HID)", "ワイヤレスデバイスの残量を未検出 (BT/HID)", "未偵測到無線裝置電量（藍牙/HID）"),
+        ["充电"] = ("Chg", "充電", "充電"),
+        ["剪贴板为空"] = ("Clipboard empty", "クリップボードは空です", "剪貼簿為空"),
+        ["桌面"] = ("Desktop", "デスクトップ", "桌面"),
+        ["主板"] = ("Motherboard", "マザーボード", "主機板"),
+        ["本地"] = ("Local", "現在地", "本機"),
+        ["晴"] = ("Clear", "晴れ", "晴"),
+        ["少云"] = ("Partly Cloudy", "晴れ時々曇り", "少雲"),
+        ["阴"] = ("Overcast", "曇り", "陰"),
+        ["雾"] = ("Fog", "霧", "霧"),
+        ["毛毛雨"] = ("Drizzle", "霧雨", "毛毛雨"),
+        ["雨"] = ("Rain", "雨", "雨"),
+        ["冻雨"] = ("Freezing Rain", "凍雨", "凍雨"),
+        ["雪"] = ("Snow", "雪", "雪"),
+        ["米雪"] = ("Snow Grains", "霧雪", "米雪"),
+        ["阵雨"] = ("Showers", "にわか雨", "陣雨"),
+        ["阵雪"] = ("Snow Showers", "にわか雪", "陣雪"),
+        ["雷暴"] = ("Thunderstorm", "雷雨", "雷暴"),
+        ["冰雹雷暴"] = ("Hail Storm", "雹を伴う雷雨", "冰雹雷暴"),
+        ["未知"] = ("Unknown", "不明", "未知"),
+        ["鼠"] = ("M", "鼠", "鼠"),
+        ["键"] = ("K", "鍵", "鍵"),
+        ["耳"] = ("H", "耳", "耳"),
+        ["柄"] = ("G", "柄", "柄"),
+        ["电"] = ("B", "電", "電"),
+
+        // AI 额度模型明细、渠道简介与探针状态
+        ["模型明细"] = ("Models", "モデル内訳", "模型明細"),
+        ["模型"] = ("Model", "モデル", "模型"),
+        ["Token 用量与占比"] = ("Tokens & Share", "トークン使用量と割合", "Token 用量與佔比"),
+        ["Token 用量"] = ("Token Usage", "トークン使用量", "Token 用量"),
+        ["估算费用"] = ("Est. Cost", "推定費用", "估算費用"),
+        ["当前时间范围内暂无该工具的本地会话 Token 记录"] = ("No local session token records in this range", "この期間にローカルのトークン記録はありません", "目前時間範圍內暫無該工具的本機工作階段 Token 記錄"),
+        ["仅统计"] = ("Usage only", "集計のみ", "僅統計"),
+        ["尚未启用任何 AI 工具列，点击右上角「配置」添加或自动探测"] = ("No AI tool columns enabled — click 'Configure' above to add or auto-detect", "AI ツール列が未設定です。右上の「設定」から追加・自動検出できます", "尚未啟用任何 AI 工具欄，點擊右上角「設定」新增或自動偵測"),
+        ["即将重置"] = ("Resetting soon", "まもなくリセット", "即將重設"),
+        ["<1分后"] = ("in <1m", "1分未満", "<1分後"),
+        ["读取本机 ~/.claude 登录与会话记录，或填写官方凭证"] = ("Reads local ~/.claude login & session logs, or uses an official API key", "ローカルの ~/.claude ログイン・セッション履歴を読むか公式キーを使用", "讀取本機 ~/.claude 登入與工作階段記錄，或填寫官方憑證"),
+        ["读取本机 ~/.codex 会话与登录，或填写 OpenAI API Key"] = ("Reads local ~/.codex sessions & login, or uses an OpenAI API key", "ローカルの ~/.codex セッション・ログインを読むか OpenAI API キーを使用", "讀取本機 ~/.codex 工作階段與登入，或填寫 OpenAI API Key"),
+        ["读取本机 Kimi Code CLI/桌面/VS Code 登录与会话"] = ("Reads local Kimi Code CLI / Desktop / VS Code login & sessions", "ローカルの Kimi Code CLI / デスクトップ / VS Code 履歴を読み取り", "讀取本機 Kimi Code CLI/桌面/VS Code 登入與工作階段"),
+        ["填写 Kimi Code 控制台 API 密钥（sk-kimi- 开头）"] = ("Enter Kimi Code Console API key (starts with sk-kimi-)", "Kimi Code コンソールの API キー（sk-kimi- で始まる）を入力", "填寫 Kimi Code 控制台 API 金鑰（sk-kimi- 開頭）"),
+        ["Kimi 开放平台"] = ("Kimi Open Platform", "Kimi オープンプラットフォーム", "Kimi 開放平台"),
+        ["填写 Kimi 开放平台按量计费 API 密钥，显示现金/代金券余额"] = ("Enter Kimi Open Platform pay-as-you-go API key to view cash & voucher balance", "Kimi オープンプラットフォームの従量課金 API キーで残高を表示", "填寫 Kimi 開放平台按量計費 API 金鑰，顯示現金/代金券餘額"),
+        ["读取本机 opencode.db 令牌用量、费用与 OpenCode Go 订阅额度"] = ("Reads local opencode.db token usage, cost, and OpenCode Go subscription quota", "ローカルの opencode.db トークン量・費用と OpenCode Go 枠を読み取り", "讀取本機 opencode.db Token 用量、費用與 OpenCode Go 訂閱額度"),
+        ["填写 OpenCode Console API 密钥（oc_sk_ 开头）"] = ("Enter OpenCode Console API key (starts with oc_sk_)", "OpenCode Console API キー（oc_sk_ で始まる）を入力", "填寫 OpenCode Console API 金鑰（oc_sk_ 開頭）"),
+        ["检测运行中的 Antigravity 桌面版/IDE；可按需开启 agy CLI 读取（>=5分钟冷却）"] = ("Detects running Antigravity Desktop / IDE; optional agy CLI probe (>=5m cooldown)", "稼働中の Antigravity デスクトップ / IDE を検出。任意で agy CLI 取得可（5分間隔）", "偵測執行中的 Antigravity 桌面版/IDE；可按需開啟 agy CLI 讀取（>=5分鐘冷卻）"),
+        ["读取 Qoder 国际版桌面/CLI/IDE 积分与项目会话统计"] = ("Reads Qoder Global Desktop / CLI / IDE credits and project session stats", "Qoder グローバル版デスクトップ / CLI / IDE のクレジットとセッション統計を取得", "讀取 Qoder 國際版桌面/CLI/IDE 積分與專案工作階段統計"),
+        ["读取 Qoder CN 国内版桌面/CLI/IDE 积分与项目会话统计"] = ("Reads Qoder CN Desktop / CLI / IDE credits and project session stats", "Qoder CN 版デスクトップ / CLI / IDE のクレジットとセッション統計を取得", "讀取 Qoder CN 國內版桌面/CLI/IDE 積分與專案工作階段統計"),
+        ["独立浏览器登录 www.workbuddy.cn 查询积分；本地读取 ~/.workbuddy 会话"] = ("Sign in to www.workbuddy.cn via isolated browser for credits; reads local ~/.workbuddy sessions", "分離ブラウザで www.workbuddy.cn にログインし残高取得。~/.workbuddy 履歴も集計", "獨立瀏覽器登入 www.workbuddy.cn 查詢積分；本機讀取 ~/.workbuddy 工作階段"),
+        ["独立浏览器登录 www.workbuddy.ai 查询积分；本地读取 ~/.workbuddy-ai 会话"] = ("Sign in to www.workbuddy.ai via isolated browser for credits; reads local ~/.workbuddy-ai sessions", "分離ブラウザで www.workbuddy.ai にログインし残高取得。~/.workbuddy-ai 履歴も集計", "獨立瀏覽器登入 www.workbuddy.ai 查詢積分；本機讀取 ~/.workbuddy-ai 工作階段"),
+        ["读取 ~/.minimax 本地 Token 统计，并支持 Coding Plan API Key 查询额度"] = ("Reads local ~/.minimax token stats and supports Coding Plan API key quota checks", "ローカルの ~/.minimax トークン集計と Coding Plan API キーによる枠取得に対応", "讀取 ~/.minimax 本機 Token 統計，並支援 Coding Plan API Key 查詢額度"),
+        ["读取 ~/.zcode/cli 本地数据库与 rollout 统计，支持登录/API Key 查询额度"] = ("Reads local ~/.zcode/cli DB & rollout stats; supports login / API key quota checks", "ローカルの ~/.zcode/cli DB と統計を読み取り、ログイン／API キー枠取得に対応", "讀取 ~/.zcode/cli 本機資料庫與 rollout 統計，支援登入/API Key 查詢額度"),
+        ["无"] = ("None", "なし", "無"),
+        ["不读取该项"] = ("Disabled", "取得しない", "不讀取此項"),
+        ["仅统计本地用量"] = ("Local usage only", "ローカル集計のみ", "僅統計本機用量"),
+        ["已统计"] = ("Tracked", "集計済み", "已統計"),
+        ["暂无本地记录"] = ("No local records", "ローカル記録なし", "暫無本機記錄"),
+        ["请求异常"] = ("Request error", "リクエスト異常", "請求異常"),
+        ["仅本地统计"] = ("Local only", "ローカルのみ", "僅本機統計"),
+        ["已取消"] = ("Cancelled", "キャンセル済み", "已取消"),
+        ["请求超时或被取消"] = ("Request timed out or cancelled", "リクエストがタイムアウトまたは中止されました", "請求逾時或已取消"),
+        ["未配置配额来源"] = ("No quota source configured", "クォータ取得元が未設定です", "未設定配額來源"),
+        ["本地模式"] = ("Local Mode", "ローカルモード", "本機模式"),
+        ["未联网"] = ("Offline", "オフライン", "未連線"),
+        ["已关闭联网读取"] = ("Online quota fetch disabled", "オンライン取得はオフです", "已關閉連線讀取"),
+        ["未登录"] = ("Not signed in", "未ログイン", "未登入"),
+        ["未检测到 ~/.claude 登录凭据，请登录 Claude Code 或在设置填写凭据"] = ("No ~/.claude credentials found; sign in to Claude Code or enter an API key in Settings", "~/.claude 認証情報が見つかりません。Claude Code にログインするか設定でキーを入力してください", "未偵測到 ~/.claude 登入憑據，請登入 Claude Code 或在設定填寫憑據"),
+        ["请求频繁"] = ("Rate limited", "レート制限中", "請求頻繁"),
+        ["登录已失效"] = ("Session expired", "ログイン期限切れ", "登入已失效"),
+        ["凭据已过期，请重新登录 Claude Code"] = ("Credentials expired; please sign in to Claude Code again", "認証情報の期限が切れました。Claude Code に再ログインしてください", "憑據已過期，請重新登入 Claude Code"),
+        ["5 小时"] = ("5-Hour", "5時間", "5 小時"),
+        ["5 小时窗口"] = ("5-Hour Window", "5時間枠", "5 小時視窗"),
+        ["每日"] = ("Daily", "日次", "每日"),
+        ["每周"] = ("Weekly", "週間", "每週"),
+        ["每月"] = ("Monthly", "月間", "每月"),
+        ["Sonnet 每周"] = ("Sonnet Weekly", "Sonnet 週間", "Sonnet 每週"),
+        ["Opus 每周"] = ("Opus Weekly", "Opus 週間", "Opus 每週"),
+        ["Claude 账户"] = ("Claude Account", "Claude アカウント", "Claude 帳戶"),
+        ["Codex 账户"] = ("Codex Account", "Codex アカウント", "Codex 帳戶"),
+        ["无额度项"] = ("No quota items", "クォータ項目なし", "無額度項"),
+        ["无额度窗口"] = ("No quota windows", "クォータ枠なし", "無額度視窗"),
+        ["已用"] = ("Used", "使用済み", "已用"),
+        ["未检测到 ~/.codex/auth.json 登录凭据，请先登录 Codex"] = ("No ~/.codex/auth.json credentials found; please sign in to Codex", "~/.codex/auth.json が見つかりません。先に Codex にログインしてください", "未偵測到 ~/.codex/auth.json 登入憑據，請先登入 Codex"),
+        ["Codex 登录已过期，请重新打开 Codex"] = ("Codex login expired; reopen Codex to refresh", "Codex のログイン期限が切れました。Codex を再起動してください", "Codex 登入已過期，請重新開啟 Codex"),
+        ["请在设置中填写 Kimi Code API 密钥（sk-kimi- 开头）"] = ("Enter Kimi Code API key (sk-kimi-...) in Settings", "設定で Kimi Code API キー（sk-kimi-...）を入力してください", "請在設定中填寫 Kimi Code API 金鑰（sk-kimi- 開頭）"),
+        ["未检测到 Kimi Code 本机登录，请登录或填写 API 密钥"] = ("No local Kimi Code login found; sign in or enter API key", "ローカルの Kimi Code ログイン未検出。ログインまたは API キーを入力してください", "未偵測到 Kimi Code 本機登入，請登入或填寫 API 金鑰"),
+        ["未配置凭据"] = ("No credentials", "認証情報なし", "未設定憑據"),
+        ["自定义站"] = ("Custom Host", "カスタムホスト", "自訂站"),
+        ["登录/密钥失效"] = ("Invalid auth/key", "認証・キー無効", "登入/金鑰失效"),
+        ["Kimi 凭据被拒绝，请检查密钥或重新登录"] = ("Kimi credentials rejected; check API key or sign in again", "Kimi 認証情報が拒否されました。キーを確認するか再ログインしてください", "Kimi 憑據被拒絕，請檢查金鑰或重新登入"),
+        ["周期额度"] = ("Cycle Quota", "サイクル枠", "週期額度"),
+        ["套餐额度"] = ("Plan Quota", "プラン枠", "方案額度"),
+        ["未订阅 Kimi Code 套餐"] = ("No active Kimi Code plan", "Kimi Code プラン未契約", "未訂閱 Kimi Code 方案"),
+        ["未填密钥"] = ("No API key", "キー未設定", "未填金鑰"),
+        ["请在设置中填写 Kimi 开放平台 API 密钥"] = ("Enter Kimi Open Platform API key in Settings", "設定で Kimi オープンプラットフォームの API キーを入力してください", "請在設定中填寫 Kimi 開放平台 API 金鑰"),
+        ["账户余额"] = ("Balance", "残高", "帳戶餘額"),
+        ["余额不足"] = ("Low balance", "残高不足", "餘額不足"),
+        ["可用"] = ("Available", "利用可能", "可用"),
+        ["现金余额"] = ("Cash Balance", "現金残高", "現金餘額"),
+        ["代金券"] = ("Vouchers", "クーポン", "代金券"),
+        ["按量计费"] = ("Pay-as-you-go", "従量課金", "按量計費"),
+        ["密钥无效"] = ("Invalid key", "無効なキー", "金鑰無效"),
+        ["Kimi 开放平台 API 密钥被拒绝（sk-kimi- 请改选 Kimi Code API）"] = ("Kimi Open Platform key rejected (use Kimi Code API for sk-kimi- keys)", "Kimi 開放プラットフォームのキーが拒否されました（sk-kimi- は Kimi Code API を選択）", "Kimi 開放平台 API 金鑰被拒絕（sk-kimi- 請改選 Kimi Code API）"),
+        ["请在设置中填写 OpenCode Console API 密钥（oc_sk_ 开头）"] = ("Enter OpenCode Console API key (oc_sk_...) in Settings", "設定で OpenCode Console API キー（oc_sk_...）を入力してください", "請在設定中填寫 OpenCode Console API 金鑰（oc_sk_ 開頭）"),
+        ["未检测到 OpenCode Console 登录；仍可正常统计本机 opencode.db 用量"] = ("No OpenCode Console login; local opencode.db tracking still active", "OpenCode Console 未ログイン（ローカル opencode.db 集計は有効）", "未偵測到 OpenCode Console 登入；仍可正常統計本機 opencode.db 用量"),
+        ["未登录 Go"] = ("Go not signed in", "Go 未ログイン", "未登入 Go"),
+        ["登录已过期"] = ("Login expired", "ログイン期限切れ", "登入已過期"),
+        ["OpenCode Console 登录已过期，打开一次 OpenCode 即可自动续期"] = ("OpenCode Console session expired; open OpenCode to renew", "OpenCode Console の期限切れ。OpenCode を開くと自動更新されます", "OpenCode Console 登入已過期，開啟一次 OpenCode 即可自動續期"),
+        ["地址不受信任"] = ("Untrusted URL", "信頼できないURL", "網址不受信任"),
+        ["OpenCode 服务器地址必须使用 HTTPS 或本机环回地址"] = ("OpenCode server URL must use HTTPS or localhost", "OpenCode サーバー URL は HTTPS またはローカルホストのみ許可", "OpenCode 伺服器網址必須使用 HTTPS 或本機迴路位址"),
+        ["OpenCode 凭据已过期"] = ("OpenCode credentials expired", "OpenCode 認証情報の期限切れ", "OpenCode 憑據已過期"),
+        ["未订阅 Go"] = ("No Go plan", "Go 未契約", "未訂閱 Go"),
+        ["运行中"] = ("Running", "稼働中", "執行中"),
+        ["Antigravity 桌面/IDE"] = ("Antigravity Desktop/IDE", "Antigravity デスクトップ/IDE", "Antigravity 桌面/IDE"),
+        ["桌面版状态"] = ("Desktop Status", "デスクトップ状態", "桌面版狀態"),
+        ["安装 agy CLI 后自动读取配额"] = ("Install agy CLI to auto-read quota", "agy CLI を導入するとクォータを自動取得", "安裝 agy CLI 後自動讀取配額"),
+        ["已关闭 CLI 配额探测"] = ("CLI quota probe disabled", "CLI クォータ取得はオフ", "已關閉 CLI 配額探測"),
+        ["桌面版运行中（安装 agy CLI 后自动读取）"] = ("Desktop running (install agy CLI to auto-read)", "デスクトップ稼働中（agy CLI 導入で自動取得）", "桌面版執行中（安裝 agy CLI 後自動讀取）"),
+        ["未运行"] = ("Not running", "未起動", "未執行"),
+        ["Antigravity 未运行且未检测到 agy CLI"] = ("Antigravity not running and agy CLI not found", "Antigravity 未起動かつ agy CLI 未検出", "Antigravity 未執行且未偵測到 agy CLI"),
+        ["未安装 CLI"] = ("CLI not installed", "CLI 未導入", "未安裝 CLI"),
+        ["未检测到 agy CLI 可执行文件"] = ("agy CLI executable not found", "agy CLI 実行ファイルが見つかりません", "未偵測到 agy CLI 執行檔"),
+        ["CLI 无响应"] = ("CLI timeout", "CLI 無応答", "CLI 無回應"),
+        ["未找到 agy 命令或执行超时（请确认已安装 agy CLI）"] = ("agy command not found or timed out (verify agy CLI installation)", "agy コマンドが見つからないかタイムアウトしました", "未找到 agy 指令或執行逾時（請確認已安裝 agy CLI）"),
+        ["未解析到配额"] = ("Quota unparsed", "クォータ解析不可", "未解析到配額"),
+        ["agy -p /usage 未返回可识别的额度行"] = ("agy -p /usage returned no recognizable quota lines", "agy -p /usage からクォータ行を解析できませんでした", "agy -p /usage 未傳回可識別的額度列"),
+        ["未安装"] = ("Not installed", "未インストール", "未安裝"),
+        ["积分"] = ("Credits", "クレジット", "積分"),
+        ["已登录"] = ("Signed in", "ログイン済み", "已登入"),
+        ["本机已登录（积分接口需桌面版/凭据）"] = ("Signed in locally (credits API requires desktop/credentials)", "ローカルログイン済み（残高取得にはデスクトップ/認証が必要）", "本機已登入（積分介面需桌面版/憑據）"),
+        ["本地会话"] = ("Local Sessions", "ローカルセッション", "本機工作階段"),
+        ["已检测到本机 Qoder，统计已就绪"] = ("Local Qoder detected; stats ready", "ローカルの Qoder を検出、集計準備完了", "已偵測到本機 Qoder，統計已就緒"),
+        ["需浏览器登录"] = ("Browser login req.", "ブラウザログイン要", "需瀏覽器登入"),
+        ["无可用积分"] = ("No credits available", "利用可能なクレジットなし", "無可用積分"),
+        ["请在设置填写 MiniMax Coding Plan API Key（本地 Token 统计不受影响）"] = ("Enter MiniMax Coding Plan API key in Settings (local token tracking still works)", "設定で MiniMax Coding Plan API キーを入力してください（ローカル集計は有効）", "請在設定填寫 MiniMax Coding Plan API Key（本機 Token 統計不受影響）"),
+        ["MiniMax Coding Plan API Key 被拒绝"] = ("MiniMax Coding Plan API key rejected", "MiniMax Coding Plan API キーが拒否されました", "MiniMax Coding Plan API Key 被拒絕"),
+        ["请在设置填写 ZCode / GLM Coding Plan API Key（本地统计已就绪）"] = ("Enter ZCode / GLM Coding Plan API key in Settings (local stats ready)", "設定で ZCode / GLM API キーを入力してください（ローカル集計準備完了）", "請在設定填寫 ZCode / GLM Coding Plan API Key（本機統計已就緒）"),
+        ["ZCode / GLM API Key 被拒绝"] = ("ZCode / GLM API key rejected", "ZCode / GLM API キーが拒否されました", "ZCode / GLM API Key 被拒絕"),
+        ["工具调用"] = ("Tool Calls", "ツール呼び出し", "工具呼叫"),
+        ["套餐积分"] = ("Plan Credits", "プランクレジット", "方案積分"),
+        ["赠送积分"] = ("Bonus Credits", "付与クレジット", "贈送積分"),
+        ["加购积分"] = ("Add-on Credits", "追加クレジット", "加購積分"),
+        ["奖励积分"] = ("Reward Credits", "報酬クレジット", "獎勵積分"),
+        ["可用积分"] = ("Available Credits", "利用可能クレジット", "可用積分"),
+        ["点击刷新"] = ("Click to refresh", "クリックして更新", "點擊重新整理"),
+        ["拒绝发送非 HTTPS 请求"] = ("Refused non-HTTPS request", "非 HTTPS リクエストを拒否しました", "拒絕傳送非 HTTPS 請求"),
+
+        // Windows 设置中心隐私/AI 密钥/自启/PawnIO/剪贴板预览/控制中心
+        ["已默认过滤常见密码管理器（1Password / Bitwarden / KeePassXC 等）及系统剪贴板隐私标记；可在此追加额外排除进程名（逗号分隔）："] = ("Common password managers (1Password / Bitwarden / KeePassXC, etc.) and clipboard privacy flags are excluded by default. Add extra process names below (comma-separated):", "主要なパスワードマネージャー（1Password / Bitwarden / KeePassXC 等）とプライバシーフラグは既定で除外されます。追加の除外プロセス名（カンマ区切り）：", "已預設過濾常見密碼管理器（1Password / Bitwarden / KeePassXC 等）及系統剪貼簿隱私標記；可在此追加額外排除行程名（逗號分隔）："),
+        ["如：wechat,dingtalk"] = ("e.g. wechat,dingtalk", "例：wechat,dingtalk", "如：wechat,dingtalk"),
+        ["留空使用默认名称"] = ("Leave blank for default name", "空欄で既定名を使用", "留空使用預設名稱"),
+        ["如 100"] = ("e.g. 100", "例: 100", "如 100"),
+        ["已通过 DPAPI 加密保存；输入新值点击保存即可替换"] = ("Encrypted via DPAPI; enter a new value and click Save to replace", "DPAPI で暗号化保存済み。新しい値を入力して保存すると上書きされます", "已透過 DPAPI 加密儲存；輸入新值點擊儲存即可替換"),
+        ["✓ 密钥已通过 DPAPI 加密保存（不写入 settings.json）"] = ("✓ Key encrypted via DPAPI (not written to settings.json)", "✓ キーを DPAPI で暗号化保存しました（settings.json には未保存）", "✓ 金鑰已透過 DPAPI 加密儲存（不寫入 settings.json）"),
+        ["已清除本机加密密钥"] = ("Local encrypted key cleared", "ローカルの暗号化キーを消去しました", "已清除本機加密金鑰"),
+        ["API 密钥（● 已加密保存，重新输入可替换）"] = ("API Key (● Encrypted; enter a new value to replace)", "API キー（● 暗号化保存済み・再入力で上書き）", "API 金鑰（● 已加密儲存，重新輸入可替換）"),
+        ["API 密钥（留空时自动尝试读取本机登录）"] = ("API Key (auto-detects local login if blank)", "API キー（空欄時はローカルログインを自動検出）", "API 金鑰（留空時自動嘗試讀取本機登入）"),
+        ["已退出登录并删除本地加密凭据"] = ("Signed out and deleted local encrypted credentials", "ログアウトし、ローカルの暗号化認証情報を削除しました", "已登出並刪除本機加密憑據"),
+        ["通过 agy CLI 读取配额（已检测到本机 agy，冷却 >= 5 分钟）"] = ("Read quota via agy CLI (detected locally, >= 5m cooldown)", "agy CLI でクォータを取得（ローカル検出済み、5分以上の間隔）", "透過 agy CLI 讀取配額（已偵測到本機 agy，冷卻 >= 5 分鐘）"),
+        ["允许通过 agy CLI 读取配额（需先安装 agy CLI，冷却 >= 5 分钟）"] = ("Allow reading quota via agy CLI (requires agy CLI, >= 5m cooldown)", "agy CLI でのクォータ取得を許可（要 agy CLI、5分以上の間隔）", "允許透過 agy CLI 讀取配額（需先安裝 agy CLI，冷卻 >= 5 分鐘）"),
+        ["模型名如 kimi-k3"] = ("Model e.g. kimi-k3", "モデル名 例: kimi-k3", "模型名如 kimi-k3"),
+        ["输入$"] = ("In $", "入力$", "輸入$"),
+        ["输出$"] = ("Out $", "出力$", "輸出$"),
+        ["管理员权限自启"] = ("Admin Auto-Start", "管理者権限で自動起動", "管理員權限自啟"),
+        ["已取消 UAC 管理员授权"] = ("UAC administrator prompt cancelled", "UAC 管理者承認がキャンセルされました", "已取消 UAC 管理員授權"),
+        ["设置开机自启失败"] = ("Failed to configure auto-start", "自動起動の設定に失敗しました", "設定開機自啟失敗"),
+        ["自动定位（IP）"] = ("Auto-Locate (IP)", "自動位置取得 (IP)", "自動定位（IP）"),
+        ["自定义…"] = ("Custom…", "カスタム…", "自訂…"),
+        ["仅允许使用 HTTPS 官网地址登录"] = ("Only official HTTPS URLs are allowed for login", "ログインには公式 HTTPS アドレスのみ使用できます", "僅允許使用 HTTPS 官網網址登入"),
+        ["未检测到 PawnIO 驱动"] = ("PawnIO driver not detected", "PawnIO ドライバ未検出", "未偵測到 PawnIO 驅動"),
+        ["PawnIO 驱动服务已被禁用"] = ("PawnIO driver service is disabled", "PawnIO ドライバサービスが無効です", "PawnIO 驅動服務已被停用"),
+        ["PawnIO 驱动已就绪（运行中）"] = ("PawnIO driver ready (running)", "PawnIO ドライバ準備完了（稼働中）", "PawnIO 驅動已就緒（執行中）"),
+        ["PawnIO 驱动已安装（按需调用）"] = ("PawnIO driver installed (on-demand)", "PawnIO ドライバ導入済み（オンデマンド）", "PawnIO 驅動已安裝（按需呼叫）"),
+        ["非 Windows 平台无需 PawnIO"] = ("PawnIO not needed on non-Windows", "Windows 以外では PawnIO 不要", "非 Windows 平台無需 PawnIO"),
+        ["已识别硬件："] = ("Detected hardware: ", "検出済みハードウェア：", "已識別硬體："),
+        ["等待首次硬件传感器采样…"] = ("Waiting for initial hardware sensor sample…", "初回のセンサー計測を待機中…", "等待首次硬體感測器取樣…"),
+        ["剪贴板被占用，请稍后重试"] = ("Clipboard is busy, please try again", "クリップボードが使用中です。しばらくしてから再試行してください", "剪貼簿被佔用，請稍後重試"),
+        ["复制失败，剪贴板正被占用"] = ("Copy failed — clipboard is busy", "コピー失敗：クリップボードが使用中です", "複製失敗，剪貼簿正被佔用"),
+        ["已打开图片大图预览（按 Esc 关闭）"] = ("Image preview opened (Press Esc to close)", "画像プレビューを開きました（Esc で閉じる）", "已開啟圖片大圖預覽（按 Esc 關閉）"),
+        ["该显示器未响应 DDC/CI 控制指令"] = ("Monitor did not respond to DDC/CI command", "モニターが DDC/CI コマンドに応答しません", "該顯示器未回應 DDC/CI 控制指令"),
+        ["已清理（0 MB）"] = ("Cleaned (0 MB)", "解放済み (0 MB)", "已清理（0 MB）"),
+        ["切换 WLAN 适配器（需管理员确认）"] = ("Toggle WLAN adapter (Admin required)", "WLAN アダプターを切替（管理者承認が必要）", "切換 WLAN 介面卡（需管理員確認）"),
+        ["切换 bthserv 蓝牙服务"] = ("Toggle bthserv Bluetooth service", "bthserv Bluetooth サービスを切替", "切換 bthserv 藍牙服務"),
+        ["Wi-Fi 状态读取失败，未做改动。"] = ("Failed to read Wi-Fi status; no changes made.", "Wi-Fi 状態の取得に失敗しました（変更なし）。", "Wi-Fi 狀態讀取失敗，未做變動。"),
+        ["蓝牙服务运行中"] = ("Bluetooth Service Running", "Bluetooth 稼働中", "藍牙服務執行中"),
+        ["蓝牙服务未运行"] = ("Bluetooth Service Stopped", "Bluetooth 停止中", "藍牙服務未執行"),
+        ["状态未知"] = ("Unknown", "不明", "狀態未知"),
+        ["Wi-Fi 已开启"] = ("Wi-Fi On", "Wi-Fi オン", "Wi-Fi 已開啟"),
+        ["Wi-Fi 已关闭"] = ("Wi-Fi Off", "Wi-Fi オフ", "Wi-Fi 已關閉"),
+        ["Wi-Fi 状态未知"] = ("Wi-Fi Unknown", "Wi-Fi 不明", "Wi-Fi 狀態未知"),
+        ["内置显示器（系统调光）"] = ("Built-in Display (System Dimming)", "内蔵ディスプレイ（システム調光）", "內建顯示器（系統調光）"),
+        ["未找到无线适配器，无法开关无线网络"] = ("No Wi-Fi adapter found", "Wi-Fi アダプターが見つかりません", "未找到無線介面卡，無法切換無線網路"),
+        ["开关无线网络失败"] = ("Failed to toggle Wi-Fi", "Wi-Fi の切替に失敗しました", "切換無線網路失敗"),
+        ["需要管理员权限才能开关无线网络"] = ("Administrator privileges required to toggle Wi-Fi", "Wi-Fi の切替には管理者権限が必要です", "需要管理員權限才能切換無線網路"),
+        ["开关蓝牙服务失败：无法连接服务管理器"] = ("Failed to toggle Bluetooth: cannot connect to Service Manager", "Bluetooth 切替失敗：サービスマネージャーに接続できません", "切換藍牙服務失敗：無法連線服務管理員"),
+        ["需要管理员权限才能开关蓝牙服务（可改用系统设置）"] = ("Administrator privileges required to toggle Bluetooth service (or use System Settings)", "Bluetooth サービスの切替には管理者権限が必要です（システム設定も利用可）", "需要管理員權限才能切換藍牙服務（可改用系統設定）"),
+        ["蓝牙服务已启动"] = ("Bluetooth service started", "Bluetooth サービスを開始しました", "藍牙服務已啟動"),
+        ["蓝牙服务已停止"] = ("Bluetooth service stopped", "Bluetooth サービスを停止しました", "藍牙服務已停止"),
+        ["蓝牙服务已在运行"] = ("Bluetooth service is already running", "Bluetooth サービスは既に稼働中です", "藍牙服務已在執行"),
+        ["自动（聚合所有物理网卡）"] = ("Auto (All physical adapters)", "自動（全物理アダプター統合）", "自動（彙總所有實體網路卡）"),
+        ["已充满 · 电源供电"] = ("Full · Plugged in", "フル充電 · 電源接続中", "已充滿 · 電源供電"),
+        ["已接通电源"] = ("Plugged in", "電源接続中", "已接通電源"),
+        ["蓝牙连接"] = ("Bluetooth", "Bluetooth 接続", "藍牙連線"),
+        ["无线接收器"] = ("Wireless Receiver", "ワイヤレスレシーバー", "無線接收器"),
+        ["无线耳塞"] = ("Wireless Earbuds", "ワイヤレスイヤホン", "無線耳塞"),
+        ["蓝牙设备"] = ("Bluetooth Device", "Bluetooth デバイス", "藍牙裝置"),
+        ["2.4G · 充电中"] = ("2.4G · Charging", "2.4G · 充電中", "2.4G · 充電中"),
+        ["2.4G · 麦克风静音"] = ("2.4G · Mic Muted", "2.4G · マイクミュート", "2.4G · 麥克風靜音"),
+        ["2.4G 无线"] = ("2.4G Wireless", "2.4G ワイヤレス", "2.4G 無線"),
+        ["未知的自启模式"] = ("Unknown auto-start mode", "不明な自動起動モード", "未知的自啟模式"),
+        ["程序目录是符号链接或联接点，拒绝加固"] = ("App directory is a symlink or junction; hardening refused", "アプリフォルダがシンボリックリンクのため強化を拒否しました", "程式目錄為符號連結或聯接點，拒絕加固"),
+        ["程序子目录包含重解析点，拒绝加固"] = ("App subdirectory contains a reparse point; hardening refused", "サブフォルダに再解析ポイントが含まれるため強化を拒否しました", "程式子目錄包含重解析點，拒絕加固"),
+        ["程序目录内包含符号链接文件，拒绝加固"] = ("App directory contains a symlink file; hardening refused", "フォルダ内にシンボリックリンクが含まれるため強化を拒否しました", "程式目錄內包含符號連結檔案，拒絕加固"),
+        ["需要管理员权限才能创建免 UAC 弹窗的开机自启计划任务"] = ("Administrator privileges required to create UAC-free startup task", "UAC なしの自動起動タスク作成には管理者権限が必要です", "需要管理員權限才能建立免 UAC 彈窗的開機自啟工作排程"),
+        ["无法确定自启程序路径（当前不是以 BrimPod.exe 方式运行），未创建计划任务"] = ("Cannot resolve BrimPod.exe path; startup task not created", "BrimPod.exe のパスを特定できないためタスクを作成できません", "無法確定自啟程式路徑（目前並非以 BrimPod.exe 執行），未建立工作排程"),
+        ["无法解析程序所在目录"] = ("Cannot resolve application directory", "アプリディレクトリを解決できません", "無法解析程式所在目錄"),
+        ["当前所在父目录允许普通权限重命名或替换（如桌面/下载/普通用户子目录），为防止本地提权，请使用安装包安装到 Program Files，或将便携版放到盘符根目录下的独立 BrimPod 文件夹（如 C:\\BrimPod）后再开启管理员自启"] = ("Current parent folder is writable by non-admin users (e.g. Desktop/Downloads). To prevent privilege escalation, install to Program Files or move the portable build to a root folder like C:\\BrimPod before enabling Admin Auto-Start.", "現在の親フォルダは一般権限で変更可能です（デスクトップ／ダウンロード等）。権限昇格防止のため、Program Files へインストールするか C:\\BrimPod 等に移動してから管理者自動起動を有効にしてください。", "目前所在父目錄允許一般權限重新命名或替換（如桌面/下載/一般使用者子目錄），為防止本機提權，請使用安裝包安裝至 Program Files，或將可攜版放至磁碟根目錄的獨立 BrimPod 資料夾（如 C:\\BrimPod）後再開啟管理員自啟"),
+        ["加固程序目录管理员权限失败"] = ("Failed to harden app directory ACLs", "アプリフォルダの権限強化に失敗しました", "加固程式目錄管理員權限失敗"),
+        ["创建管理员开机自启计划任务失败"] = ("Failed to create Admin startup task", "管理者自動起動タスクの作成に失敗しました", "建立管理員開機自啟工作排程失敗"),
+        ["找不到 BrimPod.exe，请以管理员身份运行后再操作"] = ("BrimPod.exe not found; please run as Administrator and retry", "BrimPod.exe が見つかりません。管理者として実行し再試行してください", "找不到 BrimPod.exe，請以管理員身分執行後再操作"),
+        ["未授予管理员权限"] = ("Administrator privileges not granted", "管理者権限が付与されていません", "未授予管理員權限"),
+        ["修改计划任务超时"] = ("Timed out modifying scheduled task", "スケジュールタスクの変更がタイムアウトしました", "修改工作排程逾時"),
+        ["修改计划任务失败"] = ("Failed to modify scheduled task", "スケジュールタスクの変更に失敗しました", "修改工作排程失敗"),
+        ["删除已存在的计划任务失败（请以管理员身份运行后再操作）"] = ("Failed to remove existing scheduled task (run as Administrator and retry)", "既存のタスク削除に失敗（管理者として実行し再試行してください）", "刪除已存在的工作排程失敗（請以管理員身分執行後再操作）"),
+        ["无法打开注册表 Run 键"] = ("Cannot open Registry Run key", "レジストリの Run キーを開けません", "無法開啟登錄檔 Run 機碼"),
+        ["无法确定自启程序路径（当前不是以 BrimPod.exe 方式运行），未写入开机自启"] = ("Cannot resolve BrimPod.exe path; auto-start not configured", "BrimPod.exe のパスを特定できないため自動起動を登録できません", "無法確定自啟程式路徑（目前並非以 BrimPod.exe 執行），未寫入開機自啟"),
+        ["当前以脚本内存加载模式运行：请使用仓库根目录的 start-admin.ps1 以管理员身份启动。"] = ("Running in script memory-load mode: please use start-admin.ps1 at the repo root to launch as Administrator.", "スクリプトのメモリ読み込みモードで実行中です。リポジトリ直下の start-admin.ps1 から管理者として起動してください。", "目前以指令碼記憶體載入模式執行：請使用倉庫根目錄的 start-admin.ps1 以管理員身分啟動。"),
+
+        // macOS 设置中心、屏幕控制、自动亮度跟随与监控状态
+        ["屏幕顶部"] = ("Top Edge", "画面上端", "螢幕頂部"),
+        ["屏幕底部"] = ("Bottom Edge", "画面下端", "螢幕底部"),
+        ["屏幕左侧"] = ("Left Edge", "画面左端", "螢幕左側"),
+        ["屏幕右侧"] = ("Right Edge", "画面右端", "螢幕右側"),
+        ["0.5 秒（高频）"] = ("0.5s (High Freq)", "0.5秒（高頻度）", "0.5 秒（高頻）"),
+        ["5 秒（极简）"] = ("5s (Minimal)", "5秒（省電力）", "5 秒（極簡）"),
+        ["停靠屏幕边缘"] = ("Dock Screen Edge", "画面端への吸着", "停靠螢幕邊緣"),
+        ["监控刷新间隔"] = ("Monitor Refresh Interval", "監視更新間隔", "監控重新整理間隔"),
+        ["高温告警（CPU/GPU 超阈值时提醒）"] = ("High Temp Alert (when CPU/GPU exceeds threshold)", "高温アラート（CPU/GPU しきい値超過時に通知）", "高溫告警（CPU/GPU 超閾值時提醒）"),
+        ["高温告警阈值"] = ("High Temp Threshold", "高温アラートしきい値", "高溫告警閾值"),
+        ["90°C（默认）"] = ("90°C (Default)", "90°C（既定）", "90°C（預設）"),
+        ["自动亮度已暂停"] = ("Auto brightness paused", "自動輝度を一時停止中", "自動亮度已暫停"),
+        ["自动亮度未开启"] = ("Auto brightness off", "自動輝度オフ", "自動亮度未開啟"),
+        ["未找到活动的内建屏，自动亮度已暂停；外接屏保持当前亮度。"] = ("No active built-in display found; auto brightness paused (external displays unchanged).", "有効な内蔵ディスプレイが見つからないため自動輝度を一時停止（外部画面は維持）。", "未找到使用中的內建螢幕，自動亮度已暫停；外接螢幕維持目前亮度。"),
+        ["内建屏已关闭或休眠，自动亮度已暂停；外接屏保持当前亮度。"] = ("Built-in display is off or asleep; auto brightness paused (external displays unchanged).", "内蔵ディスプレイがオフまたはスリープのため自動輝度を一時停止（外部画面は維持）。", "內建螢幕已關閉或休眠，自動亮度已暫停；外接螢幕維持目前亮度。"),
+        ["无法读取内建屏，已暂停跟随："] = ("Cannot read built-in display; auto-follow paused: ", "内蔵ディスプレイを読み取れず追従を一時停止：", "無法讀取內建螢幕，已暫停跟隨："),
+        ["自动亮度有屏暂停："] = ("Auto brightness paused for display: ", "自動輝度が一部の画面で一時停止：", "自動亮度有螢幕暫停："),
+        ["自动亮度读取失败，下轮重试"] = ("Auto brightness read failed; retrying next cycle", "自動輝度の取得に失敗、次回再試行", "自動亮度讀取失敗，下輪重試"),
+        ["亮度读不到"] = ("brightness unreadable", "輝度を読み取れません", "亮度無法讀取"),
+        ["亮度读取失败"] = ("brightness read failed", "輝度の取得に失敗", "亮度讀取失敗"),
+        ["写入未确认，已暂停"] = ("write unconfirmed, paused", "書込未確認のため一時停止", "寫入未確認，已暫停"),
+        ["写入失败"] = ("write failed", "書き込み失敗", "寫入失敗"),
+        ["亮度："] = ("Brightness: ", "輝度：", "亮度："),
+        ["对比度："] = ("Contrast: ", "コントラスト：", "對比度："),
+        ["已读取当前设置"] = ("Current settings loaded", "現在の設定を取得済み", "已讀取目前設定"),
+        ["显示器不支持此项"] = ("Not supported by display", "このディスプレイでは非対応", "顯示器不支援此項"),
+        ["显示器响应超时，请检查连接后刷新。"] = ("Display timed out. Check cable and refresh.", "ディスプレイがタイムアウトしました。接続を確認して更新してください。", "顯示器回應逾時，請檢查連線後重新整理。"),
+        ["可选控制项暂不可用"] = ("Optional control temporarily unavailable", "オプション制御は一時的に利用不可", "可選控制項暫不可用"),
+        ["显示器返回的静音状态无效。"] = ("Display returned an invalid mute state.", "ディスプレイから無効なミュート状態が返されました。", "顯示器傳回的靜音狀態無效。"),
+        ["未找到 ddc-helper（随包工具缺失）"] = ("ddc-helper not found (bundled helper missing)", "ddc-helper が見つかりません（同梱ツール欠落）", "未找到 ddc-helper（隨包工具缺失）"),
+        ["显示器控制失败，请刷新后重试。"] = ("Display control failed. Refresh and retry.", "ディスプレイ制御に失敗しました。更新して再試行してください。", "顯示器控制失敗，請重新整理後重試。"),
+        ["显示器返回格式无效"] = ("Invalid display response format", "ディスプレイの応答形式が無効です", "顯示器傳回格式無效"),
+        ["显示器返回的数值无效。"] = ("Display returned an invalid value.", "ディスプレイから無効な数値が返されました。", "顯示器傳回的數值無效。"),
+        ["显示器返回格式无法解析"] = ("Unable to parse display response", "ディスプレイの応答を解析できません", "顯示器傳回格式無法解析"),
+        ["此项写入已暂停，请检查连接后点\"允许重试\"。"] = ("Writes paused for this control. Check cable and click 'Allow Retry'.", "この項目の書き込みは一時停止中です。接続確認後「再試行を許可」をクリックしてください。", "此項寫入已暫停，請檢查連線後點「允許重試」。"),
+        ["显示器未确认目标值。请检查显示器设置或连接后重试。"] = ("Display did not confirm target value. Check OSD settings or cable.", "ディスプレイが目標値を確認できませんでした。設定や接続を確認してください。", "顯示器未確認目標值。請檢查顯示器設定或連線後重試。"),
+        ["仅 macOS 支持"] = ("macOS only", "macOS のみ対応", "僅 macOS 支援"),
+        ["系统未确认目标亮度，请刷新后检查。"] = ("System did not confirm target brightness. Refresh to verify.", "システムが目標輝度を確認できませんでした。更新して確認してください。", "系統未確認目標亮度，請重新整理後檢查。"),
+        ["未找到 screen-guardian（随包工具缺失，请重新安装）"] = ("screen-guardian not found (bundled helper missing; please reinstall)", "screen-guardian が見つかりません（再インストールしてください）", "未找到 screen-guardian（隨包工具缺失，請重新安裝）"),
+        ["请先连接并开启一台实体外接显示器，再关闭内建屏。"] = ("Connect and power on a physical external display before turning off the built-in display.", "内蔵ディスプレイをオフにする前に、物理的な外部モニターを接続してオンにしてください。", "請先連接並開啟一台實體外接顯示器，再關閉內建螢幕。"),
+        ["无法启动守护进程"] = ("Failed to start guardian process", "保護プロセスを起動できません", "無法啟動守護行程"),
+        ["屏幕恢复保护程序无响应，已取消关闭内建屏。"] = ("Display recovery guardian did not respond; cancelled turning off built-in display.", "画面復帰保護プログラムが応答しないため内蔵画面のオフを中止しました。", "螢幕恢復保護程式無回應，已取消關閉內建螢幕。"),
+        ["内建屏关闭失败"] = ("Failed to turn off built-in display", "内蔵ディスプレイをオフにできませんでした", "內建螢幕關閉失敗"),
+        ["未找到 island-hotkey（随包工具缺失）"] = ("island-hotkey not found (bundled helper missing)", "island-hotkey が見つかりません（同梱ツール欠落）", "未找到 island-hotkey（隨包工具缺失）"),
+        ["探针启动失败"] = ("Helper failed to start", "ヘルパーの起動に失敗しました", "探針啟動失敗"),
+        ["快捷键注册失败"] = ("Failed to register global hotkeys", "ショートカット登録に失敗しました", "快速鍵註冊失敗"),
+        ["全范围 0–100"] = ("Full 0–100", "全範囲 0–100", "全範圍 0–100"),
+        ["窄范围 20–80"] = ("Narrow 20–80", "狭域 20–80", "窄範圍 20–80"),
+        ["较高"] = ("Elevated", "やや高め", "較高"),
+        ["过高"] = ("Critical", "高温", "過高"),
+        ["系统媒体控制"] = ("System Media Control", "システムメディア制御", "系統媒體控制"),
+        ["打开 Apple Music / Spotify / 浏览器播放音频后自动同步"] = ("Open Apple Music, Spotify, or a browser to sync playback automatically", "Apple Music / Spotify / ブラウザで再生すると自動で連動します", "開啟 Apple Music / Spotify / 瀏覽器播放音訊後自動同步"),
+        ["未检测到屏幕控制通道（随包工具缺失或非 Apple Silicon）"] = ("No display control channel detected (helper missing or non-Apple Silicon)", "ディスプレイ制御チャンネル未検出（ツール欠落または非 Apple Silicon）", "未偵測到螢幕控制通道（隨包工具缺失或非 Apple Silicon）"),
+        ["不支持"] = ("Unsupported", "非対応", "不支援"),
+        ["内建屏（已关闭）"] = ("Built-in Display (Off)", "内蔵ディスプレイ（オフ）", "內建螢幕（已關閉）"),
+        ["已保持关闭 · 退出或拔掉外接屏会自动恢复"] = ("Kept off · Auto-restores on quit or when external display is unplugged", "オフを維持 · 終了または外部画面切断で自動復帰", "已保持關閉 · 結束或拔除外接螢幕會自動恢復"),
+        ["关闭内置屏幕后，键盘和触控板仍可使用。"] = ("Keyboard and trackpad remain active while the built-in display is off.", "内蔵画面をオフにしてもキーボードとトラックパッドは使えます。", "關閉內建螢幕後，鍵盤與觸控板仍可使用。"),
+        ["内置显示器 · 系统调光"] = ("Built-in Display · System Dimming", "内蔵ディスプレイ · システム調光", "內建顯示器 · 系統調光"),
+        ["外接显示器 · 硬件调光"] = ("External Display · Hardware Dimming", "外部ディスプレイ · ハードウェア調光", "外接顯示器 · 硬體調光"),
+        ["色温"] = ("Color Temp", "色温度", "色溫"),
+        ["自动色温"] = ("Auto Temp", "自動色温度", "自動色溫"),
+        ["红"] = ("R", "赤", "紅"),
+        ["绿"] = ("G", "緑", "綠"),
+        ["蓝"] = ("B", "青", "藍"),
+        ["写入已暂停：显示器未确认目标值 · 检查连接线与 DDC/CI"] = ("Write paused: display did not confirm target · Check cable & DDC/CI", "書込一時停止：目標値未確認 · ケーブルと DDC/CI を確認", "寫入已暫停：顯示器未確認目標值 · 檢查連接線與 DDC/CI"),
+        ["正在读取…"] = ("Reading…", "読み取り中…", "正在讀取…"),
+        ["允许重试"] = ("Allow Retry", "再試行を許可", "允許重試"),
+        ["恢复预设"] = ("Restore Preset", "プリセット適用", "恢復預設"),
+        ["预设"] = ("Preset", "プリセット", "預設"),
+        ["保存当前为预设"] = ("Save Current as Preset", "現在値をプリセット保存", "儲存目前為預設"),
+        ["保存亮度 / 对比度 / 音量的当前设备值"] = ("Save current brightness, contrast, and volume levels", "現在の輝度・コントラスト・音量を保存", "儲存亮度 / 對比度 / 音量的目前裝置值"),
+        ["亮度拖动即生效；对比度、音量同样即时生效。外接屏需在显示器菜单中开启 DDC/CI。"] = ("Brightness, contrast, and volume apply live. Enable DDC/CI in external monitor OSD.", "輝度・コントラスト・音量は即座に反映されます。外部モニターは OSD で DDC/CI を有効にしてください。", "亮度拖曳即生效；對比度、音量同樣即時生效。外接螢幕需在顯示器選單開啟 DDC/CI。"),
+        ["支持蓝牙鼠标 / 键盘 / 耳机 / 手柄及本机内置电池"] = ("Supports Bluetooth mice, keyboards, headsets, gamepads & internal battery", "Bluetooth マウス・キーボード・ヘッドセット・ゲームパッド・内蔵バッテリー対応", "支援藍牙滑鼠 / 鍵盤 / 耳機 / 手把及本機內建電池"),
+        ["内置"] = ("Built-in", "内蔵", "內建"),
+        ["耳机"] = ("Headset", "ヘッドセット", "耳機"),
+        ["用户"] = ("User", "ユーザー", "使用者"),
+        ["复制文字或拖入文件到灵动岛即可暂存"] = ("Copy text or drop files onto BrimPod to stage them here", "テキストをコピーするかファイルをドロップして一時保管", "複製文字或拖入檔案至靈動島即可暫存"),
+        ["工作"] = ("Work", "仕事", "工作"),
+        ["导出全部"] = ("Export All", "すべて書き出す", "匯出全部"),
+        ["这个分类下暂无记录"] = ("No items in this category", "このカテゴリに履歴はありません", "此分類下暫無記錄"),
+        ["磁盘"] = ("Disk", "ディスク", "磁碟"),
+        ["未采集（仅监控页读取）"] = ("Idle (sampled on Monitor tab)", "未計測（モニタータブのみ）", "未採集（僅監控頁讀取）"),
+        ["暂无高占用应用"] = ("No high-usage apps", "高負荷アプリなし", "暫無高使用率應用"),
+        ["尚未读取"] = ("Not sampled yet", "未取得", "尚未讀取"),
+        ["首个采样周期"] = ("Initial sample", "初回サンプリング", "首次取樣週期"),
+        ["无内置电池"] = ("No internal battery", "内蔵バッテリーなし", "無內建電池"),
+        ["读数正常"] = ("Readings normal", "計測正常", "讀數正常"),
+        ["已切回显示器标准白点（自动色温）"] = ("Switched back to standard white point (Auto Temp)", "標準ホワイトポイント（自動色温度）に戻しました", "已切回顯示器標準白點（自動色溫）"),
+        ["切回标准白点失败，请检查显示器的 DDC/CI 设置"] = ("Failed to reset white point. Check monitor DDC/CI settings.", "標準ホワイトポイントへの切替に失敗。モニターの DDC/CI 設定を確認してください。", "切回標準白點失敗，請檢查顯示器的 DDC/CI 設定"),
+        ["已切到「用户」色温（可用下方 RGB 手动微调）"] = ("Switched to 'User' color temp (adjust RGB sliders below)", "「ユーザー」色温度に切替（下の RGB で調整可能）", "已切至「使用者」色溫（可用下方 RGB 手動微調）"),
+        ["正在重置颜色…"] = ("Resetting colors…", "色をリセット中…", "正在重設顏色…"),
+        ["展开/隐藏面板"] = ("Expand / Hide Panel", "パネルを展開 / 非表示", "展開/隱藏面板"),
+        ["切换收起样式"] = ("Switch Capsule View", "カプセル表示を切替", "切換收起樣式"),
+        ["切换展开页"] = ("Switch Expanded Tab", "展開タブを切替", "切換展開頁"),
+        ["正在检测屏幕（或打开一次屏幕页）…"] = ("Detecting displays (or open the Displays tab once)…", "ディスプレイ検出中（またはディスプレイタブを開いてください）…", "正在偵測螢幕（或開啟一次螢幕頁）…"),
+        ["此项写入已暂停，请到屏幕页点\"允许重试\""] = ("Write paused; open Displays tab and click 'Allow Retry'", "書込一時停止中。ディスプレイタブで「再試行を許可」をクリックしてください", "此項寫入已暫停，請至螢幕頁點「允許重試」"),
+        ["亮度已调整并读取确认"] = ("Brightness applied and verified", "輝度を適用し確認しました", "亮度已調整並讀取確認"),
+        ["写入已暂停：显示器未确认目标值"] = ("Write paused: display did not confirm target value", "書込一時停止：目標値が未確認", "寫入已暫停：顯示器未確認目標值"),
+        ["此项写入已暂停"] = ("Write paused for this control", "この項目の書き込みは一時停止中", "此項寫入已暫停"),
+        ["写入失败："] = ("Write failed: ", "書き込み失敗：", "寫入失敗："),
+        ["请检查连接后重试"] = ("Check connection and retry", "接続を確認して再試行してください", "請檢查連線後重試"),
+        ["写入已暂停 · 到屏幕页点\"允许重试\""] = ("Write paused · Click 'Allow Retry' in Displays tab", "書込一時停止 · ディスプレイタブで「再試行を許可」", "寫入已暫停 · 至螢幕頁點「允許重試」"),
+        ["已取消静音"] = ("Unmuted", "ミュート解除済み", "已取消靜音"),
+        ["静音失败，请检查显示器设置"] = ("Mute failed; check monitor settings", "ミュート切替に失敗。モニター設定を確認してください", "靜音失敗，請檢查顯示器設定"),
+        ["全范围 0-100"] = ("Full 0-100", "全範囲 0-100", "全範圍 0-100"),
+        ["护眼 10-90"] = ("Eye-Care 10-90", "アイケア 10-90", "護眼 10-90"),
+        ["窄范围 20-80"] = ("Narrow 20-80", "狭域 20-80", "窄範圍 20-80"),
+        ["当前亮度 "] = ("Brightness ", "現在の輝度 ", "目前亮度 "),
+        ["读取中"] = ("Loading", "読込中", "讀取中"),
+        ["亮度已实时调整并读取确认"] = ("Brightness updated and verified", "輝度をリアルタイム適用し確認しました", "亮度已即時調整並讀取確認"),
+        ["已应用并读取确认"] = ("Applied and verified", "適用して確認しました", "已套用並讀取確認"),
+        ["自动跟随设置失败，请重试"] = ("Failed to update auto-follow; please retry", "自動追従の設定に失敗しました。再試行してください", "自動跟隨設定失敗，請重試"),
+        ["已允许再次尝试写入，请调整目标值。"] = ("Retry enabled — adjust target value to apply.", "再試行を許可しました。目標値を調整してください。", "已允許再次嘗試寫入，請調整目標值。"),
+        ["静音已应用并读取确认"] = ("Mute applied and verified", "ミュートを適用し確認しました", "靜音已套用並讀取確認"),
+        ["静音写入未确认"] = ("Mute change unconfirmed", "ミュート変更が未確認", "靜音寫入未確認"),
+        ["静音写入失败"] = ("Failed to write mute state", "ミュート書き込み失敗", "靜音寫入失敗"),
+        ["预设保存失败，请重试"] = ("Failed to save preset; please retry", "プリセットの保存に失敗しました。再試行してください", "預設儲存失敗，請重試"),
+        ["预设恢复失败，请重试"] = ("Failed to restore preset; please retry", "プリセットの復元に失敗しました。再試行してください", "預設恢復失敗，請重試"),
+        ["亮度调节完成后才能保存预设。"] = ("Wait for brightness adjustment to finish before saving preset.", "輝度調整が完了してからプリセットを保存してください。", "亮度調整完成後才能儲存預設。"),
+        ["当前设备值已保存为此显示器的预设。"] = ("Current values saved as preset for this display.", "現在の設定値をこのディスプレイのプリセットとして保存しました。", "目前裝置值已儲存為此顯示器的預設。"),
+        ["预设保存失败。"] = ("Failed to save preset.", "プリセットの保存に失敗しました。", "預設儲存失敗。"),
+        ["预设的可用项目与当前设置一致；不可用或暂停的项目已跳过。"] = ("Available preset items already match; unavailable or paused items were skipped.", "有効なプリセット項目は現在値と一致しています（非対応・一時停止項目はスキップ）。", "預設的可用項目與目前設定一致；不可用或暫停的項目已略過。"),
+        ["预设已恢复并读取确认"] = ("Preset restored and verified", "プリセットを復元し確認しました", "預設已恢復並讀取確認"),
+        ["内建屏开关操作失败："] = ("Built-in display toggle failed: ", "内蔵ディスプレイ切替失敗：", "內建螢幕切換操作失敗："),
+        ["关闭失败："] = ("Turn-off failed: ", "オフに失敗：", "關閉失敗："),
+        ["文件夹"] = ("Folder", "フォルダ", "資料夾"),
+        ["温度探针缺失（island-thermal）"] = ("Thermal probe missing (island-thermal)", "温度プローブ未検出 (island-thermal)", "溫度探針缺失（island-thermal）"),
+        ["探针无输出"] = ("No probe output", "プローブ出力なし", "探針無輸出"),
+        ["输出无法解析"] = ("Unparseable probe output", "出力を解析できません", "輸出無法解析"),
+        ["无法启动子进程"] = ("Failed to start child process", "サブプロセスを起動できません", "無法啟動子行程"),
+        ["是"] = ("Yes", "はい", "是"),
+        ["否"] = ("No", "いいえ", "否"),
     };
 
     // ==================== 繁體中文术语优先替换 + 简繁字表兜底 ====================
