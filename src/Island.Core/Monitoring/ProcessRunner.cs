@@ -59,12 +59,12 @@ public static class ProcessRunner
         }
     }
 
-    public static string DecodeConsoleBytes(ReadOnlySpan<byte> bytes, bool useOemCodePage = false)
+    public static string DecodeConsoleBytes(ReadOnlySpan<byte> bytes, bool useOemCodePage = false, uint codePageOverride = 0)
     {
         if (bytes.IsEmpty) return "";
         if (!OperatingSystem.IsWindows()) return Encoding.UTF8.GetString(bytes);
 
-        uint cp = useOemCodePage ? 1u /* CP_OEMCP */ : 0u /* CP_ACP */;
+        uint cp = codePageOverride != 0 ? codePageOverride : (useOemCodePage ? 1u /* CP_OEMCP */ : 0u /* CP_ACP */);
         ref readonly byte srcRef = ref MemoryMarshal.GetReference(bytes);
         int chars = MultiByteToWideChar(cp, 0, in srcRef, bytes.Length, null, 0);
         if (chars <= 0) return Encoding.UTF8.GetString(bytes);
