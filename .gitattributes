@@ -5,6 +5,6 @@
 #   · .ps1 / .cs 等不写在这里 —— 保持仓库现状（索引 LF），避免一次全仓重新规范化。
 *.sh text eol=lf
 
-# GitHub Linguist 语言识别修正：tools/ 下的 macOS 原生探针源码为 Objective-C（避免 .m 被误判为 Wolfram Language）
-tools/**/*.m linguist-language=Objective-C
-tools/**/*.h linguist-language=Objective-C
+# GitHub Linguist 语言识别修正：仓库内全部 .m / .h 均为 macOS 原生 Objective-C 探针（不用带斜杠的 **，兼容 GitHub libgit2 fnmatch）
+*.m linguist-language=Objective-C
+*.h linguist-language=Objective-C
