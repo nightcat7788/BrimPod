@@ -91,6 +91,7 @@ public partial class ExpandedPanel : UserControl
     public event Action? CloseRequested;
     public event Action? SettingsRequested;
     public event Action? AiQuotaSettingsRequested;
+    public event Action? HeaderDragStarted;
     public event Action<int>? PageSelected;
     public event Action<string>? DisplayPreferencesChanged;
 
@@ -247,6 +248,23 @@ public partial class ExpandedPanel : UserControl
     private void OnSettings(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
 
     public void CycleNextPage() => SelectPage((CurrentPageIndex + 1) % _pages.Length);
+
+    /// <summary>在顶部导航栏空白区（避开按钮与页签滑轨）按下左键时请求整窗拖动。</summary>
+    private void OnTopBarMouseLeftDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 1) return;
+        DependencyObject? cur = e.OriginalSource as DependencyObject;
+        while (cur is not null && !ReferenceEquals(cur, sender))
+        {
+            if (cur is ButtonBase || ReferenceEquals(cur, tabRailBorder))
+                return;
+            cur = cur is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(cur)
+                : LogicalTreeHelper.GetParent(cur);
+        }
+        HeaderDragStarted?.Invoke();
+        e.Handled = true;
+    }
 
     /// <summary>在顶部导航栏滚动滚轮快速切换 6 个页签（不干扰页面内部列表滚动）。</summary>
     private void OnTabBarWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)

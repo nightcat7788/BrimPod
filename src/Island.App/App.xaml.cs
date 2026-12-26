@@ -410,6 +410,17 @@ public partial class App : Application
         decorMenu.Items.Add(heroItem);
         menu.Items.Add(decorMenu);
 
+        // 位置锁定与一键重置
+        var lockPosItem = new System.Windows.Controls.MenuItem { Header = "锁定当前位置" };
+        lockPosItem.Click += (_, _) =>
+        {
+            bool next = !_settings.PositionLocked;
+            if (_island is not null) _island.SetPositionLocked(next);
+            else { _settings.PositionLocked = next; _settings.RequestSave(); }
+        };
+        menu.Items.Add(lockPosItem);
+        menu.Items.Add(MenuItem("重置位置（顶部居中）", (_, _) => _island?.ResetPositionToTopCenter()));
+
         // 工具：剪贴板/文件中转
         var tools = new System.Windows.Controls.MenuItem { Header = "工具" };
         tools.Items.Add(MenuItem("清空文件中转列表", (_, _) =>
@@ -455,6 +466,7 @@ public partial class App : Application
             notchItem.IsChecked = _settings.DecorNotch;
             lettersItem.IsChecked = _settings.DecorLetters;
             heroItem.IsChecked = _settings.ComboNumericHero;
+            lockPosItem.IsChecked = _settings.PositionLocked;
             string curLang = Island.Core.Monitoring.I18n.NormalizeSettingCode(_settings.Language);
             foreach (var (code, li) in langEntries)
             {
@@ -475,6 +487,8 @@ public partial class App : Application
             SetTheme = SetTheme,
             SetLanguage = SetAppLanguage,
             SetEdge = SetEdge,
+            SetPositionLocked = on => _island?.SetPositionLocked(on),
+            ResetPosition = () => _island?.ResetPositionToTopCenter(),
             SetExpandMode = m => _island?.SetExpandMode(m),
             SetCompactView = v => _island?.SetCompactView(v),
             SetPetStyle = s => _island?.SetPetStyle(s),

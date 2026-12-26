@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.6.1** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.6.2** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,13 +33,13 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.6.1（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.1>
+**最新版本 v1.6.2（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.2>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.6.1.exe` | Windows (x64) | 官方自包含单文件安装包（约 60 MB；默认装入 `Program Files`、配置免 UAC 管理员自启，覆盖升级自动清理旧版散落 DLL） |
-| `BrimPod-1.6.1-portable.zip` | Windows (x64) | 精简自包含便携版（约 60 MB，解压仅 7 个文件；放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持免 UAC 管理员自启） |
-| `BrimPod-1.6.1-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.2.exe` | Windows (x64) | 官方自包含单文件安装包（约 60 MB；默认装入 `Program Files`、配置免 UAC 管理员自启，覆盖升级自动清理旧版散落 DLL） |
+| `BrimPod-1.6.2-portable.zip` | Windows (x64) | 精简自包含便携版（约 60 MB，解压仅 7 个文件；放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持免 UAC 管理员自启） |
+| `BrimPod-1.6.2-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
@@ -50,6 +50,9 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 核心特性
+
+- **全屏自由拖动定位、24px 边缘智能磁吸与智能内向展开（Windows & macOS）**：
+  - 收起态直接按住鼠标左键（或展开态按住顶栏空白区）即可在多显示器任意位置自由拖放悬浮，靠近屏幕四边 `24px` 内或 Windows 任务栏空隙时自动磁吸对齐；位于上半屏自动向下展开、下半屏自动向上展开永不出屏，右键菜单与设置中心支持一键「锁定当前位置」防误碰与「重置位置（顶部居中）」。
 
 - **双端网络流量统计（历史趋势 + 网卡分项 + 应用流量榜）**：
   - 点击监控页流量盒（`统计 ›`）或网速区即可下钻进入二级 Bento 统计视图（支持 `Esc` / 侧键一键返回与两步防误触清零）：提供 **今日 / 近 7 日 / 近 30 日** 每日上下行双色柱状趋势图（悬停查看单日明细）、Wi-Fi / 有线物理网卡分项占比、会话累计与今日峰值网速，以及按需采样的 **`实时 | 累计` 应用流量榜**（收起态 `0%` 额外开销；Windows 基于原生 `iphlpapi` EStats / 非管理员自动回退活跃连接数，macOS 基于 `nettop` 差分）。

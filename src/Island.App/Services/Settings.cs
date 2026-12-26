@@ -13,8 +13,16 @@ public sealed class Settings : IDisposable
 {
     public string Theme { get; set; } = "Dark";       // Dark / Light / Auto / 预设名
     public string Language { get; set; } = "auto";    // auto / zh-CN / en / ja / zh-TW
-    public string Edge { get; set; } = "top";          // top/bottom/left/right
+    public string Edge { get; set; } = "top";          // top/bottom/left/right/free
     public double PosAlongEdge { get; set; } = 0.5;    // 0..1
+    /// <summary>自由悬浮模式下胶囊中心 X 相对目标显示器工作区的归一化比例（0..1）。</summary>
+    public double FreePosX { get; set; } = 0.5;
+    /// <summary>自由悬浮模式下胶囊中心 Y 相对目标显示器工作区的归一化比例（0..1）。</summary>
+    public double FreePosY { get; set; } = 0.08;
+    /// <summary>锁定胶囊位置：开启后禁止左键/右键/顶栏拖动移位，单击、悬停与右键菜单照常。</summary>
+    public bool PositionLocked { get; set; } = false;
+    /// <summary>目标显示器矩形指纹（"x,y,w,h"），跨重启恢复所在显示器；留空或屏幕已拔出时回退主屏。</summary>
+    public string TargetScreenBounds { get; set; } = "";
     public string ExpandMode { get; set; } = "hover";  // hover / always / never
     public string CompactView { get; set; } = "combo"; // 默认信息胶囊（与 Mac 实机截图一致）；combo / clock / dash / media / pet / monitor / devices / clipboard / window
     public bool CompactViewPinned { get; set; } = false;
@@ -136,7 +144,7 @@ public sealed class Settings : IDisposable
 
     public static readonly string[] ClipboardHistoryRetentionValues = { "session", "1d", "7d", "30d" };
 
-    public static readonly string[] EdgeValues = { "top", "bottom", "left", "right" };
+    public static readonly string[] EdgeValues = { "top", "bottom", "left", "right", "free" };
     public static readonly string[] ExpandModeValues = { "hover", "always", "never" };
     public static readonly string[] CompactViewValues =
         { "clock", "combo", "dash", "ai", "media", "pet", "monitor", "devices", "clipboard", "window" };
@@ -156,6 +164,11 @@ public sealed class Settings : IDisposable
         InfoPhaseSeconds = Math.Clamp(InfoPhaseSeconds, 3, 300);
         if (double.IsNaN(PosAlongEdge) || double.IsInfinity(PosAlongEdge)) PosAlongEdge = 0.5;
         else PosAlongEdge = Math.Clamp(PosAlongEdge, 0.0, 1.0);
+        if (double.IsNaN(FreePosX) || double.IsInfinity(FreePosX)) FreePosX = 0.5;
+        else FreePosX = Math.Clamp(FreePosX, 0.0, 1.0);
+        if (double.IsNaN(FreePosY) || double.IsInfinity(FreePosY)) FreePosY = 0.08;
+        else FreePosY = Math.Clamp(FreePosY, 0.0, 1.0);
+        TargetScreenBounds ??= "";
         if (!EdgeValues.Contains(Edge)) Edge = "top";
         if (!ExpandModeValues.Contains(ExpandMode)) ExpandMode = "hover";
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
@@ -290,6 +303,10 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(Language), out string lang)) Language = Island.Core.Monitoring.I18n.NormalizeSettingCode(lang);
         if (TryReadField(root, nameof(Edge), out string edge) && EdgeValues.Contains(edge)) Edge = edge;
         if (TryReadField(root, nameof(PosAlongEdge), out double pos)) PosAlongEdge = pos;
+        if (TryReadField(root, nameof(FreePosX), out double freePosX)) FreePosX = freePosX;
+        if (TryReadField(root, nameof(FreePosY), out double freePosY)) FreePosY = freePosY;
+        if (TryReadField(root, nameof(PositionLocked), out bool positionLocked)) PositionLocked = positionLocked;
+        if (TryReadField(root, nameof(TargetScreenBounds), out string targetScreenBounds)) TargetScreenBounds = targetScreenBounds;
         if (TryReadField(root, nameof(ExpandMode), out string expandMode) && ExpandModeValues.Contains(expandMode)) ExpandMode = expandMode;
         if (TryReadField(root, nameof(CompactView), out string compactView) && CompactViewValues.Contains(compactView)) CompactView = compactView;
         if (TryReadField(root, nameof(CompactViewPinned), out bool cvPinned)) CompactViewPinned = cvPinned;

@@ -172,14 +172,23 @@ public static class MotionCoupling
 /// <summary>拖动释放后的停靠结果。</summary>
 public readonly record struct DockSnapPlacement(string Edge, double PosAlongEdge);
 
+/// <summary>自由拖动或边缘磁吸释放后的停靠结果。</summary>
+public readonly record struct FreeDropPlacement(
+    string Edge, double PosAlongEdge, double FreePosX, double FreePosY);
+
+/// <summary>自由悬浮模式下的本体矩形与展开方向。</summary>
+public readonly record struct FreeBodyLayout(
+    double Left, double Top, double Width, double Height, bool ExpandsUpward);
+
 /// <summary>
-/// 整条胶囊拖动的共享纯策略：4 DIP 欧氏起拖、最近工作区边缘吸附、沿边位置归一化。
+/// 整条胶囊拖动的共享纯策略：4 DIP 欧氏起拖、24 DIP 外边缘磁吸、自由悬浮归一化与智能内向展开。
 /// 输入事件、指针捕获与渲染仍由各平台宿主负责。
 /// </summary>
 public static class DockDragPolicy
 {
     public const double StartDistanceDip = 4.0;
     public const double PickupScale = 1.04;
+    public const double EdgeSnapDistanceDip = 24.0;
 
     public static double Distance(double startX, double startY, double currentX, double currentY)
     {
@@ -226,27 +235,211 @@ public static class DockDragPolicy
         double marginX = 0, double marginY = 0)
     {
         if (!double.IsFinite(centerX) || !double.IsFinite(centerY)
-            || !double.IsFinite(workLeft) || !double.IsFinite(workTop)
-            || !double.IsFinite(workWidth) || !double.IsFinite(workHeight)
-            || workWidth <= 0 || workHeight <= 0)
+            || !IsValidWorkArea(workLeft, workTop, workWidth, workHeight))
             return new DockSnapPlacement("top", 0.5);
 
         double x = Math.Clamp(centerX, workLeft, workLeft + workWidth);
         double y = Math.Clamp(centerY, workTop, workTop + workHeight);
-        string edge = "top";
-        double best = y - workTop;
-        double right = workLeft + workWidth - x;
-        if (right < best) { best = right; edge = "right"; }
-        double bottom = workTop + workHeight - y;
-        if (bottom < best) { best = bottom; edge = "bottom"; }
-        double left = x - workLeft;
-        if (left < best) edge = "left";
+        var (edge, _) = PickNearestEdge(
+            y - workTop,
+            workLeft + workWidth - x,
+            workTop + workHeight - y,
+            x - workLeft);
+        double pos = ComputePosAlongEdge(edge, x, y, workLeft, workTop, workWidth, workHeight, marginX, marginY);
+        return new DockSnapPlacement(edge, pos);
+    }
 
-        double mx = double.IsFinite(marginX) ? Math.Clamp(marginX, 0, workWidth / 2) : 0;
-        double my = double.IsFinite(marginY) ? Math.Clamp(marginY, 0, workHeight / 2) : 0;
+    /// <summary>
+    /// 自由拖动释放决策：按本体四条外边缘到工作区四边距离判定 24 DIP 磁吸（越过边界的负距离同样触发磁吸）；
+    /// 命中边缘时返回对应边与留白后的沿边比例（同时计算合理归一化自由坐标），否则返回 Edge="free" 及夹紧后的归一化坐标。
+    /// </summary>
+    public static FreeDropPlacement ResolveDropPlacement(
+        double centerX, double centerY, double bodyW, double bodyH,
+        double workLeft, double workTop, double workWidth, double workHeight,
+        double snapDistanceDip = EdgeSnapDistanceDip, double padDip = 6.0)
+    {
+        if (!double.IsFinite(centerX) || !double.IsFinite(centerY)
+            || !IsValidWorkArea(workLeft, workTop, workWidth, workHeight))
+            return new FreeDropPlacement("top", 0.5, 0.5, 0.08);
+
+        double bw = SanitizeNonNegative(bodyW);
+        double bh = SanitizeNonNegative(bodyH);
+        double pad = SanitizeNonNegative(padDip);
+        double snap = double.IsFinite(snapDistanceDip) ? Math.Max(0.0, snapDistanceDip) : EdgeSnapDistanceDip;
+
+        double distTop = (centerY - bh * 0.5) - workTop;
+        double distRight = (workLeft + workWidth) - (centerX + bw * 0.5);
+        double distBottom = (workTop + workHeight) - (centerY + bh * 0.5);
+        double distLeft = (centerX - bw * 0.5) - workLeft;
+
+        var (edge, minDist) = PickNearestEdge(distTop, distRight, distBottom, distLeft);
+        double marginX = bw * 0.5 + pad;
+        double marginY = bh * 0.5 + pad;
+        var (freeX, freeY) = NormalizeFreeCenter(
+            centerX, centerY, marginX, marginY, workLeft, workTop, workWidth, workHeight);
+
+        if (minDist <= snap)
+        {
+            double pos = ComputePosAlongEdge(
+                edge, centerX, centerY, workLeft, workTop, workWidth, workHeight, marginX, marginY);
+            return new FreeDropPlacement(edge, pos, freeX, freeY);
+        }
+
+        return new FreeDropPlacement("free", Math.Clamp(freeX, 0.02, 0.98), freeX, freeY);
+    }
+
+    /// <summary>
+    /// 展开态顶栏拖放释放决策：按展开面板四条外边缘判断 24 DIP 边缘磁吸；
+    /// 未磁吸时根据展开面板中心在工作区上半区（顶边锚定）或下半区（底边锚定）反推紧凑胶囊自由锚点，
+    /// 使随后调用 ComputeFreeBodyBounds 还原出的展开面板坐标与松手落点零跳变对齐。
+    /// </summary>
+    public static FreeDropPlacement ResolveExpandedDropPlacement(
+        double expandedLeft, double expandedTop, double expandedW, double expandedH,
+        double compactW, double compactRefH,
+        double workLeft, double workTop, double workWidth, double workHeight,
+        double snapDistanceDip = EdgeSnapDistanceDip, double padDip = 6.0)
+    {
+        if (!double.IsFinite(expandedLeft) || !double.IsFinite(expandedTop)
+            || !double.IsFinite(expandedW) || !double.IsFinite(expandedH)
+            || !IsValidWorkArea(workLeft, workTop, workWidth, workHeight))
+            return new FreeDropPlacement("top", 0.5, 0.5, 0.08);
+
+        double ew = Math.Max(0.0, expandedW);
+        double eh = Math.Max(0.0, expandedH);
+        double cw = double.IsFinite(compactW) && compactW > 0 ? compactW : ew;
+        double refH = double.IsFinite(compactRefH) && compactRefH > 0 ? compactRefH : eh;
+        double pad = SanitizeNonNegative(padDip);
+        double snap = double.IsFinite(snapDistanceDip) ? Math.Max(0.0, snapDistanceDip) : EdgeSnapDistanceDip;
+
+        double distTop = expandedTop - workTop;
+        double distRight = (workLeft + workWidth) - (expandedLeft + ew);
+        double distBottom = (workTop + workHeight) - (expandedTop + eh);
+        double distLeft = expandedLeft - workLeft;
+
+        var (edge, minDist) = PickNearestEdge(distTop, distRight, distBottom, distLeft);
+        double compactMarginX = cw * 0.5 + pad;
+        double compactMarginY = refH * 0.5 + pad;
+
+        double clampedExpLeft = ClampSpanOrigin(expandedLeft, ew, workLeft, workWidth, pad);
+        double clampedExpTop = ClampSpanOrigin(expandedTop, eh, workTop, workHeight, pad);
+        double expandedCenterX = expandedLeft + ew * 0.5;
+        double expandedCenterY = expandedTop + eh * 0.5;
+        bool upperHalf = (clampedExpTop + eh * 0.5) <= workTop + workHeight * 0.5;
+        double compactCenterX = clampedExpLeft + ew * 0.5;
+        double compactCenterY = upperHalf
+            ? clampedExpTop + refH * 0.5
+            : clampedExpTop + eh - refH * 0.5;
+
+        var (freeX, freeY) = NormalizeFreeCenter(
+            compactCenterX, compactCenterY, compactMarginX, compactMarginY,
+            workLeft, workTop, workWidth, workHeight);
+
+        if (minDist <= snap)
+        {
+            double pos = ComputePosAlongEdge(
+                edge, expandedCenterX, expandedCenterY,
+                workLeft, workTop, workWidth, workHeight,
+                compactMarginX, compactMarginY);
+            return new FreeDropPlacement(edge, pos, freeX, freeY);
+        }
+
+        return new FreeDropPlacement("free", Math.Clamp(freeX, 0.02, 0.98), freeX, freeY);
+    }
+
+    /// <summary>
+    /// 自由悬浮模式布局与智能内向展开计算：
+    /// 上半屏（anchorY &lt;= workTop + workHeight * 0.5）锁定紧凑顶边向下展开；
+    /// 下半屏（anchorY &gt; workTop + workHeight * 0.5）锁定紧凑底边向上展开；
+    /// 最终 Left / Top 严格夹紧在工作区安全留白内，任何尺寸均不出屏，且 bodyH == compactRefH 时中心精确对齐 (anchorX, anchorY)。
+    /// </summary>
+    public static FreeBodyLayout ComputeFreeBodyBounds(
+        double freePosX, double freePosY,
+        double bodyW, double bodyH, double compactRefH,
+        double workLeft, double workTop, double workWidth, double workHeight,
+        double padDip = 6.0)
+    {
+        double bw = SanitizeNonNegative(bodyW);
+        double bh = SanitizeNonNegative(bodyH);
+        if (!IsValidWorkArea(workLeft, workTop, workWidth, workHeight))
+        {
+            double fallbackLeft = double.IsFinite(workLeft) ? workLeft : 0.0;
+            double fallbackTop = double.IsFinite(workTop) ? workTop : 0.0;
+            return new FreeBodyLayout(fallbackLeft, fallbackTop, bw, bh, false);
+        }
+
+        double fx = double.IsFinite(freePosX) ? Math.Clamp(freePosX, 0.0, 1.0) : 0.5;
+        double fy = double.IsFinite(freePosY) ? Math.Clamp(freePosY, 0.0, 1.0) : 0.08;
+        double refH = double.IsFinite(compactRefH) && compactRefH > 0 ? compactRefH : bh;
+        double pad = SanitizeNonNegative(padDip);
+
+        double anchorX = workLeft + fx * workWidth;
+        double anchorY = workTop + fy * workHeight;
+        bool expandsUpward = fy > 0.5;
+
+        double rawLeft = anchorX - bw * 0.5;
+        double rawTop = expandsUpward
+            ? (anchorY + refH * 0.5) - bh
+            : anchorY - refH * 0.5;
+
+        double left = ClampSpanOrigin(rawLeft, bw, workLeft, workWidth, pad);
+        double top = ClampSpanOrigin(rawTop, bh, workTop, workHeight, pad);
+        return new FreeBodyLayout(left, top, bw, bh, expandsUpward);
+    }
+
+    private static bool IsValidWorkArea(double workLeft, double workTop, double workWidth, double workHeight)
+        => double.IsFinite(workLeft) && double.IsFinite(workTop)
+           && double.IsFinite(workWidth) && double.IsFinite(workHeight)
+           && workWidth > 0 && workHeight > 0;
+
+    private static double SanitizeNonNegative(double value)
+        => double.IsFinite(value) ? Math.Max(0.0, value) : 0.0;
+
+    private static (string Edge, double MinDist) PickNearestEdge(
+        double distTop, double distRight, double distBottom, double distLeft)
+    {
+        string edge = "top";
+        double best = distTop;
+        if (distRight < best) { best = distRight; edge = "right"; }
+        if (distBottom < best) { best = distBottom; edge = "bottom"; }
+        if (distLeft < best) { best = distLeft; edge = "left"; }
+        return (edge, best);
+    }
+
+    private static double ComputePosAlongEdge(
+        string edge, double centerX, double centerY,
+        double workLeft, double workTop, double workWidth, double workHeight,
+        double marginX, double marginY)
+    {
+        double x = Math.Clamp(centerX, workLeft, workLeft + workWidth);
+        double y = Math.Clamp(centerY, workTop, workTop + workHeight);
+        double mx = double.IsFinite(marginX) ? Math.Clamp(marginX, 0, workWidth * 0.5) : 0;
+        double my = double.IsFinite(marginY) ? Math.Clamp(marginY, 0, workHeight * 0.5) : 0;
         double t = edge is "left" or "right"
             ? (Math.Clamp(y, workTop + my, workTop + workHeight - my) - workTop) / workHeight
             : (Math.Clamp(x, workLeft + mx, workLeft + workWidth - mx) - workLeft) / workWidth;
-        return new DockSnapPlacement(edge, Math.Clamp(t, 0.02, 0.98));
+        return Math.Clamp(t, 0.02, 0.98);
+    }
+
+    private static (double FreeX, double FreeY) NormalizeFreeCenter(
+        double centerX, double centerY, double marginX, double marginY,
+        double workLeft, double workTop, double workWidth, double workHeight)
+    {
+        double mx = Math.Clamp(marginX, 0.0, workWidth * 0.5);
+        double my = Math.Clamp(marginY, 0.0, workHeight * 0.5);
+        double cx = Math.Clamp(centerX, workLeft + mx, workLeft + workWidth - mx);
+        double cy = Math.Clamp(centerY, workTop + my, workTop + workHeight - my);
+        return (
+            Math.Clamp((cx - workLeft) / workWidth, 0.0, 1.0),
+            Math.Clamp((cy - workTop) / workHeight, 0.0, 1.0));
+    }
+
+    private static double ClampSpanOrigin(
+        double rawOrigin, double span, double workOrigin, double workSpan, double pad)
+    {
+        double min = workOrigin + pad;
+        double max = workOrigin + workSpan - span - pad;
+        return min <= max
+            ? Math.Clamp(rawOrigin, min, max)
+            : workOrigin + Math.Max(0.0, (workSpan - span) * 0.5);
     }
 }

@@ -314,15 +314,16 @@ public sealed class IslandWindow : Window
             bool over = _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             ArmHover(over, pos, e.KeyModifiers);
             var pointerProps = e.GetCurrentPoint(_canvas).Properties;
-            if (_capsuleDragging && !_expanded && (pointerProps.IsLeftButtonPressed || pointerProps.IsRightButtonPressed))
+            if (_capsuleDragging && (pointerProps.IsLeftButtonPressed || pointerProps.IsRightButtonPressed))
             {
                 // 指针相对窗口的位置（不是相对画布）：整条拖动只用「窗口位置 + 这个」来算
                 var windowPos = e.GetPosition(this);
-                if (TryStartDockMove(pos, windowPos))
+                if (_dockMoveCandidate || _dockMoving)
                 {
-                    MoveDockTo(windowPos);
+                    if (TryStartDockMove(pos, windowPos))
+                        MoveDockTo(windowPos);
                 }
-                else if (!_dockMoveCandidate)
+                else if (!_expanded)
                 {
                     double dx = pos.X - _capsuleDragStart.X;
                     if (Math.Abs(dx) >= 6) _capsuleDragged = true;
@@ -339,10 +340,10 @@ public sealed class IslandWindow : Window
             var bc = _canvas.BodyRect.Center;
             _canvas.LookPoint = new Point(pos.X - bc.X, pos.Y - bc.Y);
             // 悬停微长大 + 触觉反馈（NotchBar 同款）：指针进入胶囊附近即触发
-            bool near = !_expanded && _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
+            bool near = !_expanded && !_dockMoving && _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             _canvas.PointerNear = near;
             ApplyHoverGrow(near);
-            if (_expanded && _canvas.Page == "monitor")
+            if (_expanded && !_dockMoving && _canvas.Page == "monitor")
                 _canvas.HandleMonitorHover(pos);
             else
                 _canvas.ClearMonitorHover();
@@ -352,6 +353,18 @@ public sealed class IslandWindow : Window
         _canvas.PointerReleased += (_, e) =>
         {
             _canvas.EndScreenDrag();
+            if (_lockedRightClickPending)
+            {
+                _lockedRightClickPending = false;
+                if (e.InitialPressMouseButton == MouseButton.Right
+                    && !_expanded
+                    && _canvas.BodyRect.Contains(e.GetPosition(_canvas)))
+                {
+                    OpenSettingsWindow();
+                    e.Handled = true;
+                    return;
+                }
+            }
             if (_dockMoving)
             {
                 CompleteDockMove(e.GetPosition(this));
@@ -361,12 +374,31 @@ public sealed class IslandWindow : Window
             }
             if (_dockMoveCandidate)
             {
+                var relPos = e.GetPosition(_canvas);
+                bool inBody = _canvas.BodyRect.Contains(relPos);
                 bool openSettings = e.InitialPressMouseButton == MouseButton.Right
-                    && !_expanded
-                    && _canvas.BodyRect.Contains(e.GetPosition(_canvas));
+                    && !_expanded && inBody;
+                bool openExpanded = e.InitialPressMouseButton == MouseButton.Left
+                    && !e.KeyModifiers.HasFlag(KeyModifiers.Alt)
+                    && !_expanded && inBody;
+                bool closeNever = e.InitialPressMouseButton == MouseButton.Left
+                    && _dockMovingExpanded && _expanded
+                    && _expandMode == "never"
+                    && _canvas.IsExpandedHeaderBlankArea(relPos);
                 ResetCapsuleGesture();
                 e.Pointer.Capture(null);
                 if (openSettings) OpenSettingsWindow();
+                else if (openExpanded)
+                {
+                    ApplyPartUnderPointer(relPos);
+                    SetExpanded(true);
+                    _hoverTimer.Stop();
+                }
+                else if (closeNever)
+                {
+                    SetExpanded(false);
+                    _hoverTimer.Stop();
+                }
                 e.Handled = true;
                 return;
             }
@@ -404,7 +436,8 @@ public sealed class IslandWindow : Window
             ApplyHoverGrow(false);
             _canvas.EndScreenDrag();
             ResetMonitorInteraction();
-            if (_capsuleDragging && !_dockMoving)
+            _lockedRightClickPending = false;
+            if (_capsuleDragging && !_dockMoving && !_dockMoveCandidate)
             {
                 _capsuleDragging = false;
                 _capsuleDragged = false;
@@ -414,6 +447,7 @@ public sealed class IslandWindow : Window
         };
         _canvas.PointerCaptureLost += (_, _) =>
         {
+            _lockedRightClickPending = false;
             if (_dockMoving) CancelDockMove();
             else if (_capsuleDragging || _dockMoveCandidate) ResetCapsuleGesture();
         };
@@ -436,21 +470,40 @@ public sealed class IslandWindow : Window
                 e.Handled = true;
                 return;
             }
-            // 右键或 Alt+左键 = 移动整条胶囊；普通左键仍用于点击/滑动切视图。
-            bool dockGesture = props.IsRightButtonPressed
-                || (props.IsLeftButtonPressed && e.KeyModifiers.HasFlag(KeyModifiers.Alt));
-            if (dockGesture && !_expanded && _canvas.BodyRect.Contains(pos0))
+            // 收起态：未锁定时左键 / 右键 / Alt+左键均可移动整条胶囊（< 4 DIP 松手保持点击展开或打开设置）；
+            // 锁定时屏蔽拖动：右键松手仍打开设置，左键保持点击展开与横向轻扫切视图。
+            if (!_expanded && _canvas.BodyRect.Contains(pos0))
             {
-                _capsuleDragging = true;
-                _capsuleDragged = false;
-                _dockMoveCandidate = true;
-                _dockMoving = false;
-                _capsuleDragStart = pos0;
-                _hoverTimer.Stop();
-                _dockPointer = e.Pointer;
-                _dockPointer.Capture(_canvas);
-                e.Handled = true;
-                return;
+                if (props.IsRightButtonPressed)
+                {
+                    if (_settings.PositionLocked)
+                    {
+                        _lockedRightClickPending = true;
+                        e.Handled = true;
+                        return;
+                    }
+                    BeginDockMoveCandidate(pos0, e.Pointer, expanded: false);
+                    e.Handled = true;
+                    return;
+                }
+                if (props.IsLeftButtonPressed)
+                {
+                    if (_canvas.View == "pet") _canvas.Pet.React("surprise");
+                    if (!_settings.PositionLocked)
+                    {
+                        BeginDockMoveCandidate(pos0, e.Pointer, expanded: false);
+                        e.Handled = true;
+                        return;
+                    }
+                    _capsuleDragging = true;
+                    _capsuleDragged = false;
+                    _dockMoveCandidate = false;
+                    _dockMovingExpanded = false;
+                    _capsuleDragStart = pos0;
+                    _hoverTimer.Stop();
+                    e.Handled = true;
+                    return;
+                }
             }
             if (!props.IsLeftButtonPressed) return;
             if (_canvas.HandleTabClick(pos0))
@@ -464,17 +517,13 @@ public sealed class IslandWindow : Window
             if (_canvas.HandleScreenPress(pos0)) { e.Handled = true; return; }
             if (_canvas.HandleClipPress(pos0)) { e.Handled = true; return; }
 
-            // 点击胶囊本体：记录起点；若横向拖动 ≥ 44px 则橡皮筋切视图，若原地轻点则松手按指向展开
-            if (_canvas.BodyRect.Contains(pos0))
+            // 展开态顶栏空白区：未锁定时允许左键移动 >= 4 DIP 整窗拖动展开面板；
+            // 仅点击展开模式下原地轻点（< 4 DIP）或锁定状态下点击顶栏则收起面板。
+            if (_expanded && _canvas.BodyRect.Contains(pos0))
             {
-                if (!_expanded)
+                if (!_settings.PositionLocked && _canvas.IsExpandedHeaderBlankArea(pos0))
                 {
-                    if (_canvas.View == "pet") _canvas.Pet.React("surprise");
-                    _capsuleDragging = true;
-                    _capsuleDragged = false;
-                    _dockMoveCandidate = false;
-                    _capsuleDragStart = pos0;
-                    _hoverTimer.Stop();
+                    BeginDockMoveCandidate(pos0, e.Pointer, expanded: true);
                     e.Handled = true;
                     return;
                 }
@@ -993,6 +1042,19 @@ public sealed class IslandWindow : Window
         double bodyOffsetX = (WinW - bodyW) / 2;
         double bodyOffsetY = 0;   // 本体始终位于透明窗口顶部
 
+        if (_settings.Edge == "free")
+        {
+            double compactRefH = CompactViewHeight(_canvas.View);
+            var fb = DockDragPolicy.ComputeFreeBodyBounds(
+                _settings.FreePosX, _settings.FreePosY,
+                bodyW, bodyH, compactRefH,
+                work.X, work.Y, work.Width, work.Height,
+                padDip: 6.0);
+            return new PixelPoint(
+                (int)Math.Round(fb.Left - bodyOffsetX),
+                (int)Math.Round(fb.Top - bodyOffsetY));
+        }
+
         double centerX = left + (right - left) * t;
         double centerY = top + bodyH / 2;
         switch (_settings.Edge)
@@ -1014,7 +1076,7 @@ public sealed class IslandWindow : Window
 
     /// <summary>
     /// 按设置里的停靠边和沿边比例摆放窗口（透明窗口比本体大，按本体中心算，不能用窗口外框代替）。
-    /// 支持传入实时弹簧尺寸使底边/左右边在展开动画中平滑贴边，不会让展开面板伸出屏幕外。
+    /// 支持传入实时弹簧尺寸使底边/左右边/自由悬浮在展开动画中平滑内向展开，不会让展开面板伸出屏幕外。
     /// </summary>
     private void PositionTopCenter(double? liveBodyW = null, double? liveBodyH = null)
     {
@@ -1026,22 +1088,80 @@ public sealed class IslandWindow : Window
         if (Position != next) Position = next;
     }
 
-    /// <summary>胶囊该摆的那块屏：上次拖动停下的屏幕（显示器拔掉后作废），否则主屏。</summary>
+    private static string FormatScreenBounds(PixelRect bounds)
+        => FormattableString.Invariant($"{bounds.X},{bounds.Y},{bounds.Width},{bounds.Height}");
+
+    private static bool TryParseScreenBounds(string? spec, out PixelRect bounds)
+    {
+        bounds = default;
+        if (string.IsNullOrWhiteSpace(spec)) return false;
+        var parts = spec.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length != 4) return false;
+        if (!int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int x)
+            || !int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int y)
+            || !int.TryParse(parts[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int w)
+            || !int.TryParse(parts[3], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h)
+            || w <= 0 || h <= 0)
+            return false;
+        bounds = new PixelRect(x, y, w, h);
+        return true;
+    }
+
+    /// <summary>胶囊该摆的那块屏：优先内存已停靠屏，否则按 TargetScreenBounds 匹配重启前副屏（拔掉自动回落主屏）。</summary>
     private Screen? CurrentDockScreen()
     {
         if (_dockScreen is { } docked)
+        {
             foreach (var s in Screens.All)
                 if (s.Equals(docked)) return s;
+            _dockScreen = null;
+        }
+        if (TryParseScreenBounds(_settings.TargetScreenBounds, out var savedBounds))
+        {
+            foreach (var s in Screens.All)
+            {
+                if (s.Bounds == savedBounds)
+                {
+                    _dockScreen = s;
+                    return s;
+                }
+            }
+            var center = new PixelPoint(savedBounds.X + savedBounds.Width / 2, savedBounds.Y + savedBounds.Height / 2);
+            foreach (var s in Screens.All)
+            {
+                if (s.Bounds.Contains(center))
+                {
+                    _dockScreen = s;
+                    return s;
+                }
+            }
+        }
         return Screens.Primary;
     }
 
-    /// <summary>包含这个屏幕坐标（点）的屏幕；不在任何屏幕上时返回 null。</summary>
+    /// <summary>包含或最接近该屏幕坐标（点）的屏幕；无可用屏幕时返回 null。</summary>
     private Screen? ScreenAt(double x, double y)
     {
-        var point = new PixelPoint((int)x, (int)y);
+        if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
+        var point = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
         foreach (var s in Screens.All)
             if (s.Bounds.Contains(point)) return s;
-        return null;
+        Screen? nearest = null;
+        double bestDistSq = double.MaxValue;
+        foreach (var s in Screens.All)
+        {
+            var b = s.Bounds;
+            double cx = Math.Clamp(x, b.X, b.X + b.Width);
+            double cy = Math.Clamp(y, b.Y, b.Y + b.Height);
+            double dx = x - cx, dy = y - cy;
+            double d2 = dx * dx + dy * dy;
+            if (d2 < bestDistSq)
+            {
+                bestDistSq = d2;
+                nearest = s;
+            }
+        }
+        return nearest;
     }
 
     private bool _capsuleDragging;
@@ -1049,6 +1169,8 @@ public sealed class IslandWindow : Window
     private Point _capsuleDragStart;
     private bool _dockMoveCandidate;
     private bool _dockMoving;
+    private bool _dockMovingExpanded;
+    private bool _lockedRightClickPending;
     private Point _dockGrabOffset;            // 指针相对本体中心的偏移（逻辑像素）：松手时本体中心落在指针减去它的地方
     private Point _dockStartWindowPointer;    // 起拖那一刻指针相对窗口的位置
     private Screen? _dockScreen;              // 上次拖动停下的屏幕；null = 主屏
@@ -1057,6 +1179,19 @@ public sealed class IslandWindow : Window
     private long _lastPluginPollMs;
     private int _pluginPolling;
     private int _frameTier = -1;
+
+    private void BeginDockMoveCandidate(Point pos0, IPointer pointer, bool expanded)
+    {
+        _capsuleDragging = true;
+        _capsuleDragged = false;
+        _dockMoveCandidate = true;
+        _dockMoving = false;
+        _dockMovingExpanded = expanded;
+        _capsuleDragStart = pos0;
+        _hoverTimer.Stop();
+        _dockPointer = pointer;
+        _dockPointer.Capture(_canvas);
+    }
 
     private bool TryStartDockMove(Point pos, Point windowPos)
     {
@@ -1070,8 +1205,12 @@ public sealed class IslandWindow : Window
         _dockStartWindowPointer = windowPos;
         _dockMoving = true;
         _capsuleDragged = true;
-        _bodyW.To(_bodyW.Target * DockDragPolicy.PickupScale, null, 1.0);
-        _bodyH.To(_bodyH.Target * DockDragPolicy.PickupScale, null, 1.0);
+        _hoverTimer.Stop();
+        if (!_dockMovingExpanded)
+        {
+            _bodyW.To(_bodyW.Target * DockDragPolicy.PickupScale, null, 1.0);
+            _bodyH.To(_bodyH.Target * DockDragPolicy.PickupScale, null, 1.0);
+        }
         Haptics.Alignment();
         WakeFrame();
         return true;
@@ -1090,17 +1229,20 @@ public sealed class IslandWindow : Window
 
     private void ResetCapsuleGesture()
     {
-        bool restoreSize = _dockMoving;
+        bool restoreCollapsedSize = _dockMoving && !_dockMovingExpanded && !_expanded;
         _capsuleDragging = false;
         _capsuleDragged = false;
         _dockMoveCandidate = false;
         _dockMoving = false;
+        _dockMovingExpanded = false;
+        _lockedRightClickPending = false;
         _dockGrabOffset = default;
         _dockStartWindowPointer = default;
         _canvas.DragOffsetX = 0;
         _canvas.MarkDirty();
-        if (restoreSize)
+        if (restoreCollapsedSize)
         {
+            _hoverGrow = false;
             var s = ViewSize(_canvas.View);
             _bodyW.To(s.W, null, SpringCloseRatio);
             _bodyH.To(s.H, null, SpringCloseRatio);
@@ -1114,20 +1256,45 @@ public sealed class IslandWindow : Window
     private void CompleteDockMove(Point windowPos)
     {
         if (!_dockMoving) { ResetCapsuleGesture(); return; }
-        // 松手时本体中心在屏幕上的落点（点）。落在哪块屏就按哪块屏吸附，拖到副屏就停在副屏。
+        bool wasExpanded = _dockMovingExpanded;
+        // 松手时本体中心在屏幕上的落点（点）。落在哪块屏就按哪块屏判定磁吸或自由坐标，拖到副屏就记住副屏。
         double centerX = Position.X + windowPos.X - _dockGrabOffset.X;
         double centerY = Position.Y + windowPos.Y - _dockGrabOffset.Y;
-        _dockScreen = ScreenAt(centerX, centerY) ?? _dockScreen;
+        _dockScreen = ScreenAt(centerX, centerY) ?? CurrentDockScreen() ?? Screens.Primary;
         var scr = CurrentDockScreen();
         if (scr is not null)
         {
             var work = scr.WorkingArea;   // 不含菜单栏和 Dock
-            var placement = DockDragPolicy.SnapToNearestEdge(
-                centerX, centerY,
-                work.X, work.Y, work.Width, work.Height,
-                _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
+            var compact = ViewSizeRaw(_canvas.View);
+            FreeDropPlacement placement;
+            if (wasExpanded)
+            {
+                double expW = _canvas.BodyRect.Width > 40 ? _canvas.BodyRect.Width : ExpandW;
+                double expH = _canvas.BodyRect.Height > 40 ? _canvas.BodyRect.Height : ExpandHeight;
+                double expLeft = centerX - expW * 0.5;
+                double expTop = centerY - expH * 0.5;
+                placement = DockDragPolicy.ResolveExpandedDropPlacement(
+                    expLeft, expTop, expW, expH,
+                    compact.W, compact.H,
+                    work.X, work.Y, work.Width, work.Height,
+                    snapDistanceDip: DockDragPolicy.EdgeSnapDistanceDip,
+                    padDip: 6.0);
+            }
+            else
+            {
+                placement = DockDragPolicy.ResolveDropPlacement(
+                    centerX, centerY,
+                    compact.W, compact.H,
+                    work.X, work.Y, work.Width, work.Height,
+                    snapDistanceDip: DockDragPolicy.EdgeSnapDistanceDip,
+                    padDip: 6.0);
+            }
             _settings.Edge = placement.Edge;
             _settings.PosAlongEdge = placement.PosAlongEdge;
+            _settings.FreePosX = placement.FreePosX;
+            _settings.FreePosY = placement.FreePosY;
+            _settings.TargetScreenBounds = FormatScreenBounds(scr.Bounds);
+            _canvas.Edge = placement.Edge;
             _settings.RequestSave();
         }
         ResetCapsuleGesture();
@@ -1139,6 +1306,31 @@ public sealed class IslandWindow : Window
         bool restore = _dockMoving;
         ResetCapsuleGesture();
         if (restore) PositionTopCenter();
+    }
+
+    private void SetPositionLocked(bool locked)
+    {
+        if (locked && (_dockMoving || _dockMoveCandidate)) CancelDockMove();
+        if (_settings.PositionLocked == locked) return;
+        UpdateSetting(s => s.PositionLocked = locked);
+    }
+
+    private void ResetPositionToTopCenter()
+    {
+        if (_dockMoving || _dockMoveCandidate) CancelDockMove();
+        _dockScreen = null;
+        UpdateSetting(s =>
+        {
+            s.Edge = "top";
+            s.PosAlongEdge = 0.5;
+            s.FreePosX = 0.5;
+            s.FreePosY = 0.08;
+            s.PositionLocked = false;
+            s.TargetScreenBounds = "";
+        });
+        _canvas.Edge = "top";
+        PositionTopCenter();
+        _canvas.MarkDirty();
     }
 
     private void UpdateMonitorPause(KeyModifiers modifiers)
@@ -1176,8 +1368,13 @@ public sealed class IslandWindow : Window
         if (_expandMode == "always" && !_petHoverOnly) return;
         // never（仅点击展开）：禁止悬停触发自动展开；若开启「长期小形象（悬停展开信息）」则放行悬停展开
         if (_expandMode == "never" && !_petHoverOnly && (open || !_expanded)) return;
-        // 整条拖动期间、以及按住 Option 时，指针停在胶囊上不算悬停（和 Windows 版同一条规则）：
-        // 悬停展开模式下指针一停 150ms 面板就开了，拖到一半会自己弹出来，也来不及按下拖动键。
+        // 整条拖动或按住拖动键期间，既不悬停展开，也不因展开态拖动瞬时移出热区而误收起面板
+        if (_dockMoving || _dockMoveCandidate)
+        {
+            _hoverOpen = _expanded;
+            _hoverTimer.Stop();
+            return;
+        }
         if (open && DockDragPolicy.SuppressHoverOpen(_dockMoveCandidate, _dockMoving, modifiers.HasFlag(KeyModifiers.Alt)))
         {
             _hoverOpen = false;
@@ -1202,6 +1399,7 @@ public sealed class IslandWindow : Window
     private void OnHoverTick(object? sender, EventArgs e)
     {
         _hoverTimer.Stop();
+        if (_dockMoving || _dockMoveCandidate) return;
         if (_hoverOpen && !_expanded)
             ApplyPartUnderPointer(_lastHoverPos);
         SetExpanded(_hoverOpen);
@@ -1675,6 +1873,7 @@ public sealed class IslandWindow : Window
         var now = DateTime.UtcNow;
         double dt = Math.Clamp((now - _lastFrame).TotalSeconds, 1.0 / 240, 0.1);   // 真实 dt，不写死 1/60
         _lastFrame = now;
+        bool wasSpringMoving = !_bodyW.AtRest || !_bodyH.AtRest;
         _bodyW.Step(dt); _bodyH.Step(dt);
 
         // 窗口尺寸一次到位：扩张时直接按 max(当前, 目标) + 过冲余量 合并单次 setFrame，
@@ -1712,7 +1911,7 @@ public sealed class IslandWindow : Window
                 resized = true;
             }
 
-            bool springSizeMoving = !_bodyW.AtRest || !_bodyH.AtRest;
+            bool springSizeMoving = wasSpringMoving || !_bodyW.AtRest || !_bodyH.AtRest;
             if (resized)
             {
                 ResizeCanvas();
@@ -1720,7 +1919,7 @@ public sealed class IslandWindow : Window
             }
             else if (!_dockMoving && springSizeMoving && _settings.Edge != "top")
             {
-                // 底边 / 左边 / 右边停靠展开或收起时，按实时弹簧尺寸同步锚点，防止面板伸出屏幕边缘外
+                // 底边 / 左边 / 右边 / 自由悬浮展开或收起时，按实时弹簧尺寸同步锚点，防止面板伸出屏幕边缘外
                 PositionTopCenter(_bodyW.Value, _bodyH.Value);
             }
         }
@@ -1795,20 +1994,31 @@ public sealed class IslandWindow : Window
         return size;
     }
 
+    private static double CompactViewHeight(string view) => view switch
+    {
+        "clock" => 46,
+        "ai" => 44,
+        "media" => 40,
+        "pet" => 32,
+        "combo" => 38,
+        _ => 46,
+    };
+
     private (double W, double H) ViewSizeRaw(string view)
     {
         // 第五十七轮：左右装饰带已移除，胶囊宽度 = 内容实测宽度（不再有额外装饰宽度）
+        double h = CompactViewHeight(view);
         return view switch
         {
             // 时钟胶囊：时间 + 日期 + 天气。宽度按实际内容实测，避免固定宽度留大片空白
             // 第五十八轮压缩：combo 高度 44→38（内容实测：22px 环 + 17px 数字，38px 已够用）
-            "clock" => (_canvas.MeasureClockWidth(), 46),
-            "ai" => (_canvas.MeasureAiQuotaWidth(), 44),
-            "media" => (_canvas.MeasureMediaWidth(), 40),
-            "pet" => (82, 32),
+            "clock" => (_canvas.MeasureClockWidth(), h),
+            "ai" => (_canvas.MeasureAiQuotaWidth(), h),
+            "media" => (_canvas.MeasureMediaWidth(), h),
+            "pet" => (82, h),
             // 信息胶囊：时间 + 4 个表盘 + 3 个温度 + 网速。宽度实测（原来固定 440，加了读数会溢出）
-            "combo" => (_canvas.MeasureComboWidth(), 38),
-            _ => (_canvas.MeasureDashWidth(), 46),   // dash：核心柱 + 温度 + 占用 + 电池 + 网速（实测宽度）
+            "combo" => (_canvas.MeasureComboWidth(), h),
+            _ => (_canvas.MeasureDashWidth(), h),   // dash：核心柱 + 温度 + 占用 + 电池 + 网速（实测宽度）
         };
     }
 
@@ -1955,6 +2165,7 @@ public sealed class IslandWindow : Window
             _clickThrough = st.ClickThrough;
             _hideFullscreen = st.HideFullscreen;
             _hideInScreenshots = st.HideInScreenshots;
+            _canvas.Edge = st.Edge;
             _canvas.DecorNotch = st.DecorNotch;
             _canvas.DecorLetters = st.DecorLetters;
             _canvas.ComboNumericHero = st.ComboNumericHero;
@@ -2919,9 +3130,12 @@ public sealed class IslandWindow : Window
                 SetEdge = edge =>
                 {
                     UpdateSetting(s => s.Edge = edge);
+                    _canvas.Edge = edge;
                     PositionTopCenter();
                     _canvas.MarkDirty();
                 },
+                SetPositionLocked = SetPositionLocked,
+                ResetPosition = ResetPositionToTopCenter,
                 SetMonitorInterval = ms =>
                 {
                     int clamped = Math.Clamp(ms, 250, 10000);
@@ -2992,10 +3206,15 @@ public sealed class IslandWindow : Window
                 },
                 ResetAll = () =>
                 {
+                    _dockScreen = null;
                     _settings.Theme = "Dark";
                     _settings.Language = "auto";
                     _settings.Edge = "top";
                     _settings.PosAlongEdge = 0.5;
+                    _settings.FreePosX = 0.5;
+                    _settings.FreePosY = 0.08;
+                    _settings.PositionLocked = false;
+                    _settings.TargetScreenBounds = "";
                     _settings.AlwaysOnTop = true;
                     _settings.ExpandMode = "hover";
                     _settings.CompactView = "combo";
@@ -3336,6 +3555,14 @@ public sealed class IslandWindow : Window
                 UpdateSetting(s => s.ClickThrough = _clickThrough);
             };
             behMenu.Items.Add(thruItem);
+            var lockPosItem = new NativeMenuItem(Island.Core.Monitoring.I18n.T("锁定当前位置"))
+            {
+                ToggleType = NativeMenuItemToggleType.CheckBox,
+                IsChecked = _settings.PositionLocked,
+            };
+            lockPosItem.Click += (_, _) => SetPositionLocked(!_settings.PositionLocked);
+            behMenu.Items.Add(lockPosItem);
+            behMenu.Items.Add(Item("重置位置（顶部居中）", ResetPositionToTopCenter));
             behMenu.Items.Add(new NativeMenuItemSeparator());
             var expMenu = new NativeMenu();
             var expItems = new List<(string Name, string Label, NativeMenuItem Item)>();
@@ -3405,6 +3632,7 @@ public sealed class IslandWindow : Window
                 topItem.IsChecked = _alwaysOnTop;
                 hideFsItem.IsChecked = _hideFullscreen;
                 thruItem.IsChecked = _clickThrough;
+                lockPosItem.IsChecked = _settings.PositionLocked;
                 autoCloseItem.IsChecked = _settings.AutoCloseBuiltin;
             };
 

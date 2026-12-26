@@ -285,7 +285,9 @@
             </Grid.RowDefinitions>
 
             <!-- 顶栏：左 矢量图标+中文页签连续液态玻璃滑轨（支持点击、滚轮切页与按住横滑）｜ 右 实时时间 + 设置 + 收起 -->
-            <Grid Grid.Row="0" Margin="0,0,0,9" MouseWheel="OnTabBarWheel">
+            <Grid Grid.Row="0" Margin="0,0,0,9" Background="Transparent"
+                  MouseWheel="OnTabBarWheel"
+                  MouseLeftButtonDown="OnTopBarMouseLeftDown">
                 <Border x:Name="tabRailBorder" HorizontalAlignment="Left" VerticalAlignment="Center"
                         Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource GlassBorder}"
                         BorderThickness="0.85" CornerRadius="10" Padding="3,2"

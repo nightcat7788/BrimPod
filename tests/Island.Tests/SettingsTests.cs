@@ -22,6 +22,7 @@ internal static class SettingsTests
         {
             Defaults(check);
             RoundTrip(check);
+            FreePositionRoundTripAndClamp(check);
             UnreadableIsolated(check);
             IoFailureNeverOverwrites(check);
             UnknownFieldsKept(check);
@@ -122,6 +123,64 @@ internal static class SettingsTests
         var badGlass = new Settings { GlassReflection = "invalid-mode" };
         badGlass.ClampValues();
         check("非法的液态玻璃折光档位退回出厂默认 soft", badGlass.GlassReflection == "soft");
+    }
+
+    private static void FreePositionRoundTripAndClamp(Action<string, bool> check)
+    {
+        var def = new Settings();
+        check("自由拖动设置默认值：FreePos=(0.5,0.08)、未锁定、目标屏为空且 EdgeValues 包含 free",
+            Math.Abs(def.FreePosX - 0.5) < 1e-9
+            && Math.Abs(def.FreePosY - 0.08) < 1e-9
+            && !def.PositionLocked
+            && def.TargetScreenBounds == ""
+            && Settings.EdgeValues.Contains("free"));
+
+        NewDir();
+        var s = new Settings
+        {
+            Edge = "free",
+            FreePosX = 0.72,
+            FreePosY = 0.64,
+            PositionLocked = true,
+            TargetScreenBounds = "-1920,0,1920,1080",
+        };
+        s.Save();
+        var loaded = Settings.Load();
+        check("自由拖动与多屏/锁定字段 JSON 持久化往返完全一致",
+            loaded.Edge == "free"
+            && Math.Abs(loaded.FreePosX - 0.72) < 1e-9
+            && Math.Abs(loaded.FreePosY - 0.64) < 1e-9
+            && loaded.PositionLocked
+            && loaded.TargetScreenBounds == "-1920,0,1920,1080");
+
+        var nanSettings = new Settings
+        {
+            FreePosX = double.NaN,
+            FreePosY = double.PositiveInfinity,
+            TargetScreenBounds = null!,
+        };
+        nanSettings.ClampValues();
+        check("自由坐标 NaN/Infinity 安全回退默认 (0.5, 0.08) 且 null 屏幕指纹归空串",
+            Math.Abs(nanSettings.FreePosX - 0.5) < 1e-9
+            && Math.Abs(nanSettings.FreePosY - 0.08) < 1e-9
+            && nanSettings.TargetScreenBounds == "");
+
+        File.WriteAllText(Settings.FilePath, """
+        {
+          "Edge": "free",
+          "FreePosX": -0.5,
+          "FreePosY": 2.4,
+          "PositionLocked": true,
+          "TargetScreenBounds": "0,0,2560,1440"
+        }
+        """);
+        var clamped = Settings.Load();
+        check("磁盘读入越界 FreePosX/FreePosY 自动钳制到 [0, 1] 且保留 free 模式",
+            clamped.Edge == "free"
+            && Math.Abs(clamped.FreePosX - 0.0) < 1e-9
+            && Math.Abs(clamped.FreePosY - 1.0) < 1e-9
+            && clamped.PositionLocked
+            && clamped.TargetScreenBounds == "0,0,2560,1440");
     }
 
     private static void UnreadableIsolated(Action<string, bool> check)

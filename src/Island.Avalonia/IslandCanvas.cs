@@ -226,6 +226,7 @@ public sealed partial class IslandCanvas : Control
     // ---- 收起态装饰（参考 Vibe Island 刘海岛造型，逐项可开关；所有收起态视图共用）----
     private bool _decorLetters = true; public bool DecorLetters { get => _decorLetters; set { if (_decorLetters != value) Dirty = true; _decorLetters = value; } }
     private bool _decorNotch = true;   public bool DecorNotch   { get => _decorNotch;   set { if (_decorNotch != value) Dirty = true; _decorNotch = value; } }
+    private string _edge = "top";      public string Edge       { get => _edge;        set { string v = string.IsNullOrEmpty(value) ? "top" : value; if (_edge != v) Dirty = true; _edge = v; } }
     private string _glassReflection = LiquidGlassStyle.Soft;
     public string GlassReflection
     {
@@ -282,9 +283,27 @@ public sealed partial class IslandCanvas : Control
 
     // 页签热区与媒体/设置按钮热区（绘制时记录，宿主点击命中用）
     private Rect _tabMonitor, _tabQuota, _tabMedia, _tabClips, _tabScreens, _tabDevices;
-    private Rect _settingsBtn, _mediaPrevBtn, _mediaPlayBtn, _mediaNextBtn, _mediaSeekRect;
+    private Rect _settingsBtn, _headerClockRect, _headerPluginBadgeRect;
+    private Rect _mediaPrevBtn, _mediaPlayBtn, _mediaNextBtn, _mediaSeekRect;
     private readonly List<(string Path, Rect Row, Rect Del)> _fileRows = new();
     private Rect _filesClearBtn;
+
+    /// <summary>判断点是否落在展开态顶栏空白区（可左键直拖整窗，避开页签、设置齿轮、时间与插件徽章）。</summary>
+    public bool IsExpandedHeaderBlankArea(Point pt)
+    {
+        if (!IsExpanded) return false;
+        var r = BodyRect;
+        if (r.Width < 40 || r.Height < 40) return false;
+        if (pt.X < r.X || pt.X > r.Right || pt.Y < r.Y || pt.Y > r.Y + 40) return false;
+        if (HitRect(_tabMonitor, pt) || HitRect(_tabQuota, pt) || HitRect(_tabMedia, pt)
+            || HitRect(_tabClips, pt) || HitRect(_tabScreens, pt) || HitRect(_tabDevices, pt)
+            || HitRect(_settingsBtn, pt) || HitRect(_headerClockRect, pt) || HitRect(_headerPluginBadgeRect, pt))
+            return false;
+        return true;
+    }
+
+    private static bool HitRect(Rect rect, Point pt)
+        => rect.Width > 0 && rect.Height > 0 && rect.Contains(pt);
 
     /// <summary>页签与顶栏设置齿轮点击命中；命中返回 true。</summary>
     public bool HandleTabClick(Point pos)
@@ -789,8 +808,8 @@ public sealed partial class IslandCanvas : Control
             : default(DrawingContext.PushedState?);
 
         double cy = r.Y + r.Height / 2;
-        // 刘海融合造型：两端上扬、顶部中间凹口露出后方刘海（默认开，可在托盘关闭回到纯圆角）
-        if (_decorNotch && DrawNotchBody(dc, pal, r, cy))
+        // 刘海融合造型仅在贴顶停靠（Edge == "top"）时绘制耳翼；自由悬浮或非顶边停靠始终绘制纯圆角胶囊
+        if (_decorNotch && _edge == "top" && DrawNotchBody(dc, pal, r, cy))
         {
             // 造型已画好，走装饰带分支
         }
@@ -1242,8 +1261,11 @@ public sealed partial class IslandCanvas : Control
         dc.DrawText(gearTxt, new Point(gearX, tabY - 1));
 
         var clockText = RenderKit.Text(DateTime.Now.ToString("HH:mm"), 12, pal.TextDim);
-        dc.DrawText(clockText, new Point(gearX - 12 - clockText.WidthIncludingTrailingWhitespace, tabY));
+        double clockX = gearX - 12 - clockText.WidthIncludingTrailingWhitespace;
+        _headerClockRect = SafeRect(clockX - 4, tabY - 4, clockText.WidthIncludingTrailingWhitespace + 8, clockText.Height + 8);
+        dc.DrawText(clockText, new Point(clockX, tabY));
 
+        _headerPluginBadgeRect = default;
         if (PluginCards is { Count: > 0 })
             DrawPluginBadge(dc, pal, r, clockText, gearX - 18 - clockText.WidthIncludingTrailingWhitespace, tabY);
 
@@ -1287,6 +1309,7 @@ public sealed partial class IslandCanvas : Control
         if (maxW < 50) return;
         var pt = RenderKit.Trimmed(summary, 10.5, pal.Accent, maxW - 12, true);
         var box = SafeRect(rightEdgeX - pt.WidthIncludingTrailingWhitespace - 12, tabY - 2, pt.WidthIncludingTrailingWhitespace + 12, 19);
+        _headerPluginBadgeRect = box;
         dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.16), null, new RoundedRect(box, 9));
         dc.DrawText(pt, new Point(box.X + 6, tabY + 1));
     }

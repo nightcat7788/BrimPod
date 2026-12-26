@@ -28,6 +28,8 @@ public sealed class SettingsWindow : Window
         public Action<string> SetTheme = _ => { };
         public Action<string> SetLanguage = _ => { };
         public Action<string> SetEdge = _ => { };
+        public Action<bool> SetPositionLocked = _ => { };
+        public Action ResetPosition = () => { };
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetCompactView = _ => { };
         public Action<string> SetPetStyle = _ => { };
@@ -69,6 +71,7 @@ public sealed class SettingsWindow : Window
     private bool _ready;
     private ToggleSwitch? _notificationToggle;
     private TextBlock? _notificationError;
+    private ComboBox? _edgeCombo;
 
     internal void RefreshNotificationStatus()
     {
@@ -109,7 +112,7 @@ public sealed class SettingsWindow : Window
         ("Cyberpunk", "赛博朋克"), ("Pixel", "像素方块"),
     };
     private static readonly (string Id, string Label)[] Edges =
-        { ("top", "顶部"), ("bottom", "底部"), ("left", "左侧"), ("right", "右侧") };
+        { ("top", "顶部"), ("bottom", "底部"), ("left", "左侧"), ("right", "右侧"), ("free", "自由悬浮") };
     private static readonly (string Id, string Label)[] ExpandModes =
         { ("hover", "悬停展开"), ("always", "常驻展开"), ("never", "长关") };
     private static readonly (string Id, string Label)[] Views =
@@ -543,6 +546,10 @@ public sealed class SettingsWindow : Window
         _settings.Language = "auto";
         _settings.Edge = "top";
         _settings.PosAlongEdge = 0.5;
+        _settings.FreePosX = 0.5;
+        _settings.FreePosY = 0.08;
+        _settings.PositionLocked = false;
+        _settings.TargetScreenBounds = "";
         _settings.AlwaysOnTop = true;
         _settings.ExpandMode = "hover";
         _settings.CompactView = "combo";
@@ -608,6 +615,8 @@ public sealed class SettingsWindow : Window
 
         _host.SetTheme("Dark");
         _host.SetLanguage("auto");
+        _host.SetPositionLocked(false);
+        _host.ResetPosition();
         _host.SetEdge("top");
         _host.SetExpandMode("hover");
         _host.SetCompactView("combo");
@@ -670,8 +679,9 @@ public sealed class SettingsWindow : Window
         // 只靠它落盘会让用户在设置中心改的东西既不生效也不写盘，重启后全丢。
         Cell(0, 0, "面板主题", Combo(Themes, _settings.Theme,
             v => { _settings.Theme = v; _settings.RequestSave(); _host.SetTheme(v); }));
-        Cell(0, 1, "停靠边缘", Combo(Edges, _settings.Edge,
-            v => { _settings.Edge = v; _settings.RequestSave(); _host.SetEdge(v); }));
+        _edgeCombo = Combo(Edges, _settings.Edge,
+            v => { _settings.Edge = v; _settings.RequestSave(); _host.SetEdge(v); });
+        Cell(0, 1, "停靠边缘", _edgeCombo);
         Cell(1, 0, "收起视图", Combo(Views, _settings.CompactView,
             v => { _settings.CompactView = v; _settings.RequestSave(); _host.SetCompactView(v); }));
         Cell(1, 1, "小形象款式", Combo(PetStyles, _settings.PetStyle,
@@ -808,6 +818,28 @@ public sealed class SettingsWindow : Window
             v => { _settings.AvoidWindowButtons = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
         behavior.Add(ToggleRow("允许拖入底部任务栏空隙吸附（零注入）", _settings.TaskbarDockEnabled,
             v => { _settings.TaskbarDockEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        var lockPosToggle = new ToggleSwitch(_p, _settings.PositionLocked, "锁定胶囊位置");
+        lockPosToggle.Changed += v => { _settings.PositionLocked = v; _settings.RequestSave(); _host.SetPositionLocked(v); };
+        behavior.Add(RowWithSubtitle("锁定胶囊位置", "防止误触拖动移位", lockPosToggle));
+
+        var resetPosBtn = OutlineButton("重置位置（顶部居中）", _p.Accent);
+        resetPosBtn.Height = 28;
+        resetPosBtn.Padding = new Thickness(12, 0, 12, 0);
+        resetPosBtn.Click += (_, _) =>
+        {
+            _settings.PositionLocked = false;
+            _settings.Edge = "top";
+            _settings.PosAlongEdge = 0.5;
+            _settings.FreePosX = 0.5;
+            _settings.FreePosY = 0.08;
+            _settings.TaskbarDocked = false;
+            _settings.TargetScreenBounds = "";
+            _settings.RequestSave();
+            _host.ResetPosition();
+            lockPosToggle.IsChecked = false;
+            SyncComboSelection(_edgeCombo, "top");
+        };
+        behavior.Add(Row("重置位置", resetPosBtn));
 
         var fsWlBox = MakeDarkTextBox(_settings.FullscreenWhitelist, "逗号分隔的进程名（如 chrome.exe, code.exe），命中时不隐藏");
         fsWlBox.Width = 220;
@@ -1773,6 +1805,59 @@ public sealed class SettingsWindow : Window
         var toggle = new ToggleSwitch(_p, current, label);
         toggle.Changed += apply;
         return Row(label, toggle, last);
+    }
+
+    private FrameworkElement RowWithSubtitle(string label, string subtitle, FrameworkElement control, bool last = false)
+    {
+        var dock = new DockPanel
+        {
+            Margin = new Thickness(0, 5, 0, 5),
+            MinHeight = 36,
+        };
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        textStack.Children.Add(new TextBlock
+        {
+            Text = label,
+            Foreground = BrushOf(_p.Text),
+        });
+        textStack.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 11,
+            Foreground = BrushOf(_p.TextDim),
+            Margin = new Thickness(0, 1, 0, 0),
+        });
+        DockPanel.SetDock(textStack, Dock.Left);
+        control.HorizontalAlignment = HorizontalAlignment.Right;
+        control.VerticalAlignment = VerticalAlignment.Center;
+        dock.Children.Add(textStack);
+        dock.Children.Add(control);
+        if (last) return dock;
+        return new Border
+        {
+            BorderBrush = WithOpacity(_p.Track, _p.IsDark ? 0.34 : 0.48),
+            BorderThickness = new Thickness(0, 0, 0, 0.75),
+            Child = dock,
+        };
+    }
+
+    private void SyncComboSelection(ComboBox? cb, string tag)
+    {
+        if (cb is null) return;
+        bool prevReady = _ready;
+        _ready = false;
+        try
+        {
+            for (int i = 0; i < cb.Items.Count; i++)
+            {
+                if (cb.Items[i] is ComboBoxItem { Tag: string t } && t == tag)
+                {
+                    cb.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+        finally { _ready = prevReady; }
     }
 
     private TextBlock Hint(string text) => new()

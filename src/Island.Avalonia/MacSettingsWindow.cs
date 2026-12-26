@@ -22,6 +22,8 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetTheme = _ => { };
         public Action<string> SetLanguage = _ => { };
         public Action<string> SetEdge = _ => { };
+        public Action<bool> SetPositionLocked = _ => { };
+        public Action ResetPosition = () => { };
         public Action<int> SetMonitorInterval = _ => { };
         public Action<string> SetView = _ => { };
         public Action<string> SetExpandMode = _ => { };
@@ -52,7 +54,7 @@ public sealed class MacSettingsWindow : Window
 
     private static readonly (string Id, string Label)[] Edges =
     {
-        ("top", "屏幕顶部"), ("bottom", "屏幕底部"), ("left", "屏幕左侧"), ("right", "屏幕右侧"),
+        ("top", "屏幕顶部"), ("bottom", "屏幕底部"), ("left", "屏幕左侧"), ("right", "屏幕右侧"), ("free", "屏幕自由悬浮"),
     };
 
     private static readonly (string Id, string Label)[] MonitorIntervals =
@@ -195,7 +197,8 @@ public sealed class MacSettingsWindow : Window
         var appear = new StackPanel { Spacing = 10 };
         appear.Children.Add(Row("界面语言", Combo(I18n.GetLanguageChoices(), I18n.NormalizeSettingCode(settings.Language), host.SetLanguage)));
         appear.Children.Add(Row("面板主题", Combo(Themes, settings.Theme, host.SetTheme)));
-        appear.Children.Add(Row("停靠屏幕边缘", Combo(Edges, settings.Edge, host.SetEdge)));
+        var edgeCombo = Combo(Edges, settings.Edge, host.SetEdge);
+        appear.Children.Add(Row("停靠屏幕边缘", edgeCombo));
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
         appear.Children.Add(Row("小形象配色", Combo(PetFaceAv.ColorThemes, settings.PetColor, host.SetPetColor)));
@@ -277,6 +280,16 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
         behavior.Children.Add(Row("截图中隐藏（防截图/录屏入镜）", Switch(settings.HideInScreenshots, host.SetHideInScreenshots)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
+        var lockPosChk = Switch(settings.PositionLocked, host.SetPositionLocked);
+        behavior.Children.Add(Row("锁定胶囊位置", lockPosChk));
+        var resetPosBtn = new Button { Content = I18n.T("重置位置（顶部居中）") };
+        resetPosBtn.Click += (_, _) =>
+        {
+            host.ResetPosition();
+            edgeCombo.SelectedIndex = 0;
+            lockPosChk.IsChecked = false;
+        };
+        behavior.Children.Add(Row("重置位置", resetPosBtn));
         behavior.Children.Add(Row("监控刷新间隔", Combo(MonitorIntervals, settings.MonitorIntervalMs.ToString(),
             v => { if (int.TryParse(v, out int ms)) host.SetMonitorInterval(ms); })));
         behavior.Children.Add(Row("高温告警（CPU/GPU 超阈值时提醒）", Switch(settings.TempAlertEnabled,

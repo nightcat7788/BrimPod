@@ -4,7 +4,7 @@
 
 **BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-**Current Version: 1.6.1** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
+**Current Version: 1.6.2** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
 Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
@@ -33,13 +33,13 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Release v1.6.1 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.1>
+**Latest Release v1.6.2 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.2>
 
 | Asset | Platform | Notes |
 |---|---|---|
-| `BrimPod-Setup-1.6.1.exe` | Windows (x64) | Official self-contained single-file installer (~60 MB; installs to `Program Files`, configures UAC-free Admin startup, and cleans up legacy loose DLLs on upgrade) |
-| `BrimPod-1.6.1-portable.zip` | Windows (x64) | Compact self-contained portable archive (~60 MB, 7 files; supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
-| `BrimPod-1.6.1-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.2.exe` | Windows (x64) | Official self-contained single-file installer (~60 MB; installs to `Program Files`, configures UAC-free Admin startup, and cleans up legacy loose DLLs on upgrade) |
+| `BrimPod-1.6.2-portable.zip` | Windows (x64) | Compact self-contained portable archive (~60 MB, 7 files; supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
+| `BrimPod-1.6.2-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
 > **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:
@@ -50,6 +50,9 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
 ## Key Features
+
+- **Free-Drag Positioning, 24px Magnetic Edge Snap & Smart Inward Expansion (Windows & macOS)**:
+  - Left-drag the collapsed capsule directly (or drag any blank area on the expanded panel's top bar) to float freely anywhere across multi-DPI monitors (`Edge = "free"`), automatically snapping when within `24 DIP` of a screen edge or Windows taskbar gap; expands downward in the upper half of the screen and upward in the lower half without clipping, with 1-click **Lock Position** and **Reset to Top Center**.
 
 - **Network Traffic Statistics & Per-App Leaderboard (Windows & macOS)**:
   - Drill down directly from the Monitor tab's traffic card (`Stats ›`) into a Bento analytics view with `Today / 7d / 30d` period switching, 60-day atomic persistence, hoverable daily download/upload bar charts, physical Wi-Fi / Ethernet NIC breakdown, peak speed tracking, two-step accidental-reset protection, and an on-demand (`0%` collapsed overhead) `Live | Total` application traffic leaderboard (`iphlpapi` TCP EStats / connection fallback on Windows, `nettop` delta tracking on macOS).

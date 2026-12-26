@@ -94,7 +94,14 @@ public partial class IslandWindow : Window
     private POINT _dragStartPhys;
     private bool _dockMoveCandidate;
     private bool _dockMoving;
+    private bool _expandedDockDrag;
+    private bool _rightClickMenuPending;
+    private bool _inDockMovePos;
+    private bool _expandedBoundsHasOvershoot;
+    private bool _lastFreeExpandsUpward;
     private Point _dockGrabOffset;
+    private Point _dockWinGrabOffset;
+    private Point _dockBodyRelInWin;
     private IntPtr _targetMonitor;
     private double _winLeftDip, _winTopDip, _winWidthDip = 180, _winHeightDip = 56;
     private ExpandedPanel? _expandedPanel;
@@ -232,6 +239,7 @@ public partial class IslandWindow : Window
         ep.CloseRequested += () => SetExpanded(false);
         ep.SettingsRequested += () => OpenSettingsRequested?.Invoke();
         ep.AiQuotaSettingsRequested += () => OpenSettingsPageRequested?.Invoke("aiquota");
+        ep.HeaderDragStarted += OnExpandedHeaderDragStarted;
         ep.PageSelected += idx =>
         {
             _selectedPageIndex = idx;
@@ -359,6 +367,7 @@ public partial class IslandWindow : Window
         islandCanvas.ComboItems = ParseComboItems(_settings.ComboItems);
         ApplyDashItems();
         islandCanvas.Palette = _palette;
+        RestoreTargetMonitorFromSettings();
 
         if (_settings.ExpandMode == "always")
         {
@@ -387,7 +396,7 @@ public partial class IslandWindow : Window
             handled = true;
         }
         else if (msg == 0x0219 && wParam.ToInt32() == 0x0007) Services.DeviceService.NotifyDevicesChanged();   // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED：外设插拔立即重扫
-        else if (msg == 0x007E) { _targetMonitor = IntPtr.Zero; _dpiScale = 0; _screenDip = null; PositionOnEdge(); }   // 显示器拓扑变化后重定位
+        else if (msg == 0x007E) { RestoreTargetMonitorFromSettings(); _dpiScale = 0; _screenDip = null; PositionOnEdge(); }   // 显示器拓扑变化后重定位（匹配原屏或回退主屏）
         else if (msg == WM_SETTINGCHANGE && _settings.Theme == "Auto") ApplyTheme();   // 壁纸/深浅切换跟随
         else if (msg == WM_HOTKEY)
         {
@@ -621,7 +630,10 @@ public partial class IslandWindow : Window
         PreviewMouseUp -= OnPreviewMouseUp;
         islandCanvas.ToolTipOpening -= OnTempToolTipOpening;
         if (_expandedPanel is not null)
+        {
             _expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
+            _expandedPanel.HeaderDragStarted -= OnExpandedHeaderDragStarted;
+        }
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionRendering;
@@ -775,11 +787,18 @@ public partial class IslandWindow : Window
 
         // 动态收放分层窗口表面：展开/动画目标超出当前窗口时立扩，收起静止后紧凑包裹胶囊
         // （收起态像素面积可降低 86%–96%，大幅压低 wpfgfx 合成 CPU 与分层位图显存/内存占用）
-        if (_expanded || _open.Target > 0 || !_open.AtRest || _dragging)
+        if (_expanded || _open.Target > 0 || !_open.AtRest || (_dragging && !_dockMoveCandidate && !_dockMoving))
         {
             double reqW = RequiredExpandedWidth();
+            bool freeNeedsSync = _settings.Edge == "free" && _windowExpandedBounds && !_dockMoving && (
+                _bodyRect.X - WindowMargin < _winLeftDip - 0.5
+                || _bodyRect.Right + WindowMargin > _winLeftDip + _winWidthDip + 0.5
+                || _bodyRect.Y - WindowMargin < _winTopDip - 0.5
+                || _bodyRect.Bottom + WindowMargin > _winTopDip + _winHeightDip + 0.5
+                || (_expanded && _open.AtRest && _bodyW.AtRest && _bodyH.AtRest && _expandedBoundsHasOvershoot));
             if (!_windowExpandedBounds || reqW > _winWidthDip + 0.5
-                || (_expanded && _open.AtRest && _bodyW.AtRest && _winWidthDip - reqW > 12))
+                || (_expanded && _open.AtRest && _bodyW.AtRest && _winWidthDip - reqW > 12)
+                || freeNeedsSync)
                 SyncExpandedWindowBounds();
         }
         else if (moving)
@@ -981,7 +1000,10 @@ public partial class IslandWindow : Window
                 double panelScale = MotionCoupling.ContentScale(openP);
                 _panelScale.ScaleX = panelScale;
                 _panelScale.ScaleY = panelScale;
-                _panelOffset.Y = MotionCoupling.ContentOffsetY(openP);
+                bool expandsUpward = _settings.Edge == "free" && _lastFreeExpandsUpward;
+                epShow.RenderTransformOrigin = new Point(0.5, expandsUpward ? 1.0 : 0.0);
+                double offsetY = MotionCoupling.ContentOffsetY(openP);
+                _panelOffset.Y = expandsUpward ? -offsetY : offsetY;
                 // 展开过半即可立即响应点击（约 110ms），无需干等弹簧收敛到 0.9；收起时立刻禁点防误触
                 epShow.IsHitTestVisible = _expanded && openP > 0.50;
             }
@@ -1191,6 +1213,18 @@ public partial class IslandWindow : Window
         // 屏宽用监视器物理像素 ÷ DpiScale：SystemParameters 在本机（200% 缩放）实测
         // 返回物理像素 3072，导致岛心被放到可见区右缘（2 倍未换算）
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
+        if (_settings.Edge == "free")
+        {
+            var work = _screenDip?.Work ?? new Rect(ox, oy, sw, sh);
+            double compactRefH = CurrentCollapsedSize().Height;
+            var fb = DockDragPolicy.ComputeFreeBodyBounds(
+                _settings.FreePosX, _settings.FreePosY,
+                bodyW, bodyH, compactRefH,
+                work.Left, work.Top, work.Width, work.Height);
+            _lastFreeExpandsUpward = fb.ExpandsUpward;
+            return RenderKit.SafeRect(fb.Left, fb.Top, bodyW, bodyH);
+        }
+        _lastFreeExpandsUpward = false;
         double topPad = !_indicatorMode && (!_settings.DecorNotch || _expanded) ? 6 : 0;
         // ox/oy：副屏在主屏左侧/上方时，虚拟桌面原点不是 (0,0)；不带上就会贴到主屏那一侧
         // 底部任务栏左右空隙停靠：空间不足自动退回同侧工作区，空隙恢复后自动回填
@@ -1466,6 +1500,13 @@ public partial class IslandWindow : Window
             return;
         }
 
+        // 展开面板顶栏拖动期间抑制悬停离开自动收起
+        if (_expanded && (_dockMoving || (_expandedDockDrag && _dockMoveCandidate)))
+        {
+            _pointerLeftSince = DateTime.MinValue;
+            return;
+        }
+
         if (over)
         {
             _pointerLeftSince = DateTime.MinValue;
@@ -1532,8 +1573,8 @@ public partial class IslandWindow : Window
             // 指示条态下展开：先退出指示条。否则下一次前台检查（≤2.5s）调 SetIndicator(false) 时会把岛体
             // 改回收起态尺寸 —— 而面板自己不画背景，全靠 560×420 的岛体当底板，后面的窗口会直接透出来。
             if (_indicatorMode) SetIndicator(false);
-            if (!_windowExpandedBounds) SyncExpandedWindowBounds();
             _bodyW.To(ExpandW); _bodyH.To(ExpandH); _open.To(1);
+            if (!_windowExpandedBounds) SyncExpandedWindowBounds();
             WakeAnimation();
             // 每次展开都重新拉一遍面板数据（后台构建）：读数不会停在上一轮的旧值
             RequestPanelData();
@@ -2363,8 +2404,8 @@ public partial class IslandWindow : Window
         _lastFgRightDip = fgRightDip;
         _lastFgTopDip = fgTopDip;
 
-        // 前台窗口最大化时缩成指示条（命中最大化白名单或正在弹出提醒时保持展开胶囊）
-        SetIndicator(_settings.IndicatorOnMaximize && !_expanded && ctx.Kind == ForegroundKind.Maximized && !maxWhitelisted && !activityShowing);
+        // 前台窗口最大化时缩成指示条（自由悬浮模式下用户主动将胶囊置于工作区上方，不缩成边缘细条；命中白名单或弹出提醒时同样保持胶囊）
+        SetIndicator(_settings.IndicatorOnMaximize && _settings.Edge != "free" && !_expanded && ctx.Kind == ForegroundKind.Maximized && !maxWhitelisted && !activityShowing);
 
         // 任务栏回退态：仅在空隙真的恢复/坐标变化时才重定位，避免每 2.5s 无意义 SetWindowPos 抖动
         bool taskbarSlotMoved = false;
@@ -2656,18 +2697,41 @@ public partial class IslandWindow : Window
     private void SyncExpandedWindowBounds()
     {
         if (_dockMoving) return;
-        double maxW = RequiredExpandedWidth();
-        double maxH = ExpandH + WindowMargin * 2;
         var expandRect = ComputeBodyRect(ExpandW, ExpandH);
         GetScreenSizeDip(out double sw, out _, out double ox, out _);
-        double cy = expandRect.Y + expandRect.Height / 2;
-        double newTop = cy - maxH / 2;
-        double newLeft = _settings.Edge switch
+        double maxW, maxH, newLeft, newTop;
+        if (_settings.Edge == "free")
         {
-            "left" => ox - WindowMargin,
-            "right" => ox + sw + WindowMargin - maxW,
-            _ => expandRect.X + expandRect.Width / 2 - maxW / 2,
-        };
+            var collapsedSize = CurrentCollapsedSize();
+            var collapsedRect = ComputeBodyRect(collapsedSize.Width, collapsedSize.Height);
+            Rect unionRect = Rect.Union(collapsedRect, expandRect);
+            if (_bodyRect.Width > 0 && _bodyRect.Height > 0)
+                unionRect = Rect.Union(unionRect, _bodyRect);
+            // 自由悬浮展开/收起（尤其下半屏向上展开）预留弹簧过冲余量，动画静止后回收到标准 WindowMargin
+            double overshootX = (!_open.AtRest || !_bodyW.AtRest) ? 20 : 0;
+            double overshootY = (!_open.AtRest || !_bodyH.AtRest) ? 20 : 0;
+            _expandedBoundsHasOvershoot = overshootX > 0 || overshootY > 0;
+            double padX = WindowMargin + overshootX;
+            double padY = WindowMargin + overshootY;
+            maxW = Math.Max(RequiredExpandedWidth(), Math.Ceiling(unionRect.Width) + padX * 2);
+            maxH = Math.Ceiling(unionRect.Height) + padY * 2;
+            newLeft = unionRect.X + unionRect.Width / 2.0 - maxW / 2.0;
+            newTop = unionRect.Y + unionRect.Height / 2.0 - maxH / 2.0;
+        }
+        else
+        {
+            _expandedBoundsHasOvershoot = false;
+            maxW = RequiredExpandedWidth();
+            maxH = ExpandH + WindowMargin * 2;
+            double cy = expandRect.Y + expandRect.Height / 2;
+            newTop = cy - maxH / 2;
+            newLeft = _settings.Edge switch
+            {
+                "left" => ox - WindowMargin,
+                "right" => ox + sw + WindowMargin - maxW,
+                _ => expandRect.X + expandRect.Width / 2 - maxW / 2,
+            };
+        }
 
         SetWindowBoundsDip(newLeft, newTop, maxW, maxH);
         _windowExpandedBounds = true;
@@ -2723,7 +2787,98 @@ public partial class IslandWindow : Window
         islandCanvas.BodyRect = RenderKit.SafeRect(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, _bodyRect.Width, _bodyRect.Height);
     }
 
+    // ---------- 多屏物理矩形持久化 ----------
+    private void SaveTargetMonitorBounds(IntPtr hMon)
+    {
+        if (hMon == IntPtr.Zero)
+        {
+            _settings.TargetScreenBounds = "";
+            return;
+        }
+        try
+        {
+            var mi = new MONITORINFO { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfo(hMon, ref mi))
+            {
+                int w = mi.rcMonitor.Right - mi.rcMonitor.Left;
+                int h = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+                if (w > 0 && h > 0)
+                {
+                    _settings.TargetScreenBounds = string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"{mi.rcMonitor.Left},{mi.rcMonitor.Top},{w},{h}");
+                    return;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void RestoreTargetMonitorFromSettings()
+    {
+        string raw = _settings.TargetScreenBounds;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            _targetMonitor = IntPtr.Zero;
+            return;
+        }
+        string[] parts = raw.Split(',');
+        if (parts.Length != 4
+            || !int.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int left)
+            || !int.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int top)
+            || !int.TryParse(parts[2].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int width)
+            || !int.TryParse(parts[3].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int height)
+            || width <= 0 || height <= 0)
+        {
+            _targetMonitor = IntPtr.Zero;
+            return;
+        }
+        try
+        {
+            var center = new POINT { X = left + width / 2, Y = top + height / 2 };
+            IntPtr mon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(mon, ref mi)
+                    && mi.rcMonitor.Left == left
+                    && mi.rcMonitor.Top == top
+                    && (mi.rcMonitor.Right - mi.rcMonitor.Left) == width
+                    && (mi.rcMonitor.Bottom - mi.rcMonitor.Top) == height)
+                {
+                    _targetMonitor = mon;
+                    _dpiScale = 0;
+                    _screenDip = null;
+                    return;
+                }
+            }
+        }
+        catch { }
+        // 目标显示器已拔出或分辨率变化：回退当前主屏
+        _targetMonitor = IntPtr.Zero;
+        _dpiScale = 0;
+        _screenDip = null;
+    }
+
     // ---------- 鼠标 ----------
+    private void OnExpandedHeaderDragStarted()
+    {
+        if (!_expanded || _settings.PositionLocked) return;
+        if (!GetCursorPos(out _dragStartPhys)) return;
+        _dockMoveCandidate = true;
+        _dockMoving = false;
+        _expandedDockDrag = true;
+        _rightClickMenuPending = false;
+        if (!islandCanvas.CaptureMouse())
+        {
+            _dockMoveCandidate = false;
+            _expandedDockDrag = false;
+            return;
+        }
+        _dragging = true;
+        _pointerLeftSince = DateTime.MinValue;
+    }
+
     private void OnMouseLeftDown(object sender, MouseButtonEventArgs e)
     {
         // 展开态不拦截左键做胶囊拖拽/压扁，避免展开过渡或面板边缘点击被吃掉
@@ -2735,8 +2890,11 @@ public partial class IslandWindow : Window
             return;
         }
         GetCursorPos(out _dragStartPhys);
-        _dockMoveCandidate = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        // 未锁定位置时，收起态左键直拖（移动 >= 4 DIP 进入整条拖动，按下期间自动抑制悬停展开）
+        _dockMoveCandidate = !_settings.PositionLocked;
         _dockMoving = false;
+        _expandedDockDrag = false;
+        _rightClickMenuPending = false;
         _squash.To(_dockMoveCandidate ? 1.0 : 0.82, 300, 0.6);
         WakeAnimation();
         // 捕获必须落在绑定 MouseMove/MouseUp 的 islandCanvas 上：若绑在父 Window 上，
@@ -2747,12 +2905,21 @@ public partial class IslandWindow : Window
 
     private bool TryStartDockMove()
     {
-        if (!_dockMoveCandidate) return false;
+        if (!_dockMoveCandidate || _settings.PositionLocked) return false;
         if (_dockMoving) return true;
         if (!GetCursorPos(out var curPhys)) return false;
         double scale = Math.Max(0.1, DpiScale);
         if (!DockDragPolicy.ShouldStart(_dragStartPhys.X / scale, _dragStartPhys.Y / scale, curPhys.X / scale, curPhys.Y / scale))
             return false;
+
+        if (_expandedDockDrag)
+        {
+            _dockWinGrabOffset = new Point(curPhys.X / scale - _winLeftDip, curPhys.Y / scale - _winTopDip);
+            _dockBodyRelInWin = new Point(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip);
+            _dockMoving = true;
+            _pointerLeftSince = DateTime.MinValue;
+            return true;
+        }
 
         var center = BodyCenter;
         _dockGrabOffset = new Point(curPhys.X / scale - center.X, curPhys.Y / scale - center.Y);
@@ -2764,37 +2931,71 @@ public partial class IslandWindow : Window
 
     private void MoveDockToCurrentCursor()
     {
+        if (_inDockMovePos) return;
         if (!GetCursorPos(out var curPhys)) return;
-        // 全程在物理像素中定位胶囊中心与窗口外框：跨越异构 DPI 屏幕触发 WM_DPICHANGED 时，
-        // 新 DpiScale 下胶囊依然紧锁光标无瞬移、无窗口内裁切消失。
-        double scale = Math.Max(0.1, DpiScale);
-        double centerPhysX = curPhys.X - _dockGrabOffset.X * scale;
-        double centerPhysY = curPhys.Y - _dockGrabOffset.Y * scale;
-        double winW = _winWidthDip > 1 ? _winWidthDip : Math.Ceiling(_bodyRect.Width) + CompactPadX * 2;
-        double winH = _winHeightDip > 1 ? _winHeightDip : Math.Ceiling(_bodyRect.Height) + CompactPadY * 2;
-
-        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
+        _inDockMovePos = true;
+        try
         {
-            int pw = Math.Max(1, (int)Math.Round(winW * scale));
-            int ph = Math.Max(1, (int)Math.Round(winH * scale));
-            int px = (int)Math.Round(centerPhysX - pw / 2.0);
-            int py = (int)Math.Round(centerPhysY - ph / 2.0);
-            SetWindowPos(hwnd, IntPtr.Zero, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
-            // SetWindowPos 跨屏可能同步触发了 WM_DPICHANGED 刷新 _dpiScale，重新读取最新缩放换算本地 DIP
-            scale = Math.Max(0.1, DpiScale);
-            _winLeftDip = px / scale;
-            _winTopDip = py / scale;
-            _winWidthDip = pw / scale;
-            _winHeightDip = ph / scale;
+            // 全程在物理像素中定位窗口外框：跨越异构 DPI 屏幕触发 WM_DPICHANGED 时，
+            // 新 DpiScale 下胶囊/展开面板依然紧锁光标无瞬移、无窗口内裁切消失。
+            double scale = Math.Max(0.1, DpiScale);
+            IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (_expandedDockDrag)
+            {
+                double winW = _winWidthDip > 1 ? _winWidthDip : ExpandW + WindowMargin * 2;
+                double winH = _winHeightDip > 1 ? _winHeightDip : ExpandH + WindowMargin * 2;
+                if (hwnd != IntPtr.Zero)
+                {
+                    int pw = Math.Max(1, (int)Math.Round(winW * scale));
+                    int ph = Math.Max(1, (int)Math.Round(winH * scale));
+                    int px = (int)Math.Round(curPhys.X - _dockWinGrabOffset.X * scale);
+                    int py = (int)Math.Round(curPhys.Y - _dockWinGrabOffset.Y * scale);
+                    SetWindowPos(hwnd, IntPtr.Zero, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+                    scale = Math.Max(0.1, DpiScale);
+                    _winLeftDip = px / scale;
+                    _winTopDip = py / scale;
+                    _winWidthDip = pw / scale;
+                    _winHeightDip = ph / scale;
+                }
+                double ebw = _bodyRect.Width > 0 ? _bodyRect.Width : ExpandW;
+                double ebh = _bodyRect.Height > 0 ? _bodyRect.Height : ExpandH;
+                _bodyRect = RenderKit.SafeRect(_winLeftDip + _dockBodyRelInWin.X, _winTopDip + _dockBodyRelInWin.Y, ebw, ebh);
+                islandCanvas.BodyRect = RenderKit.SafeRect(_dockBodyRelInWin.X, _dockBodyRelInWin.Y, ebw, ebh);
+                _pointerLeftSince = DateTime.MinValue;
+                return;
+            }
+
+            double centerPhysX = curPhys.X - _dockGrabOffset.X * scale;
+            double centerPhysY = curPhys.Y - _dockGrabOffset.Y * scale;
+            double cWinW = _winWidthDip > 1 ? _winWidthDip : Math.Ceiling(_bodyRect.Width) + CompactPadX * 2;
+            double cWinH = _winHeightDip > 1 ? _winHeightDip : Math.Ceiling(_bodyRect.Height) + CompactPadY * 2;
+
+            if (hwnd != IntPtr.Zero)
+            {
+                int pw = Math.Max(1, (int)Math.Round(cWinW * scale));
+                int ph = Math.Max(1, (int)Math.Round(cWinH * scale));
+                int px = (int)Math.Round(centerPhysX - pw / 2.0);
+                int py = (int)Math.Round(centerPhysY - ph / 2.0);
+                SetWindowPos(hwnd, IntPtr.Zero, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+                // SetWindowPos 跨屏可能同步触发了 WM_DPICHANGED 刷新 _dpiScale，重新读取最新缩放换算本地 DIP
+                scale = Math.Max(0.1, DpiScale);
+                _winLeftDip = px / scale;
+                _winTopDip = py / scale;
+                _winWidthDip = pw / scale;
+                _winHeightDip = ph / scale;
+            }
+
+            double bw = _bodyRect.Width > 0 ? _bodyRect.Width : _bodyW.Value;
+            double bh = _bodyRect.Height > 0 ? _bodyRect.Height : _bodyH.Value;
+            _bodyRect = RenderKit.SafeRect(centerPhysX / scale - bw / 2.0, centerPhysY / scale - bh / 2.0, bw, bh);
+            islandCanvas.BodyRect = RenderKit.SafeRect(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, bw, bh);
+
+            UpdateTaskbarDropPreview(new Point(curPhys.X / scale, curPhys.Y / scale), scale, bw, bh);
         }
-
-        double bw = _bodyRect.Width > 0 ? _bodyRect.Width : _bodyW.Value;
-        double bh = _bodyRect.Height > 0 ? _bodyRect.Height : _bodyH.Value;
-        _bodyRect = RenderKit.SafeRect(centerPhysX / scale - bw / 2.0, centerPhysY / scale - bh / 2.0, bw, bh);
-        islandCanvas.BodyRect = RenderKit.SafeRect(_bodyRect.X - _winLeftDip, _bodyRect.Y - _winTopDip, bw, bh);
-
-        UpdateTaskbarDropPreview(new Point(curPhys.X / scale, curPhys.Y / scale), scale, bw, bh);
+        finally
+        {
+            _inDockMovePos = false;
+        }
     }
 
     private void UpdateTaskbarDropPreview(Point cursorDip, double scale, double bw, double bh)
@@ -2908,7 +3109,11 @@ public partial class IslandWindow : Window
         _dragging = false;
         _dockMoveCandidate = false;
         _dockMoving = false;
+        _expandedDockDrag = false;
+        _rightClickMenuPending = false;
         _dockGrabOffset = default;
+        _dockWinGrabOffset = default;
+        _dockBodyRelInWin = default;
         HideTaskbarDropPreview();
         if (islandCanvas.IsMouseCaptured) islandCanvas.ReleaseMouseCapture();
     }
@@ -2916,6 +3121,7 @@ public partial class IslandWindow : Window
     private void CompleteDockMove()
     {
         if (!_dockMoving) { ResetMouseGesture(); return; }
+        bool wasExpandedDrag = _expandedDockDrag;
         // 按松手时刻光标的物理坐标选定目标显示器（而非窗口面积过半所在的旧屏幕），确保跨屏刚过边线松手即可准确停靠新屏幕。
         if (!GetCursorPos(out var curPhys)) { CancelDockMove(); return; }
         _targetMonitor = MonitorFromPoint(curPhys, MONITOR_DEFAULTTONEAREST);
@@ -2924,6 +3130,35 @@ public partial class IslandWindow : Window
         GetScreenSizeDip(out double sw, out double sh, out double ox, out double oy);
         double scale = Math.Max(0.1, DpiScale);
         var pointerDip = new Point(curPhys.X / scale, curPhys.Y / scale);
+        var work = _screenDip?.Work ?? new Rect(ox, oy, sw, sh);
+
+        if (wasExpandedDrag)
+        {
+            var compact = CurrentCollapsedSize();
+            double expandedLeft = pointerDip.X - _dockWinGrabOffset.X + _dockBodyRelInWin.X;
+            double expandedTop = pointerDip.Y - _dockWinGrabOffset.Y + _dockBodyRelInWin.Y;
+            var placement = DockDragPolicy.ResolveExpandedDropPlacement(
+                expandedLeft, expandedTop, ExpandW, ExpandH,
+                compact.Width, compact.Height,
+                work.Left, work.Top, work.Width, work.Height);
+            _settings.Edge = placement.Edge;
+            _settings.PosAlongEdge = placement.PosAlongEdge;
+            _settings.FreePosX = placement.FreePosX;
+            _settings.FreePosY = placement.FreePosY;
+            _settings.TaskbarDocked = false;
+            SaveTargetMonitorBounds(_targetMonitor);
+            islandCanvas.Edge = _settings.Edge;
+            _settings.RequestSave();
+            ResetMouseGesture();
+            _pointerLeftSince = DateTime.MinValue;
+            _squash.To(1, 240, 0.6);
+            _neckStretch.To(0);
+            _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+            SyncExpandedWindowBounds();
+            islandCanvas.InvalidateVisual();
+            return;
+        }
+
         Services.TaskbarGaps tbGaps = default;
         string? tbSide = _settings.TaskbarDockEnabled
             ? Services.TaskbarDockService.HitTestSide(pointerDip, scale, out tbGaps, force: true)
@@ -2934,13 +3169,13 @@ public partial class IslandWindow : Window
             double bw = _bodyW.Target > 1 ? _bodyW.Target : _bodyRect.Width;
             double bh = _bodyH.Target > 1 ? _bodyH.Target : _bodyRect.Height;
             var gap = tbSide == "left" ? tbGaps.LeftGap : tbGaps.RightGap;
-            var work = _screenDip?.Work ?? new Rect(ox, oy, sw, tbGaps.TaskbarRect.Top - oy);
+            var tbWork = _screenDip?.Work ?? new Rect(ox, oy, sw, tbGaps.TaskbarRect.Top - oy);
             var slot = Island.Core.Monitoring.WindowPolicy.ComputeTaskbarSlot(
                 tbSide, bw, bh,
                 gap.IsEmpty ? 0 : gap.Left,
                 gap.IsEmpty ? 0 : gap.Right,
                 tbGaps.TaskbarRect.Top, tbGaps.TaskbarRect.Height,
-                work.Left, work.Right, work.Bottom);
+                tbWork.Left, tbWork.Right, tbWork.Bottom);
             if (slot.DockedInTaskbar)
             {
                 _settings.Edge = "bottom";
@@ -2953,28 +3188,44 @@ public partial class IslandWindow : Window
         }
         if (!dockedInTaskbar)
         {
-            var placement = DockDragPolicy.SnapToNearestEdge(
+            double bw = _bodyW.Target > 1 ? _bodyW.Target : _bodyRect.Width;
+            double bh = _bodyH.Target > 1 ? _bodyH.Target : _bodyRect.Height;
+            var placement = DockDragPolicy.ResolveDropPlacement(
                 pointerDip.X - _dockGrabOffset.X, pointerDip.Y - _dockGrabOffset.Y,
-                ox, oy, sw, sh,
-                _bodyW.Target / 2 + 6, _bodyH.Target / 2 + 6);
+                bw, bh,
+                work.Left, work.Top, work.Width, work.Height);
             _settings.Edge = placement.Edge;
             _settings.PosAlongEdge = placement.PosAlongEdge;
+            _settings.FreePosX = placement.FreePosX;
+            _settings.FreePosY = placement.FreePosY;
             _settings.TaskbarDocked = false;
         }
+        SaveTargetMonitorBounds(_targetMonitor);
+        islandCanvas.Edge = _settings.Edge;
+        if (_settings.Edge == "free" && _indicatorMode) SetIndicator(false);
         _settings.RequestSave();
         ResetMouseGesture();
         _squash.To(1, 240, 0.6);
         _neckStretch.To(0);
+        if (!_expanded) AnimateToCollapsedSize();
+        _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
         PositionOnEdge();
+        islandCanvas.InvalidateVisual();
     }
 
     private void CancelDockMove()
     {
         bool restore = _dockMoving;
         ResetMouseGesture();
+        _pointerLeftSince = DateTime.MinValue;
         _squash.To(1, 240, 0.6);
         _neckStretch.To(0);
-        if (restore) PositionOnEdge();
+        if (restore)
+        {
+            _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+            PositionOnEdge();
+            islandCanvas.InvalidateVisual();
+        }
     }
 
     /// <summary>
@@ -2994,9 +3245,18 @@ public partial class IslandWindow : Window
         if (_dockMoving) CompleteDockMove();
         else if (_dragging || _dockMoveCandidate)
         {
+            bool clickOpen = !_expanded && !_expandedDockDrag
+                && _settings.ExpandMode == "never"
+                && (Keyboard.Modifiers & ModifierKeys.Alt) == 0;
             ResetMouseGesture();
             _squash.To(1, 240, 0.6);
             WakeAnimation();
+            if (clickOpen)
+            {
+                SetExpanded(true);
+                _keepOpenUntilHover = true;
+                return;
+            }
         }
         if (!_expanded) islandCanvas.Pet.React("surprise");
     }
@@ -3004,12 +3264,18 @@ public partial class IslandWindow : Window
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
         if (!_dragging) return;
+        if (_expandedDockDrag && e.LeftButton != MouseButtonState.Pressed)
+        {
+            if (_dockMoving) CompleteDockMove();
+            else ResetMouseGesture();
+            return;
+        }
         if (TryStartDockMove())
         {
             MoveDockToCurrentCursor();
             return;
         }
-        if (_dockMoveCandidate) return;
+        if (_dockMoveCandidate || _expandedDockDrag) return;
 
         // 普通左键保留原液态拉伸；整条移动由右键或 Alt+左键触发。
         if (!GetCursorPos(out var curPhys)) return;
@@ -3148,10 +3414,20 @@ public partial class IslandWindow : Window
             e.Handled = true;
             return;
         }
+        if (_settings.PositionLocked)
+        {
+            _dockMoveCandidate = false;
+            _dockMoving = false;
+            _rightClickMenuPending = true;
+            e.Handled = true;
+            return;
+        }
         GetCursorPos(out _dragStartPhys);
         _dockMoveCandidate = true;
         _dockMoving = false;
-        if (!islandCanvas.CaptureMouse()) { _dockMoveCandidate = false; return; }
+        _expandedDockDrag = false;
+        _rightClickMenuPending = true;
+        if (!islandCanvas.CaptureMouse()) { _dockMoveCandidate = false; _rightClickMenuPending = false; return; }
         _dragging = true;
         e.Handled = true;
     }
@@ -3161,8 +3437,8 @@ public partial class IslandWindow : Window
         if (_dockMoving) CompleteDockMove();
         else
         {
-            // 右键单击仍打开原菜单；只有达到 4 DIP 才进入移动。
-            bool openMenu = _dockMoveCandidate && ContextMenu is not null;
+            // 右键单击（或位置锁定时）打开原菜单；仅未锁定且达到 4 DIP 才进入移动。
+            bool openMenu = (_dockMoveCandidate || _rightClickMenuPending) && ContextMenu is not null;
             ResetMouseGesture();
             if (openMenu) OpenContextMenu();
         }
@@ -3201,7 +3477,60 @@ public partial class IslandWindow : Window
         }
     }
     public void ApplyThemeExternal() => ApplyTheme();
-    public void RepositionExternal() => PositionOnEdge();
+    public void RepositionExternal()
+    {
+        islandCanvas.Edge = _settings.Edge;
+        if (_settings.Edge == "free" && _indicatorMode) SetIndicator(false);
+        if (!_expanded) AnimateToCollapsedSize();
+        _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+        PositionOnEdge();
+        islandCanvas.InvalidateVisual();
+    }
+
+    /// <summary>锁定或解锁胶囊与展开面板拖动位置，并立即落盘。</summary>
+    public void SetPositionLocked(bool locked)
+    {
+        if (locked && (_dockMoving || _dockMoveCandidate))
+            CancelDockMove();
+        if (_settings.PositionLocked == locked) return;
+        _settings.PositionLocked = locked;
+        _settings.RequestSave();
+    }
+
+    /// <summary>重置灵动岛位置回主屏顶部正中（清空多屏记忆与任务栏吸附，解除位置锁定）。</summary>
+    public void ResetPositionToTopCenter()
+    {
+        if (_dockMoving || _dockMoveCandidate)
+            CancelDockMove();
+        _settings.PositionLocked = false;
+        _settings.Edge = "top";
+        _settings.PosAlongEdge = 0.5;
+        _settings.FreePosX = 0.5;
+        _settings.FreePosY = 0.08;
+        _settings.TaskbarDocked = false;
+        _settings.TargetScreenBounds = "";
+        _targetMonitor = IntPtr.Zero;
+        _dpiScale = 0;
+        _screenDip = null;
+        islandCanvas.Edge = "top";
+        _settings.Save();
+        if (!_expanded)
+        {
+            var s = CurrentCollapsedSize();
+            _lastAutoW = s.Width;
+            _bodyW.Snap(s.Width);
+            _bodyH.Snap(s.Height);
+        }
+        IntPtr primaryMon = MonitorFromPoint(new POINT { X = 0, Y = 0 }, MONITOR_DEFAULTTONEAREST);
+        if (primaryMon != IntPtr.Zero)
+            _targetMonitor = primaryMon;
+        _dpiScale = 0;
+        _screenDip = null;
+        _bodyRect = ComputeBodyRect(_bodyW.Value, _bodyH.Value);
+        PositionOnEdge();
+        _targetMonitor = IntPtr.Zero;
+        islandCanvas.InvalidateVisual();
+    }
     public void ApplyItemFiltersExternal() => ApplyItemFilters();
     public string GetHardwareSummary() => _thermal.GetHardwareSummary();
     public void RefreshShelfExternal()
