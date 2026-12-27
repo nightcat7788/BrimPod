@@ -38,34 +38,30 @@ public static class ClipColorParser
 }
 
 /// <summary>
-/// 剪贴板历史（跨平台）：轮询 TopLevel.Clipboard，1.5s 一次，纯内存最多 20 条。
-/// Avalonia 的 Clipboard API 在 macOS/Windows/Linux 都可用；只读，不写不持久化。
+/// 剪贴板历史（Avalonia UI 轮询适配器）：轮询 TopLevel.Clipboard，1.5s 一次；
+/// 底层内存预算、常驻独立限额、串行原子落盘与退出排空全部委托给 <see cref="ClipHistoryStore"/>。
 /// </summary>
 public sealed class ClipboardHistory : IDisposable
 {
-    private readonly List<ClipItem> _items = new();
-    private readonly object _gate = new();
+    private readonly ClipHistoryStore _store;
     private DispatcherTimer? _timer;
     private string? _last;
     private byte[]? _lastImg;   // 上一张图片的引用（去重）
     private long? _lastChangeCount; // macOS NSPasteboard.changeCount 缓存，未变时 O(1) 跳过
     private int _polling;
-    private volatile bool _dirty;
 
-    /// <summary>
-    /// 淘汰超限条目。**常驻（Pinned）项永不参与条数上限淘汰** —— 上限只约束非 Pinned 项。
-    ///
-    /// 【2026-12-08 审查 P1-4】原实现在「全是常驻项」时用第二个 while 无条件删末尾，
-    /// 把用户明确标记「★ 常驻不淘汰」的条目删掉了，与 UI 文案直接矛盾。
-    /// 现改为：非 Pinned 删完后若仍超限，说明全是常驻项 —— 尊重用户选择，保留全部。
-    /// </summary>
-    /// <summary>淘汰超限条目（上限 20）。逻辑在 <see cref="ClipRetention.TrimExcess"/>，此处只转发。</summary>
-    private void TrimExcessLocked() => ClipRetention.TrimExcess(_items, 20);
+    public ClipboardHistory(string? storeDirOverride = null)
+    {
+        _store = new ClipHistoryStore(storeDirOverride);
+        _store.ItemsChanged += () => ItemsChanged?.Invoke();
+    }
 
-    public IReadOnlyList<ClipItem> Items { get { lock (_gate) return _items.ToList(); } }
+    public IReadOnlyList<ClipItem> Items => _store.Items;
+    public string Retention => _store.Retention;
+    public void SetRetention(string? retention) => _store.SetRetention(retention);
 
     public bool Enabled { get; set; } = true;
-    /// <summary>新增一条记录时触发（收起态要实时显示条数）。</summary>
+    /// <summary>新增或变更记录时触发（收起态实时刷新条数）。</summary>
     public event Action? ItemsChanged;
 
     public void Start(TopLevel top)
@@ -79,7 +75,7 @@ public sealed class ClipboardHistory : IDisposable
             try
             {
                 // macOS 优化：先用 O(1) NSPasteboard.changeCount 判断剪贴板是否变化，
-                // 彻底避免截图留在剪贴板时每 1.5s 在 UI 线程重复拷贝高达 50MB 的图片字节。
+                // 彻底避免截图留在剪贴板时每 1.5s 在 UI 线程重复拷贝大图片字节。
                 long? cc = MacInterop.GetPasteboardChangeCount();
                 if (cc.HasValue)
                 {
@@ -93,7 +89,6 @@ public sealed class ClipboardHistory : IDisposable
                 try
                 {
                     var fmts = await clip.GetFormatsAsync();
-                    // 跳过密码管理器等标记的敏感剪贴板格式
                     if (fmts.Any(f => f.Contains("Concealed", StringComparison.OrdinalIgnoreCase)
                                    || f.Contains("Transient", StringComparison.OrdinalIgnoreCase)
                                    || f.Contains("ExcludeClipboardContentFromMonitorProcessing", StringComparison.OrdinalIgnoreCase)
@@ -126,17 +121,11 @@ public sealed class ClipboardHistory : IDisposable
                         }
                         if (png is { Length: > 0 })
                         {
-                            if (png.Length > 50_000_000) return;   // 50MB 上限
+                            if (png.Length > ClipRetention.MaxSingleImageBytes) return;
                             if (_lastImg is null || !_lastImg.AsSpan().SequenceEqual(png))
                             {
                                 _lastImg = png;
-                                lock (_gate)
-                                {
-                                    _items.Insert(0, new ClipItem(DateTime.Now, $"图片 {png.Length / 1024} KB", ClipKind.Image, "") { Image = png });
-                                    TrimExcessLocked();
-                                    _dirty = true;
-                                }
-                                ItemsChanged?.Invoke();
+                                _store.InsertCapturedImage(png);
                             }
                             return;
                         }
@@ -147,22 +136,7 @@ public sealed class ClipboardHistory : IDisposable
                 if (string.IsNullOrWhiteSpace(text) || text == _last) return;
                 _lastImg = null;   // 来了新文本，图片指纹作废
                 _last = text;
-                if (text.Length > 1_000_000) text = text[..1_000_000];
-                var kind = ClipClassifier.Classify(text);
-                string normalized = text.Replace("\r", "");
-                int lines = 1;
-                for (int i = 0; i < normalized.Length; i++)
-                    if (normalized[i] == '\n') lines++;
-                int nl = normalized.IndexOf('\n');
-                string firstLine = (nl >= 0 ? normalized[..nl] : normalized).Trim();
-                if (firstLine.Length > 60) firstLine = firstLine[..60] + "…";
-                lock (_gate)
-                {
-                    _items.Insert(0, new ClipItem(DateTime.Now, firstLine, kind, text) { Lines = lines });
-                    TrimExcessLocked();
-                    _dirty = true;
-                }
-                ItemsChanged?.Invoke();
+                _store.InsertCapturedText(text);
             }
             catch (Exception ex) { Console.Error.WriteLine($"[clipboard] {ex.Message}"); }
             finally { System.Threading.Interlocked.Exchange(ref _polling, 0); }
@@ -170,64 +144,15 @@ public sealed class ClipboardHistory : IDisposable
         _timer.Start();
     }
 
-    /// <summary>
-    /// 删除指定条目（按文本+时间匹配，因为列表是快照）。
-    /// 复制了密码/敏感信息后用它立刻清掉——这是剪贴板管理器的安全刚需，
-    /// 之前只能等它滚出 20 条。
-    /// </summary>
-    public void Remove(string text, DateTime at)
-    {
-        lock (_gate)
-        {
-            if (_items.RemoveAll(it => it.At == at && it.Text == text) > 0) _dirty = true;
-        }
-        ItemsChanged?.Invoke();
-    }
+    public void StopPolling() => _timer?.Stop();
 
-    /// <summary>清空全部记录。</summary>
-    public void ClearAll()
-    {
-        lock (_gate)
-        {
-            if (_items.Count > 0) _dirty = true;
-            _items.Clear();
-        }
-        ItemsChanged?.Invoke();
-    }
+    public void Remove(string text, DateTime at) => _store.Remove(text, at);
 
-    /// <summary>
-    /// 手动加入一条记录（供「从选区添加」等外部入口，以及落盘往返测试用）。
-    /// 按复制时间插入（新的在前）—— 与落盘读回时的排序一致，
-    /// 否则「运行期按加入顺序、重启后按时间顺序」会让列表顺序在重启后跳变。
-    /// </summary>
-    public void Add(ClipItem item)
-    {
-        lock (_gate)
-        {
-            // 找第一个「比它旧」的位置插进去 → 时间新的始终在前
-            int i = _items.FindIndex(it => it.At < item.At);
-            if (i < 0) i = _items.Count;
-            _items.Insert(i, item);
-            TrimExcessLocked();
-            _dirty = true;
-        }
-        ItemsChanged?.Invoke();
-    }
+    public void ClearAll() => _store.ClearAll();
 
-    /// <summary>
-    /// 切换某条的「常驻」标记（右键菜单用）。常驻项不按保留策略清除。
-    /// </summary>
-    public void TogglePin(string text, DateTime at)
-    {
-        lock (_gate)
-        {
-            int i = _items.FindIndex(it => it.At == at && it.Text == text);
-            if (i < 0) return;
-            _items[i] = _items[i] with { Pinned = !_items[i].Pinned };
-            _dirty = true;
-        }
-        ItemsChanged?.Invoke();
-    }
+    public void Add(ClipItem item) => _store.Add(item);
+
+    public void TogglePin(string text, DateTime at) => _store.TogglePin(text, at);
 
     /// <summary>把一条记录写回剪贴板。记录自己写入的序列号，避免下一轮把它当成新条目重复记录。</summary>
     public async Task PickAsync(TopLevel top, ClipItem item)
@@ -239,10 +164,6 @@ public sealed class ClipboardHistory : IDisposable
             if (item.Kind == ClipKind.Image && item.Image is { } png)
             {
                 _lastImg = png;   // 自己写的，下一轮跳过
-                // Avalonia 11 的剪贴板写自定义格式走 SetDataObjectAsync + DataObject。
-                // 【坑】macOS 的 NSPasteboard 认 UTI（public.png），不认 MIME（image/png）；
-                // Windows 反过来。读取端两种都认（见 Start），写入端必须**两个都写**，
-                // 否则 macOS 上粘贴到「预览/微信/浏览器」时对方找不到 public.png → 图片丢了。
                 var dobj = new global::Avalonia.Input.DataObject();
                 dobj.Set("public.png", png);
                 dobj.Set("image/png", png);
@@ -257,7 +178,6 @@ public sealed class ClipboardHistory : IDisposable
         catch (Exception ex) { Console.Error.WriteLine($"[clipboard] pick: {ex.Message}"); }
     }
 
-    /// <summary>IBitmap → PNG 字节（剪贴板返回位图对象时）。</summary>
     private static byte[] EncodePng(global::Avalonia.Media.Imaging.Bitmap bmp)
     {
         using var ms = new System.IO.MemoryStream();
@@ -265,215 +185,19 @@ public sealed class ClipboardHistory : IDisposable
         return ms.ToArray();
     }
 
-    // ==================== 落盘保留（BrimDeck 同款思路）====================
-    // 记录只保存在本机，不加密、不联网。
-    // 文本走 JSON；图片单独存文件（base64 塞进 JSON 会让文件暴涨、读写变慢）。
-    // 保留期：session = 只在内存、退出即清（默认，隐私最稳）；
-    // 1d / 7d / 30d = 落盘，启动时读回，过期的自动清掉（常驻项除外）。
-
-    // 保留策略的纯逻辑已提取到 ClipRetention（P2-6：便于测试工程链接），此处保留同名转发以兼容现有调用点。
-    /// <summary>保留策略的可选值。</summary>
     public static string[] RetentionOptions => ClipRetention.RetentionOptions;
-    /// <summary>保留期 → 天数；session（不落盘）返回 0。</summary>
     public static int RetentionDays(string retention) => ClipRetention.RetentionDays(retention);
-    /// <summary>保留策略的显示标签（走 I18n）。</summary>
     public static string RetentionLabel(string retention) => ClipRetention.RetentionLabel(retention);
+    public static string StoreDir => ClipHistoryStore.DefaultStoreDir;
 
-    /// <summary>剪贴板存储目录（与设置同目录）：%LOCALAPPDATA%/MyIsland/clipboard。</summary>
-    public static string StoreDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "clipboard");
+    public void Save(string? retention = null) => _store.Save(retention);
+    public bool FlushAndSave(string? retention = null, int timeoutMs = 3000) => _store.FlushAndSave(retention, timeoutMs);
+    public void Load(string retention) => _store.Load(retention);
+    public int ApplyRetention(string? retention = null) => _store.ApplyRetention(retention);
 
-    private static string JsonPath => Path.Combine(StoreDir, "clips.json");
-    private static string ImgDir => Path.Combine(StoreDir, "images");
-
-    /// <summary>
-    /// 落盘保存。retention = "session" 时只清目录（退出即清）。
-    /// 写盘失败不抛：记日志即可，剪贴板记录丢了不该让 app 崩。
-    /// </summary>
-    public void Save(string retention)
+    public void Dispose()
     {
-        try
-        {
-            if (RetentionDays(retention) <= 0)
-            {
-                // 不保留：仅在目录存在时清掉旧档
-                if (Directory.Exists(StoreDir)) TryDeleteDir(StoreDir);
-                _dirty = false;
-                return;
-            }
-            if (!_dirty && File.Exists(JsonPath)) return;
-
-            Directory.CreateDirectory(ImgDir);
-            SetOwnerOnlyPermissions(StoreDir, isDir: true);
-            SetOwnerOnlyPermissions(ImgDir, isDir: true);
-            var rows = new List<ClipRow>();
-            List<ClipItem> snap;
-            lock (_gate)
-            {
-                snap = _items.ToList();
-                _dirty = false;
-            }
-            foreach (var it in snap)
-            {
-                string? imgFile = null;
-                if (it.Image is { Length: > 0 } png)
-                {
-                    imgFile = $"{it.At.Ticks}.png";
-                    string imgPath = Path.Combine(ImgDir, imgFile);
-                    if (!File.Exists(imgPath))
-                    {
-                        try
-                        {
-                            File.WriteAllBytes(imgPath, png);
-                            SetOwnerOnlyPermissions(imgPath, isDir: false);
-                        }
-                        catch { imgFile = null; }
-                    }
-                }
-                rows.Add(new ClipRow(it.At, it.Preview, it.Kind.ToString(), it.Text, it.Pinned, it.Lines, imgFile));
-            }
-            var json = System.Text.Json.JsonSerializer.Serialize(rows,
-                new System.Text.Json.JsonSerializerOptions { WriteIndented = false });
-            string tmp = JsonPath + ".tmp";
-            File.WriteAllText(tmp, json);
-            SetOwnerOnlyPermissions(tmp, isDir: false);
-            File.Move(tmp, JsonPath, true);
-            // 清掉不再被任何条目引用的图片。之前 Save 只写不删：条目被删除 / 过期后，
-            // 它的 PNG 永远留在 images/ 里，自动保存每 60 秒跑一次，长期开着
-            // 「保留 30 天」会在磁盘上堆满历史截图。
-            // 顺序必须是「先落 JSON，再删图」：反过来的话中途崩溃会留下
-            // 「JSON 指向已删除文件」的坏档。
-            // ImageFile 可能为 null（纯文本条目 / 图片写盘失败）。Where 不会收窄元素类型，
-            // 所以在 Select 里显式滤掉 null，直接产出 HashSet<string>。
-            var keptImages = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var r in rows)
-                if (!string.IsNullOrEmpty(r.ImageFile)) keptImages.Add(r.ImageFile);
-            DeleteOrphanImages(keptImages);
-        }
-        catch (Exception ex)
-        {
-            _dirty = true;
-            Console.Error.WriteLine($"[clipboard] save: {ex.Message}");
-        }
+        _timer?.Stop();
+        _store.Dispose();
     }
-
-    /// <summary>删除 images/ 里不在 <paramref name="keep"/> 中的文件。单个文件删不掉不影响其它。</summary>
-    private static void DeleteOrphanImages(HashSet<string> keep)
-    {
-        try
-        {
-            if (!Directory.Exists(ImgDir)) return;
-            foreach (var path in Directory.EnumerateFiles(ImgDir, "*.png"))
-            {
-                // 精确匹配：文件名是代码生成的 "{ticks}.png"，对不上的一律视为孤儿。
-                // 只扫 *.png —— 用户若手动往这目录放了别的文件，不动它。
-                if (keep.Contains(Path.GetFileName(path))) continue;
-                try { File.Delete(path); }
-                catch (Exception ex) { Console.Error.WriteLine($"[clipboard] orphan image: {ex.Message}"); }
-            }
-        }
-        catch (Exception ex) { Console.Error.WriteLine($"[clipboard] orphan scan: {ex.Message}"); }
-    }
-
-    /// <summary>
-    /// 读回历史（启动时调用）。retention = "session" 时不读（也不保留任何文件）。
-    /// </summary>
-    public void Load(string retention)
-    {
-        if (RetentionDays(retention) <= 0) { TryDeleteDir(StoreDir); return; }
-        try
-        {
-            if (!File.Exists(JsonPath)) return;
-            var rows = System.Text.Json.JsonSerializer.Deserialize<List<ClipRow>>(File.ReadAllText(JsonPath));
-            if (rows is null) return;
-            var loaded = new List<ClipItem>();
-            foreach (var r in rows)
-            {
-                if (!Enum.TryParse<ClipKind>(r.Kind, out var kind)) kind = ClipKind.Text;
-                byte[]? img = null;
-                string? safeImgFile = null;
-                if (!string.IsNullOrEmpty(r.ImageFile))
-                {
-                    string fileOnly = Path.GetFileName(r.ImageFile);
-                    if (fileOnly == r.ImageFile && fileOnly.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-                    {
-                        safeImgFile = fileOnly;
-                        try
-                        {
-                            string p = Path.Combine(ImgDir, fileOnly);
-                            if (File.Exists(p)) img = File.ReadAllBytes(p);
-                        }
-                        catch { /* 图片读不到就当纯文本条目 */ }
-                    }
-                }
-                loaded.Add(new ClipItem(r.At, r.Preview, kind, r.Text)
-                { Pinned = r.Pinned, Lines = r.Lines <= 0 ? 1 : r.Lines, Image = img, ImageFile = safeImgFile });
-            }
-            lock (_gate)
-            {
-                var merged = _items
-                    .Concat(loaded)
-                    .GroupBy(x => (x.At, x.Kind, x.Text))
-                    .Select(g => g.First())
-                    .OrderByDescending(i => i.At)
-                    .ToList();
-                _items.Clear();
-                _items.AddRange(merged);
-                TrimExcessLocked();
-            }
-            ItemsChanged?.Invoke();
-        }
-        catch (Exception ex) { Console.Error.WriteLine($"[clipboard] load: {ex.Message}"); }
-    }
-
-    private static void SetOwnerOnlyPermissions(string path, bool isDir)
-    {
-        if (OperatingSystem.IsWindows()) return;
-        try
-        {
-            var mode = isDir
-                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            File.SetUnixFileMode(path, mode);
-        }
-        catch { }
-    }
-
-    /// <summary>按保留期清理过期条目（常驻项跳过）。返回被清掉的条数。</summary>
-    public int ApplyRetention(string retention)
-    {
-        int removed;
-        lock (_gate)
-        {
-            removed = ClipRetention.ApplyRetention(_items, retention, DateTime.Now);
-            if (removed > 0) _dirty = true;
-        }
-        if (removed > 0) ItemsChanged?.Invoke();
-        return removed;
-    }
-
-    private static void TryDeleteDir(string dir)
-    {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-        catch { /* 删不掉就留着，下次 Save 会覆盖 */ }
-    }
-
-    /// <summary>落盘用的行结构（图片不进 JSON，只记文件名）。</summary>
-    private sealed class ClipRow
-    {
-        public ClipRow() { }
-        public ClipRow(DateTime at, string preview, string kind, string text, bool pinned, int lines, string? imageFile)
-        {
-            At = at; Preview = preview; Kind = kind; Text = text; Pinned = pinned; Lines = lines; ImageFile = imageFile;
-        }
-        public DateTime At { get; set; }
-        public string Preview { get; set; } = "";
-        public string Kind { get; set; } = "Text";
-        public string Text { get; set; } = "";
-        public bool Pinned { get; set; }
-        public int Lines { get; set; } = 1;
-        public string? ImageFile { get; set; }
-    }
-
-    public void Dispose() => _timer?.Stop();
 }

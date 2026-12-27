@@ -951,6 +951,7 @@ public sealed class IslandWindow : Window
         // 先按保留策略读回历史（保留 N 天时才有档），再开始轮询。
         try
         {
+            _clips.SetRetention(_clipRetention);
             _clips.Load(_clipRetention);
             _clips.ApplyRetention(_clipRetention);
             _canvas.Clips = _clips.Items;
@@ -966,16 +967,16 @@ public sealed class IslandWindow : Window
                 _canvas.MarkDirty();
             }
         };
-        // 保留期清理 + 落盘（每 60 秒一次）：过期条目自动清，磁盘上的档同步更新。
+        // 保留期清理 + 落盘（每 60 秒一次）：统一由 ClipHistoryStore._saveGate 串行执行并读取最新保留策略，杜绝新旧快照竞态回滚。
         var clipSaveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
         clipSaveTimer.Tick += (_, _) =>
         {
-            string ret = _clipRetention;
-            if (ClipboardHistory.RetentionDays(ret) <= 0) return;
+            if (ClipboardHistory.RetentionDays(_clipRetention) <= 0) return;
             RunBg(() =>
             {
-                _clips.ApplyRetention(ret);
-                _clips.Save(ret);
+                if (ClipboardHistory.RetentionDays(_clips.Retention) <= 0) return;
+                _clips.ApplyRetention();
+                _clips.Save();
             });
         };
         clipSaveTimer.Start();
@@ -3167,11 +3168,12 @@ public sealed class IslandWindow : Window
                 SetClipRetention = r =>
                 {
                     _clipRetention = r;
+                    _clips.SetRetention(r);
                     UpdateSetting(s => s.ClipboardRetention = r);
                     RunBg(() =>
                     {
-                        if (ClipboardHistory.RetentionDays(r) > 0) _clips.ApplyRetention(r);
-                        _clips.Save(r);
+                        if (ClipboardHistory.RetentionDays(_clips.Retention) > 0) _clips.ApplyRetention();
+                        _clips.Save();
                         Dispatcher.UIThread.Post(() => _canvas.Clips = _clips.Items);
                     });
                 },
@@ -3588,11 +3590,12 @@ public sealed class IslandWindow : Window
                 mi.Click += (_, _) =>
                 {
                     _clipRetention = n;
+                    _clips.SetRetention(n);
                     UpdateSetting(s => s.ClipboardRetention = n);
                     RunBg(() =>
                     {
-                        if (ClipboardHistory.RetentionDays(n) > 0) _clips.ApplyRetention(n);
-                        _clips.Save(n);
+                        if (ClipboardHistory.RetentionDays(_clips.Retention) > 0) _clips.ApplyRetention();
+                        _clips.Save();
                         Dispatcher.UIThread.Post(() =>
                         {
                             _canvas.Clips = _clips.Items;
@@ -3710,7 +3713,10 @@ public sealed class IslandWindow : Window
     {
         // P3-4：成对退订，避免 Screens 静态事件长期持有本窗口
         try { Screens.Changed -= OnScreensChanged; } catch { }
-        try { _clips.Save(_clipRetention); }
+        _clipSaveTimer?.Stop();
+        _clipsTimer.Stop();
+        _clips.StopPolling();
+        try { _clips.FlushAndSave(_clipRetention, timeoutMs: 3000); }
         catch (Exception ex) { Console.Error.WriteLine($"[clipboard] save on exit: {ex.Message}"); }
         try { _settings.Save(); _settings.Dispose(); }
         catch (Exception ex) { Console.Error.WriteLine($"[settings] save on exit: {ex.Message}"); }
@@ -3721,8 +3727,6 @@ public sealed class IslandWindow : Window
         _cycleTimer.Stop();
         _weatherTimer.Stop();
         _weatherUiTimer.Stop();
-        _clipsTimer.Stop();
-        _clipSaveTimer?.Stop();
         _alertClearTimer?.Stop();
         _alertClearTimer = null;
         _screensTimer.Stop();

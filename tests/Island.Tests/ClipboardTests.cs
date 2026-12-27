@@ -51,5 +51,16 @@ internal static class ClipboardTests
         ClipboardService.TrimList(fullPinned, maxCount: 2, maxAge: TimeSpan.FromDays(1), maxBytes: 8);
         check("常驻项已达条数与字节上限时，刚复制的 index 0 新条目绝不被当场误删",
             fullPinned.Count == 3 && fullPinned[0].Full == "fresh-copy");
+
+        var excessPinnedWin = Enumerable.Range(0, 6)
+            .Select(i => new ClipboardItem(DateTime.Now.AddMinutes(-i), "text", $"p{i}", $"p{i}")
+            {
+                Sequence = (uint)(100 - i),
+                Pinned = true,
+            })
+            .ToList();
+        ClipboardService.TrimList(excessPinnedWin, maxCount: 3, maxAge: TimeSpan.FromDays(1), maxBytes: 1024 * 1024, maxPinnedCount: 4, maxPinnedBytes: 1024 * 1024);
+        check("Windows 剪贴板常驻硬预算：超出独立常驻条数上限时淘汰最旧常驻项",
+            excessPinnedWin.Count == 4 && excessPinnedWin[0].Full == "p0" && excessPinnedWin[^1].Full == "p3");
     }
 }

@@ -172,6 +172,8 @@ jobs:
 
           bash packaging/macos/publish.sh publish/osx-arm64
           APP_VERSION="$VER" bash packaging/macos/make-app.sh publish/osx-arm64 publish/osx-arm64
+          ./publish/osx-arm64/ddc-helper --self-test
+          ./publish/osx-arm64/BrimPod.app/Contents/MacOS/Island.Avalonia --self-test
 
           mkdir -p publish/macos-final
           ditto -c -k --sequesterRsrc --keepParent \

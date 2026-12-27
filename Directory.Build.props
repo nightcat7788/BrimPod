@@ -15,12 +15,12 @@
     另外，产物文件名（BrimPod-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.6.3 —— 双端四语言全量补齐、动态文本与设置中心实时热刷新、用户原文防篡改与仓库语言识别修正 -->
-    <Version>1.6.3</Version>
+    <!-- 语义化版本：1.6.4 —— 凭据零明文落盘加固、剪贴板串行落盘与持久化硬上限、单实例 Fail-Closed 守卫与 macOS 本体自检 -->
+    <Version>1.6.4</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.6.0.0</AssemblyVersion>
-    <FileVersion>1.6.3.0</FileVersion>
-    <InformationalVersion>1.6.3</InformationalVersion>
+    <FileVersion>1.6.4.0</FileVersion>
+    <InformationalVersion>1.6.4</InformationalVersion>
   </PropertyGroup>
 
   <!--

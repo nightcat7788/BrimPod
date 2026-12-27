@@ -45,7 +45,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build Native Helpers, Run DDC Self-Test & Publish macOS Bundle
+      - name: Build Native Helpers, Run DDC & BrimPod Self-Tests & Publish macOS Bundle
         shell: bash
         run: |
           set -euo pipefail
@@ -53,3 +53,4 @@ jobs:
           chmod +x packaging/macos/*.sh tools/display-tools/build.sh
           bash packaging/macos/publish.sh publish/osx-arm64
           ./publish/osx-arm64/ddc-helper --self-test
+          ./publish/osx-arm64/Island.Avalonia --self-test

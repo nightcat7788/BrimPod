@@ -2,6 +2,20 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.6.4]
+
+### 安全与持久化审计加固：凭据零明文、剪贴板并发互斥与硬上限、单实例 Fail-Closed 及 macOS 本体自检（Windows & macOS）
+- **凭据存储跨平台零明文落盘加固（`MacSecretStore`）**：
+  - 彻底移除 Avalonia 非 macOS 分支的明文 `*.sec` 文件回退：macOS 继续走 `/usr/bin/security -i` 登录钥匙串；Windows 分支直接调用原生 `crypt32.dll!CryptProtectData`（DPAPI 当前用户加密落盘 `*.dpapi`，发现历史遗留 `*.sec` 时自动迁移加密并物理删除明文文件）；其余无系统密钥服务的平台仅保留在当前进程会话内存，绝不向磁盘写入任何明文凭据。
+- **剪贴板历史串行落盘、唯一临时文件与退出排空（`ClipHistoryStore`）**：
+  - 抽离零 UI 依赖的 `ClipHistoryStore` 持久化内核，以 `SemaphoreSlim` 串行化全部定时保存、保留策略切换、历史加载与 `"session"` 清目录流程，采用单调变更版本号与 `*.tmp.<pid>.<guid>` 唯一临时文件原子替换（自动清理孤儿图片与残留临时文件），杜绝新旧快照并发覆盖回滚；窗口退出前先停轮询再执行 `FlushAndSave` 同步等待在途保存完成。
+- **双端剪贴板持久化与常驻项（Pinned）硬上限**：
+  - 双端 `Load` 解析前强制校验非重解析点与文件体积上限（macOS `clips.json <= 8 MB`、Windows `clipboard-history.json <= 24 MB`）、最大加载行数（`<= 120` 行）、单条文本长度（`<= 256K` 字符）及单张图片体积上限（macOS `<= 16 MB`、Windows 缩略图 `<= 2 MB`，超限在 `ReadAllBytes` 前直接跳过）。
+  - 为 `Pinned`（常驻）条目增设独立硬预算（最多 `50` 条、macOS `64 MB` / Windows `16 MB`），并在切换置顶时即时裁剪最旧超限常驻项（保护最新复制项），防止长期运行内存或磁盘无限增长。
+- **单实例锁 Fail-Closed 守卫与 macOS 本体 `--self-test` CI 门禁**：
+  - 新增 `SingleInstanceGuard`：区分运行中实例锁冲突（退出码 `0`）与权限/路径建锁异常（Fail-Closed 安全退出，退出码 `1`），不再放行多 GUI 实例。
+  - `Island.Avalonia` 新增 `--self-test` 隔离自检模式并接入 GitHub Actions `ci.yml` 与 `release.yml`（直接校验签名后的 `BrimPod.app` 本体启动与 9 项核心自检）；全量零依赖单元测试扩充至 **536 条**全部通过。
+
 ## [1.6.3]
 
 ### 双端四语言全量补齐、设置中心免重开实时热刷新与用户数据原文保护（Windows & macOS）

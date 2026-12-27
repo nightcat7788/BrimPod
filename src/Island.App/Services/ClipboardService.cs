@@ -47,8 +47,13 @@ public static class ClipboardService
     private const int WM_CLIPBOARDUPDATE = 0x031D;
 
     private const int Max = 50;
+    private const int MaxPinnedCount = 50;
     private const int MaxSingleTextChars = 256 * 1024;
+    private const int MaxSingleImagePngBytes = 2 * 1024 * 1024;
     private const long MaxTotalBytes = 4 * 1024 * 1024;
+    private const long MaxPinnedBytes = 16L * 1024 * 1024;
+    private const long MaxHistoryFileBytes = 24L * 1024 * 1024;
+    private const int MaxLoadedRows = 120;
     private static string _retention = "session";
     private static bool _initialLoadPending;
     private static long _saveVersion;
@@ -411,6 +416,7 @@ public static class ClipboardService
             int idx = _items.FindIndex(x => x.At == at && x.Sequence == seq && x.Full == full);
             if (idx < 0) return;
             _items[idx] = _items[idx] with { Pinned = !_items[idx].Pinned };
+            TrimLocked();
         }
         SaveIfNeeded();
         Changed?.Invoke();
@@ -495,7 +501,13 @@ public static class ClipboardService
         return text.Trim();
     }
 
-    internal static void TrimList(List<ClipboardItem> list, int maxCount, TimeSpan maxAge, long maxBytes)
+    internal static void TrimList(
+        List<ClipboardItem> list,
+        int maxCount,
+        TimeSpan maxAge,
+        long maxBytes,
+        int maxPinnedCount = MaxPinnedCount,
+        long maxPinnedBytes = MaxPinnedBytes)
     {
         DateTime now = DateTime.Now;
         for (int i = list.Count - 1; i >= 1; i--)
@@ -517,7 +529,29 @@ public static class ClipboardService
             }
         }
 
-        // 当常驻条目已满或接近 maxCount / maxBytes 时，仍为非常驻新条目保留独立滑动窗口，且绝不删刚复制的 index 0
+        // 1) 常驻条目独立硬预算（超出时从最旧的常驻项淘汰，保护 index 0）
+        if (maxPinnedCount > 0 && pinnedCount > maxPinnedCount)
+        {
+            for (int i = list.Count - 1; i >= 1 && pinnedCount > maxPinnedCount; i--)
+            {
+                if (!list[i].Pinned) continue;
+                pinnedCount--;
+                pinnedBytes -= ItemBytes(list[i]);
+                list.RemoveAt(i);
+            }
+        }
+        if (maxPinnedBytes > 0 && pinnedBytes > maxPinnedBytes)
+        {
+            for (int i = list.Count - 1; i >= 1 && pinnedBytes > maxPinnedBytes && pinnedCount > 1; i--)
+            {
+                if (!list[i].Pinned) continue;
+                pinnedCount--;
+                pinnedBytes -= ItemBytes(list[i]);
+                list.RemoveAt(i);
+            }
+        }
+
+        // 2) 非常驻条目滑动窗口预算（绝不删刚复制的 index 0）
         int effectiveMaxCount = Math.Max(maxCount, pinnedCount + Math.Max(1, Math.Min(10, maxCount / 2)));
         while (list.Count > effectiveMaxCount)
         {
@@ -579,23 +613,41 @@ public static class ClipboardService
         try
         {
             string path = HistoryFilePath;
-            if (!File.Exists(path)) return;
-            string json = File.ReadAllText(path);
+            var fi = new FileInfo(path);
+            if (!fi.Exists || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                return;
+            if (fi.Length <= 0 || fi.Length > MaxHistoryFileBytes)
+                return;
+            string json = File.ReadAllText(fi.FullName);
             var dtos = JsonSerializer.Deserialize<List<PersistedDto>>(json);
-            if (dtos is null) return;
+            if (dtos is null || dtos.Count == 0) return;
             _items.Clear();
             uint seqSeed = 1;
+            int loadedCount = 0;
             foreach (var d in dtos)
             {
-                _items.Add(new ClipboardItem(d.At, d.Kind, d.Preview, d.Full)
+                if (loadedCount >= MaxLoadedRows) break;
+                string safeFull = (d.Full?.Length ?? 0) > MaxSingleTextChars
+                    ? d.Full![..MaxSingleTextChars]
+                    : (d.Full ?? "");
+                string safePreview = (d.Preview?.Length ?? 0) > 120
+                    ? d.Preview![..120]
+                    : (d.Preview ?? "");
+                byte[]? safePng = d.ImagePng is { Length: > 0 } png && png.Length <= MaxSingleImagePngBytes
+                    ? png
+                    : null;
+                if (string.Equals(d.Kind, "image", StringComparison.OrdinalIgnoreCase) && safePng is null && string.IsNullOrEmpty(safeFull))
+                    continue;
+                _items.Add(new ClipboardItem(d.At, d.Kind ?? "text", safePreview, safeFull)
                 {
                     Sequence = seqSeed++,
-                    Category = d.Category,
+                    Category = d.Category ?? "common",
                     Lines = Math.Max(1, d.Lines),
                     Pinned = d.Pinned,
                     HexColor = d.HexColor,
-                    ImagePng = d.ImagePng,
+                    ImagePng = safePng,
                 });
+                loadedCount++;
             }
         }
         catch { }

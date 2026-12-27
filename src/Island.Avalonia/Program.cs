@@ -10,7 +10,7 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        // 只读本地 MCP 模式：不抢单实例锁、不重定向 stdout/stderr、不初始化图形界面
+        // 只读本地 MCP 与无头自动化自检模式：不抢用户实例锁、不污染真实配置目录、不启动图形窗口
         foreach (string a in args)
         {
             if (a.Equals("--mcp", StringComparison.OrdinalIgnoreCase))
@@ -20,12 +20,23 @@ internal static class Program
                     loadState: () => Island.Core.Monitoring.McpStateStore.Load());
                 return;
             }
+            if (a.Equals("--self-test", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = RunSelfTest();
+                return;
+            }
         }
 
-        // 先获取单实例锁再轮转日志：避免二次启动在退出前覆盖/截断运行中实例的 app.log 与 app.log.1（PanicWatch 基线）
-        if (!TryAcquireSingleInstance())
+        // 先获取单实例锁再轮转日志：已被占用则静默退出(0)，建锁异常则 Fail-Closed 非零退出(1)，绝不放行多实例
+        if (!SingleInstanceGuard.TryAcquire(null, out _instanceLock, out bool isContention, out string? lockErr))
         {
-            Console.Error.WriteLine("[startup] 已有 BrimPod 实例在运行，本次启动退出。");
+            if (isContention)
+            {
+                Console.Error.WriteLine("[startup] 已有 BrimPod 实例在运行，本次启动退出。");
+                return;
+            }
+            Console.Error.WriteLine($"[startup] 单实例锁创建失败，安全退出以防多实例状态竞争: {lockErr}");
+            Environment.ExitCode = 1;
             return;
         }
         // 日志落盘：代码里有 31 处 Console.Error 诊断点（DDC 失败原因 / 热键注册 / 布局告警），
@@ -49,25 +60,108 @@ internal static class Program
         }
     }
 
-    private static bool TryAcquireSingleInstance()
+    private static int RunSelfTest()
     {
+        string root = Path.Combine(Path.GetTempPath(), $"brimpod-av-selftest-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        string? prevTrafficDir = Island.Core.Monitoring.NetworkTrafficLedger.DirectoryOverride;
+        var savedLang = Island.Core.Monitoring.I18n.Current;
+        var results = new List<(string Name, bool Ok)>();
+        void Assert(string name, bool ok) => results.Add((name, ok));
+
         try
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland");
-            Directory.CreateDirectory(dir);
-            string lockPath = Path.Combine(dir, "avalonia-instance.lock");
-            _instanceLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
+            Directory.CreateDirectory(root);
+
+            // 1) Avalonia AppBuilder 装配校验（验证运行时程序集与 Skia 配置在当前架构可正常解析，不触发 GUI 窗口）
+            var appBuilder = BuildAvaloniaApp();
+            Assert("avalonia-builder", appBuilder is not null);
+
+            // 2) 单实例锁守卫：正常独占、二次竞争拦截、坏路径 Fail-Closed、释放后重获
+            string lockDir = Path.Combine(root, "lock");
+            bool firstOk = SingleInstanceGuard.TryAcquire(lockDir, out var h1, out bool c1, out _);
+            bool secondOk = SingleInstanceGuard.TryAcquire(lockDir, out var h2, out bool c2, out _);
+            h2?.Dispose();
+            h1?.Dispose();
+            bool reacquireOk = SingleInstanceGuard.TryAcquire(lockDir, out var h3, out _, out _);
+            h3?.Dispose();
+            string fileAsDir = Path.Combine(root, "not-a-dir.bin");
+            File.WriteAllText(fileAsDir, "x");
+            bool badPathOk = SingleInstanceGuard.TryAcquire(fileAsDir, out var hBad, out bool cBad, out _);
+            hBad?.Dispose();
+            Assert("single-instance-guard", firstOk && !c1 && !secondOk && c2 && reacquireOk && !badPathOk && !cBad);
+
+            // 3) 凭据存储：命令转义与无系统钥匙串回退零明文文件校验
+            string secDir = Path.Combine(root, "secrets-mem");
+            var memSecrets = new MacSecretStore(secDir, forceSessionOnly: true);
+            memSecrets.Set("token-k", "sk-secret-self-test");
+            bool memRoundTrip = memSecrets.Get("token-k") == "sk-secret-self-test" && memSecrets.Has("token-k");
+            bool noPlainFiles = !Directory.Exists(secDir) || !Directory.EnumerateFileSystemEntries(secDir).Any();
+            memSecrets.Delete("token-k");
+            string batchCmd = MacSecretStore.FormatSecurityBatchAddCommand("svc", "acc\"1", "sk-secret");
+            Assert("secret-store-no-plaintext", memRoundTrip && noPlainFiles && !memSecrets.Has("token-k")
+                && !batchCmd.Contains("sk-secret", StringComparison.Ordinal));
+
+            // 4) 剪贴板持久化：并发串行保存 + 常驻独立上限 + 超限文件拦截 + session 清空
+            string clipDir = Path.Combine(root, "clips");
+            using (var store = new ClipHistoryStore(clipDir))
+            {
+                store.SetRetention("7d");
+                for (int i = 0; i < 6; i++)
+                    store.InsertCapturedText($"clip-{i}", DateTime.Now.AddSeconds(i));
+                var tasks = Enumerable.Range(0, 12).Select(idx => Task.Run(() =>
+                {
+                    store.InsertCapturedText($"concurrent-{idx}", DateTime.Now.AddSeconds(10 + idx));
+                    store.Save("7d");
+                })).ToArray();
+                Task.WaitAll(tasks);
+                bool flushed = store.FlushAndSave("7d", 3000);
+                bool noTmp = !Directory.EnumerateFiles(clipDir, "*.tmp.*", SearchOption.AllDirectories).Any();
+                using var reader = new ClipHistoryStore(clipDir);
+                reader.Load("7d");
+                Assert("clip-store-concurrent-save", flushed && noTmp && reader.Items.Count > 0);
+
+                store.FlushAndSave("session", 3000);
+                Assert("clip-store-session-wipe", !Directory.Exists(clipDir));
+            }
+
+            // 5) 跨平台核心策略（自由拖动磁吸、窗口策略、流量账本、四语言 I18n）
+            var snap = Island.Core.Monitoring.DockDragPolicy.ResolveDropPlacement(500, 10, 200, 36, 0, 0, 1920, 1080);
+            Assert("dock-edge-snap", snap.Edge == "top");
+            Assert("window-whitelist", Island.Core.Monitoring.WindowPolicy.MatchesProcessWhitelist("Safari", "code, safari"));
+
+            string trafficDir = Path.Combine(root, "traffic");
+            Island.Core.Monitoring.NetworkTrafficLedger.DirectoryOverride = trafficDir;
+            var ledger = new Island.Core.Monitoring.NetworkTrafficLedger();
+            ledger.Record(1024, 512, 100, 50, new[] { new Island.Core.Monitoring.AdapterTrafficDelta("en0", "Wi-Fi", "wifi", true, 1024, 512) });
+            var ts = ledger.BuildSnapshot(Array.Empty<Island.Core.Monitoring.AppTrafficStat>(), true);
+            Assert("traffic-ledger", ts.TodayDown == 1024 && ts.TodayUp == 512);
+
+            Island.Core.Monitoring.I18n.SetLanguage("en");
+            string en = ClipRetention.RetentionLabel("7d");
+            Island.Core.Monitoring.I18n.SetLanguage("ja");
+            string ja = ClipRetention.RetentionLabel("7d");
+            Assert("i18n-live", en == "Keep 7 Days" && ja == "7日間保持");
+
+            bool allOk = results.TrueForAll(r => r.Ok);
+            string summary = string.Join(", ", results.Select(r => $"{r.Name}:{(r.Ok ? "PASS" : "FAIL")}"));
+            if (allOk)
+            {
+                Console.WriteLine($"[self-test] PASS ({results.Count}/{results.Count}) — {summary}");
+                return 0;
+            }
+            Console.Error.WriteLine($"[self-test] FAIL — {summary}");
+            return 1;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[startup] single-instance lock skipped: {ex.Message}");
-            return true;
+            Console.Error.WriteLine($"[self-test] EXCEPTION: {ex}");
+            return 1;
+        }
+        finally
+        {
+            Island.Core.Monitoring.NetworkTrafficLedger.DirectoryOverride = prevTrafficDir;
+            Island.Core.Monitoring.I18n.SetLanguage(savedLang.ToString());
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
         }
     }
 
