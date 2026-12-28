@@ -50,6 +50,9 @@
     <Compile Include="..\Island.Core\Monitoring\SamplerDemand.cs" Link="Merged\SamplerDemand.cs" />
     <Compile Include="..\Island.Core\Monitoring\ThermalSensorGuard.cs" Link="Merged\ThermalSensorGuard.cs" />
     <Compile Include="..\Island.Core\Monitoring\HidPeripheralProtocol.cs" Link="Merged\HidPeripheralProtocol.cs" />
+    <Compile Include="..\Island.Core\Monitoring\AirPodsBleParser.cs" Link="Merged\AirPodsBleParser.cs" />
+    <Compile Include="..\Island.Core\Monitoring\CountdownTimerEngine.cs" Link="Merged\CountdownTimerEngine.cs" />
+    <Compile Include="..\Island.Core\Monitoring\LunarCalendarEngine.cs" Link="Merged\LunarCalendarEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\IslandMotion.cs" Link="Merged\IslandMotion.cs" />
     <Compile Include="..\Island.Core\Monitoring\LyricsEngine.cs" Link="Merged\LyricsEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\JsonPluginEngine.cs" Link="Merged\JsonPluginEngine.cs" />

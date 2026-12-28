@@ -70,6 +70,7 @@ RunSuite(nameof(RenderModeTests), () => RenderModeTests.Run(Check));
 RunSuite(nameof(FeatureSuiteTests), () => FeatureSuiteTests.Run(Check));
 RunSuite(nameof(AssistantTests), () => AssistantTests.Run(Check));
 RunSuite(nameof(NetworkTrafficTests), () => NetworkTrafficTests.Run(Check));
+RunSuite(nameof(EnhancementsCoreTests), () => EnhancementsCoreTests.Run(Check));
 
 if (failures.Count > 0)
 {
