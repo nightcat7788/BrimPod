@@ -37,6 +37,10 @@ public sealed class Settings : IDisposable
     public bool HideInScreenshots { get; set; } = false;
     /// <summary>顶部收起态自动避让前台最大化/贴顶窗口右上角的控制按钮（关闭/最大化/最小化）。</summary>
     public bool AvoidWindowButtons { get; set; } = true;
+    /// <summary>顶部收起态自动避让贴顶浏览器/WPS 的标签栏与窗口控制按钮。</summary>
+    public bool AvoidBrowserTabs { get; set; } = true;
+    /// <summary>切换输入法中/英模式或 Caps Lock 状态时，弹出 1.5 秒瞬态轻提示。</summary>
+    public bool ImeToastEnabled { get; set; } = true;
     /// <summary>全屏隐藏白名单（逗号分隔的 .exe 进程名，命中时不隐藏）。</summary>
     public string FullscreenWhitelist { get; set; } = "";
     /// <summary>最大化缩成小黑条白名单（逗号分隔的 .exe 进程名，命中时不缩小）。</summary>
@@ -75,6 +79,8 @@ public sealed class Settings : IDisposable
     public int TempAlertThreshold { get; set; } = 90;
     public bool BatteryAlertEnabled { get; set; } = true;
     public int BatteryAlertThreshold { get; set; } = 20;
+    /// <summary>外设低电提醒阈值（百分比，范围 5..50，默认 20）。</summary>
+    public int PeripheralLowBatteryPercent { get; set; } = 20;
     /// <summary>外设达到阈值后，在 10% 严重低电与 5% 紧急低电各再提醒一次。</summary>
     public bool BatteryAlertTiered { get; set; } = true;
     /// <summary>记录本机与外设真实电量历史；仅本地保存，保留 30 天，关闭后停止新增但不清空旧记录。</summary>
@@ -104,6 +110,12 @@ public sealed class Settings : IDisposable
     public bool AiQuotaNestedRings { get; set; } = true;
     public bool AiQuotaRingLetters { get; set; } = true;
     public string AiQuotaCustomPricesJson { get; set; } = "";
+    /// <summary>AI 额度预警阈值（已用百分比，范围 30..95，默认 70）。</summary>
+    public int QuotaWarningPercent { get; set; } = 70;
+    /// <summary>AI 额度告警阈值（已用百分比，范围 50..99，且高于预警阈值，默认 90）。</summary>
+    public int QuotaCriticalPercent { get; set; } = 90;
+    /// <summary>上次使用的倒计时/番茄钟分钟数（范围 1..180，默认 25）。</summary>
+    public int LastTimerMinutes { get; set; } = 25;
     /// <summary>允许本地 AI 客户端通过 `--mcp` 只读查询硬件状态、AI 额度汇总与近期告警（默认关闭）。</summary>
     public bool McpEnabled { get; set; } = false;
 
@@ -160,6 +172,11 @@ public sealed class Settings : IDisposable
         MonitorIntervalMs = Math.Clamp(MonitorIntervalMs, MonitorIntervalMinMs, MonitorIntervalMaxMs);
         TempAlertThreshold = Math.Clamp(TempAlertThreshold, TempAlertMinC, TempAlertMaxC);
         BatteryAlertThreshold = Math.Clamp(BatteryAlertThreshold, 5, 60);
+        PeripheralLowBatteryPercent = Math.Clamp(PeripheralLowBatteryPercent, 5, 50);
+        QuotaWarningPercent = Math.Clamp(QuotaWarningPercent, 30, 95);
+        int minCritical = Math.Min(99, Math.Max(50, QuotaWarningPercent + 5));
+        QuotaCriticalPercent = Math.Clamp(QuotaCriticalPercent, minCritical, 99);
+        LastTimerMinutes = Math.Clamp(LastTimerMinutes, 1, 180);
         PetPhaseSeconds = Math.Clamp(PetPhaseSeconds, 3, 300);
         InfoPhaseSeconds = Math.Clamp(InfoPhaseSeconds, 3, 300);
         if (double.IsNaN(PosAlongEdge) || double.IsInfinity(PosAlongEdge)) PosAlongEdge = 0.5;
@@ -318,6 +335,8 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(HideFullscreen), out bool hideFullscreen)) HideFullscreen = hideFullscreen;
         if (TryReadField(root, nameof(HideInScreenshots), out bool hideShot)) HideInScreenshots = hideShot;
         if (TryReadField(root, nameof(AvoidWindowButtons), out bool avoidBtn)) AvoidWindowButtons = avoidBtn;
+        if (TryReadField(root, nameof(AvoidBrowserTabs), out bool avoidTabs)) AvoidBrowserTabs = avoidTabs;
+        if (TryReadField(root, nameof(ImeToastEnabled), out bool imeToast)) ImeToastEnabled = imeToast;
         if (TryReadField(root, nameof(FullscreenWhitelist), out string fsWl)) FullscreenWhitelist = fsWl;
         if (TryReadField(root, nameof(MaximizeWhitelist), out string maxWl)) MaximizeWhitelist = maxWl;
         if (TryReadField(root, nameof(NotificationsEnabled), out bool notifOn)) NotificationsEnabled = notifOn;
@@ -350,6 +369,7 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(TempAlertThreshold), out int threshold)) TempAlertThreshold = threshold;
         if (TryReadField(root, nameof(BatteryAlertEnabled), out bool battAlert)) BatteryAlertEnabled = battAlert;
         if (TryReadField(root, nameof(BatteryAlertThreshold), out int battThreshold)) BatteryAlertThreshold = battThreshold;
+        if (TryReadField(root, nameof(PeripheralLowBatteryPercent), out int periphLow)) PeripheralLowBatteryPercent = periphLow;
         if (TryReadField(root, nameof(BatteryAlertTiered), out bool battTiered)) BatteryAlertTiered = battTiered;
         if (TryReadField(root, nameof(BatteryHistoryEnabled), out bool battHistory)) BatteryHistoryEnabled = battHistory;
         if (TryReadField(root, nameof(City), out string city)) City = city;
@@ -368,6 +388,9 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(AiQuotaNestedRings), out bool aiNested)) AiQuotaNestedRings = aiNested;
         if (TryReadField(root, nameof(AiQuotaRingLetters), out bool aiLetters)) AiQuotaRingLetters = aiLetters;
         if (TryReadField(root, nameof(AiQuotaCustomPricesJson), out string aiPrices)) AiQuotaCustomPricesJson = aiPrices;
+        if (TryReadField(root, nameof(QuotaWarningPercent), out int quotaWarn)) QuotaWarningPercent = quotaWarn;
+        if (TryReadField(root, nameof(QuotaCriticalPercent), out int quotaCrit)) QuotaCriticalPercent = quotaCrit;
+        if (TryReadField(root, nameof(LastTimerMinutes), out int lastTimer)) LastTimerMinutes = lastTimer;
         if (TryReadField(root, nameof(McpEnabled), out bool mcpEnabled)) McpEnabled = mcpEnabled;
 
         // 一次性平滑迁移：对齐悬浮圆角信息胶囊（03:08 [C]% [M]% [G]% [D]% │ [C]° [G]° [B]% │ ↓ ↑），

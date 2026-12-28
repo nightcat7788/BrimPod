@@ -1063,6 +1063,59 @@ public static class I18n
             return true;
         }
 
+        // 9. 月历、节假日倒计时、番茄钟与 AirPods 多部件电量动态模板（严格 ^...$ 锚点）
+        var mDaysLeft = Regex.Match(s, @"^还有\s*(\d+)\s*天$");
+        if (mDaysLeft.Success)
+        {
+            string n = mDaysLeft.Groups[1].Value;
+            string en = n == "1" ? "1 day left" : $"{n} days left";
+            result = ForLang(lang, en, $"あと {n} 日", $"還有 {n} 天");
+            return true;
+        }
+        var mHolidayCd = Regex.Match(s, @"^距离\s*([\u4E00-\u9FFF]{1,6})\s*还有\s*(\d+)\s*天$");
+        if (mHolidayCd.Success)
+        {
+            string name = TranslateCore(mHolidayCd.Groups[1].Value, lang, allowZhTwFallback: false);
+            string n = mHolidayCd.Groups[2].Value;
+            string en = n == "1" ? $"{name} in 1 day" : $"{name} in {n} days";
+            result = ForLang(lang, en, $"{name}まであと {n} 日", $"距離 {name} 還有 {n} 天");
+            return true;
+        }
+        var mHolidayToday = Regex.Match(s, @"^距离\s*([\u4E00-\u9FFF]{1,6})\s*就是今天$");
+        if (mHolidayToday.Success)
+        {
+            string name = TranslateCore(mHolidayToday.Groups[1].Value, lang, allowZhTwFallback: false);
+            result = ForLang(lang, $"{name} is today", $"今日は{name}", $"距離 {name} 就是今天");
+            return true;
+        }
+        var mYearMonth = Regex.Match(s, @"^(\d{4})年(\d{1,2})月$");
+        if (mYearMonth.Success
+            && int.TryParse(mYearMonth.Groups[2].Value, out int ymMon) && ymMon is >= 1 and <= 12)
+        {
+            string yr = mYearMonth.Groups[1].Value;
+            result = ForLang(lang, $"{EnMonths[ymMon - 1]} {yr}", $"{yr}年{ymMon}月", $"{yr}年{ymMon}月");
+            return true;
+        }
+        var mMinPreset = Regex.Match(s, @"^(\d+)\s*分钟$");
+        if (mMinPreset.Success)
+        {
+            string n = mMinPreset.Groups[1].Value;
+            result = ForLang(lang, $"{n} min", $"{n} 分", $"{n} 分鐘");
+            return true;
+        }
+        var mAirPods = Regex.Match(s, @"^(?:L|左)\s*(\d+%⚡?)\s*·\s*(?:R|右)\s*(\d+%⚡?)(?:\s*·\s*盒\s*(\d+%⚡?))?$");
+        if (mAirPods.Success)
+        {
+            string l = mAirPods.Groups[1].Value;
+            string r = mAirPods.Groups[2].Value;
+            string c = mAirPods.Groups[3].Success ? mAirPods.Groups[3].Value : "";
+            string en = c.Length > 0 ? $"L {l} · R {r} · Case {c}" : $"L {l} · R {r}";
+            string ja = c.Length > 0 ? $"左 {l} · 右 {r} · ケース {c}" : $"左 {l} · 右 {r}";
+            string tw = c.Length > 0 ? $"左 {l} · 右 {r} · 盒 {c}" : $"左 {l} · 右 {r}";
+            result = ForLang(lang, en, ja, tw);
+            return true;
+        }
+
         return false;
     }
 
@@ -2085,6 +2138,102 @@ public static class I18n
         ["无法启动子进程"] = ("Failed to start child process", "サブプロセスを起動できません", "無法啟動子行程"),
         ["是"] = ("Yes", "はい", "是"),
         ["否"] = ("No", "いいえ", "否"),
+
+        // v1.7 桌面体验增强：输入法/大写提示、外设低电与三电量、浏览器顶栏避让、AI 额度增强、倒计时/番茄钟、月历与农历
+        ["输入法与大写提示"] = ("Input Method & Caps Lock Toast", "IME・Caps Lock 通知", "輸入法與大寫提示"),
+        ["切换输入法或 Caps Lock 时弹出轻提示"] = ("Show a brief toast when switching input method or Caps Lock", "入力方式や Caps Lock 切替時に軽い通知を表示", "切換輸入法或 Caps Lock 時彈出輕提示"),
+        ["中文"] = ("Chinese", "中国語", "中文"),
+        ["英文"] = ("English", "英語", "英文"),
+        ["中"] = ("ZH", "中", "中"),
+        ["英"] = ("EN", "英", "英"),
+        ["大写锁定"] = ("Caps Lock", "Caps Lock", "大寫鎖定"),
+        ["大写已开启"] = ("Caps Lock On", "Caps Lock オン", "大寫已開啟"),
+        ["大写已关闭"] = ("Caps Lock Off", "Caps Lock オフ", "大寫已關閉"),
+
+        ["外设低电提醒阈值"] = ("Peripheral Low Battery Threshold", "周辺機器の低残量しきい値", "外設低電提醒閾值"),
+        ["左"] = ("L", "左", "左"),
+        ["右"] = ("R", "右", "右"),
+        ["盒"] = ("Case", "ケース", "盒"),
+
+        ["避让浏览器/WPS 标签栏"] = ("Avoid Browser / WPS Tab Bar", "ブラウザ / WPS タブバーを回避", "避讓瀏覽器/WPS 分頁列"),
+        ["顶部胶囊避让浏览器/WPS 标签栏"] = ("Top capsule avoids browser & WPS tab bars", "上部カプセルでブラウザ / WPS タブバーを回避", "頂部膠囊避讓瀏覽器/WPS 分頁列"),
+
+        ["额度预警阈值"] = ("Quota Warning Threshold", "クォータ警告しきい値", "額度預警閾值"),
+        ["额度告警阈值"] = ("Quota Critical Threshold", "クォータ危険しきい値", "額度告警閾值"),
+        ["GLM 套餐"] = ("GLM Plan", "GLM プラン", "GLM 方案"),
+        ["MiMo 套餐"] = ("MiMo Plan", "MiMo プラン", "MiMo 方案"),
+        ["TRAE CN"] = ("TRAE CN", "TRAE CN", "TRAE CN"),
+        ["TRAE"] = ("TRAE", "TRAE", "TRAE"),
+        ["Kiro"] = ("Kiro", "Kiro", "Kiro"),
+        ["检测本机 TRAE CN 并支持填写 Bearer JWT 令牌查询官方订阅额度"] = ("Detects local TRAE CN and queries official subscription quota with a Bearer JWT token", "ローカル TRAE CN を検出し、Bearer JWT トークンで公式クォータを取得", "偵測本機 TRAE CN 並支援填寫 Bearer JWT 權杖查詢官方訂閱額度"),
+        ["检测本机 TRAE 并支持填写 Bearer JWT 令牌查询官方订阅额度"] = ("Detects local TRAE and queries official subscription quota with a Bearer JWT token", "ローカル TRAE を検出し、Bearer JWT トークンで公式クォータを取得", "偵測本機 TRAE 並支援填寫 Bearer JWT 權杖查詢官方訂閱額度"),
+        ["只读检测本机 ~/.kiro 与 AWS SSO 登录缓存状态"] = ("Read-only check of local ~/.kiro and AWS SSO session cache", "ローカルの ~/.kiro と AWS SSO キャッシュを読み取り専用で確認", "唯讀偵測本機 ~/.kiro 與 AWS SSO 登入快取狀態"),
+        ["填写智谱 GLM Coding Plan API Key 查询套餐额度"] = ("Enter Zhipu GLM Coding Plan API Key to check plan quota", "Zhipu GLM Coding Plan API キーでクォータを確認", "填寫智譜 GLM Coding Plan API Key 查詢方案額度"),
+        ["填写小米 MiMo 套餐密钥（tp- 开头）查询额度"] = ("Enter Xiaomi MiMo plan key (starting with tp-) to check quota", "Xiaomi MiMo プランキー（tp- 始まり）でクォータを確認", "填寫小米 MiMo 方案金鑰（tp- 開頭）查詢額度"),
+        ["已安装"] = ("Installed", "インストール済み", "已安裝"),
+        ["本机已安装"] = ("Installed Locally", "ローカル検出済み", "本機已安裝"),
+        ["快速请求"] = ("Fast Requests", "高速リクエスト", "快速請求"),
+        ["SSO 会话"] = ("SSO Session", "SSO セッション", "SSO 工作階段"),
+        ["SSO 会话有效"] = ("SSO Session Active", "SSO セッション有効", "SSO 工作階段有效"),
+        ["令牌失效"] = ("Token Invalid", "トークン無効", "權杖失效"),
+        ["密钥格式不符"] = ("Invalid Key Format", "キー形式不一致", "金鑰格式不符"),
+        ["解析失败"] = ("Parse Failed", "解析失敗", "解析失敗"),
+        ["接口返回格式无法识别"] = ("Unrecognized API response format", "API 応答形式を認識できません", "介面傳回格式無法識別"),
+        ["Bearer JWT 令牌已过期或无效，请在设置重新填写"] = ("Bearer JWT token expired or invalid; update it in Settings", "Bearer JWT トークンが期限切れまたは無効です。設定で再入力してください", "Bearer JWT 權杖已過期或無效，請在設定重新填寫"),
+        ["已检测到本机安装（已关闭联网读取）"] = ("Local installation detected (online check disabled)", "ローカルインストール検出済み（オンライン取得オフ）", "已偵測到本機安裝（已關閉聯網讀取）"),
+        ["已检测到本机目录（可在设置填写 JWT 令牌查额度）"] = ("Local directory detected (add JWT token in Settings for quota)", "ローカル検出済み（設定で JWT を入力するとクォータ表示）", "已偵測到本機目錄（可在設定填寫 JWT 權杖查額度）"),
+        ["请在设置填写 TRAE CN 官方 Bearer JWT 令牌"] = ("Enter TRAE CN official Bearer JWT token in Settings", "設定で TRAE CN 公式 Bearer JWT トークンを入力してください", "請在設定填寫 TRAE CN 官方 Bearer JWT 權杖"),
+        ["请在设置填写 TRAE 官方 Bearer JWT 令牌"] = ("Enter TRAE official Bearer JWT token in Settings", "設定で TRAE 公式 Bearer JWT トークンを入力してください", "請在設定填寫 TRAE 官方 Bearer JWT 權杖"),
+        ["已检测到 ~/.kiro，尚未发现活跃 SSO 会话"] = ("Detected ~/.kiro; no active AWS SSO session found", "~/.kiro を検出しましたが有効な SSO セッションがありません", "已偵測到 ~/.kiro，尚未發現活躍 SSO 工作階段"),
+        ["未检测到本机 ~/.kiro 或 AWS SSO 缓存目录"] = ("Local ~/.kiro or AWS SSO cache directory not found", "ローカルの ~/.kiro または AWS SSO キャッシュが見つかりません", "未偵測到本機 ~/.kiro 或 AWS SSO 快取目錄"),
+        ["Kiro 本机 AWS SSO 缓存已过期，请重新打开 Kiro 登录"] = ("Kiro local AWS SSO cache expired; reopen Kiro to sign in", "Kiro の AWS SSO キャッシュ期限切れです。Kiro を開いて再ログインしてください", "Kiro 本機 AWS SSO 快取已過期，請重新開啟 Kiro 登入"),
+        ["请在设置填写智谱 GLM Coding Plan API Key"] = ("Enter Zhipu GLM Coding Plan API Key in Settings", "設定で GLM Coding Plan API キーを入力してください", "請在設定填寫智譜 GLM Coding Plan API Key"),
+        ["GLM 套餐 API Key 被拒绝，请检查密钥"] = ("GLM plan API Key rejected; please check the key", "GLM プラン API キーが拒否されました。キーを確認してください", "GLM 方案 API Key 被拒絕，請檢查金鑰"),
+        ["请在设置填写 MiMo 套餐密钥（tp- 开头）"] = ("Enter MiMo plan key (starting with tp-) in Settings", "設定で MiMo プランキー（tp- 始まり）を入力してください", "請在設定填寫 MiMo 方案金鑰（tp- 開頭）"),
+        ["MiMo 套餐需填写 tp- 开头的套餐密钥"] = ("MiMo plan requires a key starting with tp-", "MiMo プランには tp- で始まるキーが必要です", "MiMo 方案需填寫 tp- 開頭的方案金鑰"),
+        ["MiMo 套餐密钥被拒绝，请确认 tp- 密钥有效"] = ("MiMo plan key rejected; verify your tp- key", "MiMo プランキーが拒否されました。tp- キーを確認してください", "MiMo 方案金鑰被拒絕，請確認 tp- 金鑰有效"),
+
+        ["倒计时"] = ("Countdown", "カウントダウン", "倒數計時"),
+        ["番茄钟"] = ("Pomodoro", "ポモドーロ", "番茄鐘"),
+        ["开始"] = ("Start", "開始", "開始"),
+        ["暂停"] = ("Pause", "一時停止", "暫停"),
+        ["继续"] = ("Resume", "再開", "繼續"),
+        ["计时结束"] = ("Time's Up", "タイマー終了", "計時結束"),
+        ["知道了"] = ("Got It", "了解", "知道了"),
+        ["再来一次"] = ("Restart", "もう一度", "再來一次"),
+        ["自定义分钟"] = ("Custom Minutes", "カスタム分", "自訂分鐘"),
+        ["空闲"] = ("Idle", "待機中", "閒置"),
+        ["分钟"] = ("min", "分", "分鐘"),
+
+        ["月历与节假日"] = ("Calendar & Holidays", "カレンダーと祝日", "月曆與節假日"),
+        ["月历与倒计时"] = ("Calendar & Timer", "カレンダーとタイマー", "月曆與倒數計時"),
+        ["返回"] = ("Back", "戻る", "返回"),
+        ["今天"] = ("Today", "今日", "今天"),
+        ["回到今天"] = ("Back to Today", "今日へ戻る", "回到今天"),
+        ["上个月"] = ("Prev Month", "前月", "上個月"),
+        ["下个月"] = ("Next Month", "翌月", "下個月"),
+        ["休"] = ("Off", "休", "休"),
+        ["班"] = ("Work", "出", "班"),
+        ["距离"] = ("Until", "まで", "距離"),
+        ["还有 {n} 天"] = ("{n} days left", "あと {n} 日", "還有 {n} 天"),
+        ["就是今天"] = ("Today", "今日", "就是今天"),
+        ["农历"] = ("Lunar", "旧暦", "農曆"),
+        ["节假日"] = ("Holidays", "祝日", "節假日"),
+        ["调休"] = ("Adjusted Workday", "振替出勤", "補班"),
+        ["一"] = ("Mon", "月", "一"),
+        ["二"] = ("Tue", "火", "二"),
+        ["三"] = ("Wed", "水", "三"),
+        ["四"] = ("Thu", "木", "四"),
+        ["五"] = ("Fri", "金", "五"),
+        ["六"] = ("Sat", "土", "六"),
+        ["日"] = ("Sun", "日", "日"),
+        ["元旦"] = ("New Year's Day", "元日", "元旦"),
+        ["春节"] = ("Spring Festival", "春節", "春節"),
+        ["清明节"] = ("Qingming Festival", "清明節", "清明節"),
+        ["劳动节"] = ("Labor Day", "メーデー", "勞動節"),
+        ["端午节"] = ("Dragon Boat Festival", "端午節", "端午節"),
+        ["中秋节"] = ("Mid-Autumn Festival", "中秋節", "中秋節"),
+        ["国庆节"] = ("National Day", "国慶節", "國慶節"),
     };
 
     // ==================== 繁體中文术语优先替换 + 简繁字表兜底 ====================

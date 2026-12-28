@@ -53,6 +53,11 @@ public static class AiToolCatalog
     public const string WorkBuddyAi = "workbuddy_ai";
     public const string MiniMax = "minimax";
     public const string ZCode = "zcode";
+    public const string TraeCn = "trae_cn";
+    public const string Trae = "trae";
+    public const string Kiro = "kiro";
+    public const string Glm = "glm";
+    public const string MiMo = "mimo";
 
     public static readonly IReadOnlyList<AiToolDescriptor> All = new AiToolDescriptor[]
     {
@@ -84,6 +89,16 @@ public static class AiToolCatalog
             "读取 ~/.minimax 本地 Token 统计，并支持 Coding Plan API Key 查询额度"),
         new(ZCode,        "ZCode",         "Z", "#8B5CF6", true,  true,  QuotaAuthKind.LocalOrApiKey, false, "open.bigmodel.cn",
             "读取 ~/.zcode/cli 本地数据库与 rollout 统计，支持登录/API Key 查询额度"),
+        new(TraeCn,       "TRAE CN",       "T", "#06B6D4", true,  false, QuotaAuthKind.LocalOrApiKey, false, "api.trae.com.cn",
+            "检测本机 TRAE CN 并支持填写 Bearer JWT 令牌查询官方订阅额度"),
+        new(Trae,         "TRAE",          "T", "#0EA5E9", true,  false, QuotaAuthKind.LocalOrApiKey, false, "api.trae.ai",
+            "检测本机 TRAE 并支持填写 Bearer JWT 令牌查询官方订阅额度"),
+        new(Kiro,         "Kiro",          "K", "#A855F7", true,  false, QuotaAuthKind.LocalSession,  false, null,
+            "只读检测本机 ~/.kiro 与 AWS SSO 登录缓存状态"),
+        new(Glm,          "GLM 套餐",      "G", "#3B82F6", true,  false, QuotaAuthKind.ApiKey,        false, "open.bigmodel.cn",
+            "填写智谱 GLM Coding Plan API Key 查询套餐额度"),
+        new(MiMo,         "MiMo 套餐",     "M", "#FF6700", true,  false, QuotaAuthKind.ApiKey,        false, "api.xiaomimimo.com",
+            "填写小米 MiMo 套餐密钥（tp- 开头）查询额度"),
         new(None,         "无",            "·", "#64748B", false, false, QuotaAuthKind.None,          false, null,
             "不读取该项"),
     };
@@ -144,12 +159,14 @@ public sealed record QuotaWindow
         return showRemaining ? Math.Clamp(100.0 - used.Value, 0, 100) : used.Value;
     }
 
-    public QuotaSeverity ComputeSeverity(double? targetAmount)
+    public QuotaSeverity ComputeSeverity(double? targetAmount, int warningUsedPercent = 70, int criticalUsedPercent = 90)
     {
         double? used = ComputeUsedPercent(targetAmount);
         if (used is null) return QuotaSeverity.Normal;
-        if (used.Value >= 90.0) return QuotaSeverity.Critical;
-        if (used.Value >= 70.0) return QuotaSeverity.Warning;
+        int warn = Math.Clamp(warningUsedPercent, 1, 98);
+        int crit = Math.Clamp(criticalUsedPercent, warn + 1, 100);
+        if (used.Value >= crit) return QuotaSeverity.Critical;
+        if (used.Value >= warn) return QuotaSeverity.Warning;
         return QuotaSeverity.Normal;
     }
 }

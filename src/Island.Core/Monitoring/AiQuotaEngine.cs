@@ -46,11 +46,15 @@ public sealed class AiQuotaEngine : IDisposable
     private readonly IReadOnlySqliteRunner? _sqlite;
     private HttpClient? _http;
     private readonly bool _ownsHttp;
+    private HttpClient? _directHttp;
+    private readonly bool _ownsDirectHttp;
     private readonly string _cacheDir;
     private int _pricingCacheLoaded;
     private readonly SessionFileCache _fileCache = new();
     private readonly RateLimitBackoff _backoff = new();
     private readonly object _gate = new();
+    private int _warningUsedPercent = 70;
+    private int _criticalUsedPercent = 90;
 
     private List<QuotaColumnConfig> _columns = new();
     private readonly Dictionary<string, QuotaColumnSnapshot> _snapshots = new(StringComparer.Ordinal);
@@ -67,11 +71,27 @@ public sealed class AiQuotaEngine : IDisposable
 
     public event Action<IReadOnlyList<QuotaColumnSnapshot>>? Updated;
 
+    public int WarningUsedPercent { get { lock (_gate) return _warningUsedPercent; } }
+    public int CriticalUsedPercent { get { lock (_gate) return _criticalUsedPercent; } }
+
+    public void SetSeverityThresholds(int warningUsedPercent, int criticalUsedPercent)
+    {
+        int warn = Math.Clamp(warningUsedPercent, 30, 95);
+        int minCrit = Math.Min(99, Math.Max(50, warn + 5));
+        int crit = Math.Clamp(criticalUsedPercent, minCrit, 99);
+        lock (_gate)
+        {
+            _warningUsedPercent = warn;
+            _criticalUsedPercent = crit;
+        }
+    }
+
     public AiQuotaEngine(
         ISecretStore secrets,
         IReadOnlySqliteRunner? sqlite = null,
         string? cacheDir = null,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        HttpClient? directHttpClient = null)
     {
         _secrets = secrets;
         _sqlite = sqlite;
@@ -86,6 +106,40 @@ public sealed class AiQuotaEngine : IDisposable
         {
             _ownsHttp = true;
         }
+        if (directHttpClient is not null)
+        {
+            _directHttp = directHttpClient;
+            _ownsDirectHttp = false;
+        }
+        else
+        {
+            _ownsDirectHttp = true;
+        }
+    }
+
+    private HttpClient GetDirectHttpClient()
+    {
+        var existing = Volatile.Read(ref _directHttp);
+        if (existing is not null) return existing;
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        };
+        var created = new HttpClient(handler)
+        {
+            Timeout = HttpTimeout,
+            MaxResponseContentBufferSize = 8 * 1024 * 1024,
+        };
+        created.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod/{CoreVersionString}");
+        var prev = Interlocked.CompareExchange(ref _directHttp, created, null);
+        if (prev is not null)
+        {
+            created.Dispose();
+            return prev;
+        }
+        return created;
     }
 
     private HttpClient GetHttpClient()
@@ -471,6 +525,11 @@ public sealed class AiQuotaEngine : IDisposable
             AiToolCatalog.WorkBuddyAi => FetchWorkBuddyQuotaAsync(col, isAi: true, ct),
             AiToolCatalog.MiniMax => FetchMiniMaxQuotaAsync(col, ct),
             AiToolCatalog.ZCode => FetchZCodeQuotaAsync(col, ct),
+            AiToolCatalog.TraeCn => FetchTraeQuotaAsync(col, isCn: true, ct),
+            AiToolCatalog.Trae => FetchTraeQuotaAsync(col, isCn: false, ct),
+            AiToolCatalog.Kiro => FetchKiroQuotaAsync(col, ct),
+            AiToolCatalog.Glm => FetchGlmQuotaAsync(col, ct),
+            AiToolCatalog.MiMo => FetchMiMoQuotaAsync(col, ct),
             _ => Task.FromResult(new QuotaFetchResult(true, "", "", Array.Empty<QuotaWindow>(), "未配置配额来源")),
         };
     }
@@ -542,9 +601,12 @@ public sealed class AiQuotaEngine : IDisposable
             return new QuotaFetchResult(false, "", "Codex", Array.Empty<QuotaWindow>(),
                 "未登录", "未检测到 ~/.codex/auth.json 登录凭据，请先登录 Codex", RequiresAuth: true);
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, "https://chatgpt.com/backend-api/wham/usage");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
+        var (status, body, retryAfter) = await SendCheckedWithDirectFallbackAsync(() =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Get, "https://chatgpt.com/backend-api/wham/usage");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return req;
+        }, ct).ConfigureAwait(false);
         if (status == HttpStatusCode.TooManyRequests)
             return new QuotaFetchResult(false, "", "Codex", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -1126,44 +1188,449 @@ public sealed class AiQuotaEngine : IDisposable
     internal static List<QuotaWindow> ParseZCodeOrGlmQuota(string body)
     {
         var windows = new List<QuotaWindow>();
-        using var doc = JsonDocument.Parse(body);
-        var root = doc.RootElement;
-        var data = root.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : root;
-        if (data.TryGetProperty("limits", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        try
         {
-            int idx = 0;
-            foreach (var item in arr.EnumerateArray())
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return windows;
+            var data = root.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : root;
+            if (data.TryGetProperty("limits", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                string type = (ReadJsonString(item, "type") ?? "").ToUpperInvariant();
-                double? pct = ReadJsonDouble(item, "percentage");
-                double? used = ReadJsonDouble(item, "currentValue") ?? ReadJsonDouble(item, "used");
-                double? limit = ReadJsonDouble(item, "usage") ?? ReadJsonDouble(item, "limit");
-                if (pct is null && used is not null && limit is > 0)
-                    pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
-                if (pct is null) continue;
+                int idx = 0;
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    string type = (ReadJsonString(item, "type") ?? "").ToUpperInvariant();
+                    double? pct = ReadJsonDouble(item, "percentage");
+                    double? used = ReadJsonDouble(item, "currentValue") ?? ReadJsonDouble(item, "used");
+                    double? limit = ReadJsonDouble(item, "usage") ?? ReadJsonDouble(item, "limit");
+                    if (pct is null && used is not null && limit is > 0)
+                        pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
+                    if (pct is null) continue;
 
-                (string title, int order) = type switch
-                {
-                    var s when s.Contains("TOKENS_LIMIT") || s.Contains("5H") => ("5 小时", 0),
-                    var s when s.Contains("WEEK") => ("每周", 2),
-                    var s when s.Contains("TIME_LIMIT") || s.Contains("TOOL") => ("工具调用", 5),
-                    _ => ($"额度 {idx + 1}", idx + 1),
-                };
-                windows.Add(new QuotaWindow
-                {
-                    Key = $"zcode_{idx}",
-                    Title = title,
-                    UsedPercent = Math.Clamp(pct.Value, 0, 100),
-                    ValueText = $"{Math.Clamp(pct.Value, 0, 100):0}%",
-                    SuffixText = "已用",
-                    ResetAt = ReadJsonDate(item, "nextResetTime"),
-                    SortOrder = order,
-                });
-                idx++;
+                    (string title, int order) = type switch
+                    {
+                        var s when s.Contains("TOKENS_LIMIT") || s.Contains("5H") => ("5 小时", 0),
+                        var s when s.Contains("WEEK") => ("每周", 2),
+                        var s when s.Contains("TIME_LIMIT") || s.Contains("TOOL") => ("工具调用", 5),
+                        _ => ($"额度 {idx + 1}", idx + 1),
+                    };
+                    windows.Add(new QuotaWindow
+                    {
+                        Key = $"zcode_{idx}",
+                        Title = title,
+                        UsedPercent = Math.Clamp(pct.Value, 0, 100),
+                        ValueText = $"{Math.Clamp(pct.Value, 0, 100):0}%",
+                        SuffixText = "已用",
+                        ResetAt = ReadJsonDate(item, "nextResetTime"),
+                        SortOrder = order,
+                    });
+                    idx++;
+                }
             }
         }
+        catch { }
         return windows;
+    }
+
+    private async Task<QuotaFetchResult> FetchTraeQuotaAsync(QuotaColumnConfig col, bool isCn, CancellationToken ct)
+    {
+        string label = isCn ? "TRAE CN" : "TRAE";
+        string domain = isCn ? "api.trae.com.cn" : "api.trae.ai";
+        bool localInstalled = HasTraeLocalDirectory(isCn);
+
+        if (!col.OnlineEnabled)
+            return new QuotaFetchResult(true, localInstalled ? "已安装" : "本地模式", label, Array.Empty<QuotaWindow>(),
+                localInstalled ? "已检测到本机安装（已关闭联网读取）" : "已关闭联网读取");
+
+        string? rawToken = _secrets.Get(ApiKeySecretKey(col.Id)) ?? _secrets.Get(BrowserTokenSecretKey(col.QuotaSource));
+        if (string.IsNullOrWhiteSpace(rawToken))
+        {
+            if (localInstalled)
+                return new QuotaFetchResult(true, "本机已安装", label, Array.Empty<QuotaWindow>(),
+                    "已检测到本机目录（可在设置填写 JWT 令牌查额度）", RequiresAuth: true);
+            return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(),
+                "未配置凭据", $"请在设置填写 {label} 官方 Bearer JWT 令牌", RequiresAuth: true);
+        }
+
+        string token = rawToken.Trim();
+        if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            token = token[7..].Trim();
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"https://{domain}/trae/api/v1/pay/user_current_entitlement_list");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
+        if (status == HttpStatusCode.TooManyRequests)
+            return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(), "令牌失效",
+                "Bearer JWT 令牌已过期或无效，请在设置重新填写", RequiresAuth: true);
+        if (status != HttpStatusCode.OK)
+            return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(), $"HTTP {(int)status}",
+                $"官网接口返回 HTTP {(int)status}");
+
+        return ParseTraeEntitlementResponse(body, label, domain);
+    }
+
+    private static bool HasTraeLocalDirectory(bool isCn)
+    {
+        try
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string folder = isCn ? "Trae CN" : "Trae";
+            string dotFolder = isCn ? ".trae-cn" : ".trae";
+            return Directory.Exists(Path.Combine(appData, folder))
+                || Directory.Exists(Path.Combine(home, "Library", "Application Support", folder))
+                || Directory.Exists(Path.Combine(home, dotFolder));
+        }
+        catch { return false; }
+    }
+
+    internal static QuotaFetchResult ParseTraeEntitlementResponse(string body, string label, string domain)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(), "解析失败", "接口返回格式无法识别");
+
+            var data = root.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : root;
+            var windows = new List<QuotaWindow>();
+            string plan = ReadJsonString(data, "plan_name") ?? ReadJsonString(data, "product_name") ?? label;
+
+            JsonElement listEl = default;
+            bool hasList = (data.TryGetProperty("user_entitlement_pack_list", out listEl) && listEl.ValueKind == JsonValueKind.Array)
+                || (data.TryGetProperty("entitlement_list", out listEl) && listEl.ValueKind == JsonValueKind.Array);
+
+            if (hasList)
+            {
+                int idx = 0;
+                foreach (var item in listEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    if (item.TryGetProperty("entitlement_base_info", out var baseInfo) && baseInfo.ValueKind == JsonValueKind.Object)
+                    {
+                        string? pName = ReadJsonString(baseInfo, "product_name")
+                            ?? (baseInfo.TryGetProperty("product_extra", out var extra) && extra.ValueKind == JsonValueKind.Object
+                                ? ReadJsonString(extra, "name") : null);
+                        if (!string.IsNullOrWhiteSpace(pName)) plan = pName;
+                    }
+
+                    var usage = item.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object ? u : item;
+                    double? used = ReadJsonDouble(usage, "premium_model_fast_amount")
+                        ?? ReadJsonDouble(usage, "fast_request_used")
+                        ?? ReadJsonDouble(usage, "basic_usage_amount")
+                        ?? ReadJsonDouble(usage, "used");
+                    double? limit = ReadJsonDouble(usage, "premium_model_fast_limit")
+                        ?? ReadJsonDouble(usage, "fast_request_limit")
+                        ?? ReadJsonDouble(usage, "basic_usage_limit")
+                        ?? ReadJsonDouble(usage, "limit");
+                    double? pct = ReadJsonDouble(usage, "used_percent") ?? ReadJsonDouble(usage, "percentage");
+                    if (pct is null && used is not null && limit is > 0)
+                        pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
+                    if (pct is null) continue;
+
+                    double clamped = Math.Clamp(pct.Value, 0, 100);
+                    DateTimeOffset? resetAt = ReadJsonDate(item, "end_time") ?? ReadJsonDate(usage, "reset_time");
+                    windows.Add(new QuotaWindow
+                    {
+                        Key = $"trae_{idx}",
+                        Title = idx == 0 ? "快速请求" : $"额度 {idx + 1}",
+                        UsedPercent = clamped,
+                        ValueText = $"{clamped:0}%",
+                        SuffixText = (used is not null && limit is > 0) ? $"{used.Value:0}/{limit.Value:0}" : "已用",
+                        ResetAt = resetAt,
+                        SortOrder = idx == 0 ? 3 : 3 + idx,
+                    });
+                    idx++;
+                }
+            }
+            else
+            {
+                var usage = data.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object ? u : data;
+                double? used = ReadJsonDouble(usage, "used");
+                double? limit = ReadJsonDouble(usage, "limit");
+                double? pct = ReadJsonDouble(usage, "used_percent") ?? ReadJsonDouble(usage, "percentage");
+                if (pct is null && used is not null && limit is > 0)
+                    pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
+                if (pct is not null)
+                {
+                    double clamped = Math.Clamp(pct.Value, 0, 100);
+                    windows.Add(new QuotaWindow
+                    {
+                        Key = "trae_main",
+                        Title = "套餐额度",
+                        UsedPercent = clamped,
+                        ValueText = $"{clamped:0}%",
+                        SuffixText = (used is not null && limit is > 0) ? $"{used.Value:0}/{limit.Value:0}" : "已用",
+                        ResetAt = ReadJsonDate(usage, "reset_time") ?? ReadJsonDate(data, "end_time"),
+                        SortOrder = 3,
+                    });
+                }
+            }
+
+            return new QuotaFetchResult(true, plan, $"{label} · {domain}", windows,
+                windows.Count > 0 ? "正常" : "无额度项");
+        }
+        catch
+        {
+            return new QuotaFetchResult(false, "", label, Array.Empty<QuotaWindow>(), "解析失败", "接口返回格式无法识别");
+        }
+    }
+
+    private Task<QuotaFetchResult> FetchKiroQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Task.FromResult(InspectKiroLocalState(home));
+    }
+
+    internal static QuotaFetchResult InspectKiroLocalState(string homeDir)
+    {
+        try
+        {
+            string kiroDir = Path.Combine(homeDir, ".kiro");
+            string ssoCacheDir = Path.Combine(homeDir, ".aws", "sso", "cache");
+            bool hasKiroDir = Directory.Exists(kiroDir);
+            bool hasSsoDir = Directory.Exists(ssoCacheDir);
+
+            DateTimeOffset? bestExpiry = null;
+            string? bestProvider = null;
+            bool foundAnyCache = false;
+
+            var candidateDirs = new[] { ssoCacheDir, kiroDir };
+            foreach (string dir in candidateDirs)
+            {
+                if (!Directory.Exists(dir)) continue;
+                IEnumerable<string> files;
+                try { files = Directory.EnumerateFiles(dir, "*.json"); }
+                catch { continue; }
+
+                foreach (string file in files)
+                {
+                    try
+                    {
+                        var fi = new FileInfo(file);
+                        if (!fi.Exists || fi.Length <= 0 || fi.Length > 256 * 1024) continue;
+                        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                        var root = doc.RootElement;
+                        if (root.ValueKind != JsonValueKind.Object) continue;
+
+                        bool hasTokenField = root.TryGetProperty("accessToken", out _)
+                            || root.TryGetProperty("access_token", out _)
+                            || root.TryGetProperty("refreshToken", out _);
+                        DateTimeOffset? exp = ReadJsonDate(root, "expiresAt") ?? ReadJsonDate(root, "expires_at");
+                        if (!hasTokenField && exp is null) continue;
+
+                        // 优先识别 Kiro / AWS SSO 缓存文件，绝不把凭据原文放进返回字段
+                        string fileName = Path.GetFileName(file);
+                        bool looksKiroOrSso = fileName.Contains("kiro", StringComparison.OrdinalIgnoreCase)
+                            || dir.Equals(ssoCacheDir, StringComparison.OrdinalIgnoreCase)
+                            || root.TryGetProperty("authMethod", out _)
+                            || root.TryGetProperty("provider", out _);
+                        if (!looksKiroOrSso) continue;
+
+                        foundAnyCache = true;
+                        string provider = ReadJsonString(root, "provider")
+                            ?? ReadJsonString(root, "authMethod")
+                            ?? "AWS SSO";
+                        if (exp is not null && (bestExpiry is null || exp.Value > bestExpiry.Value))
+                        {
+                            bestExpiry = exp;
+                            bestProvider = provider;
+                        }
+                        else if (bestProvider is null)
+                        {
+                            bestProvider = provider;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (foundAnyCache)
+            {
+                string plan = string.IsNullOrWhiteSpace(bestProvider) ? "AWS SSO" : bestProvider;
+                var now = DateTimeOffset.UtcNow;
+                if (bestExpiry is { } exp && exp <= now)
+                {
+                    return new QuotaFetchResult(false, plan, "Kiro", Array.Empty<QuotaWindow>(),
+                        "登录已过期", "Kiro 本机 AWS SSO 缓存已过期，请重新打开 Kiro 登录", RequiresAuth: true);
+                }
+
+                var windows = new List<QuotaWindow>
+                {
+                    new()
+                    {
+                        Key = "kiro_sso",
+                        Title = "SSO 会话",
+                        ValueText = "已连接",
+                        SuffixText = bestExpiry is not null ? QuotaFormat.FormatCountdown(bestExpiry, now) : plan,
+                        ResetAt = bestExpiry,
+                        SortOrder = 0,
+                    },
+                };
+                return new QuotaFetchResult(true, plan, "Kiro", windows, "SSO 会话有效");
+            }
+
+            if (hasKiroDir || hasSsoDir)
+                return new QuotaFetchResult(true, "本机已安装", "Kiro", Array.Empty<QuotaWindow>(),
+                    "已检测到 ~/.kiro，尚未发现活跃 SSO 会话");
+
+            return new QuotaFetchResult(false, "", "Kiro", Array.Empty<QuotaWindow>(),
+                "未安装", "未检测到本机 ~/.kiro 或 AWS SSO 缓存目录");
+        }
+        catch (Exception ex)
+        {
+            return new QuotaFetchResult(false, "", "Kiro", Array.Empty<QuotaWindow>(), "读取失败", ex.Message);
+        }
+    }
+
+    private async Task<QuotaFetchResult> FetchGlmQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
+    {
+        if (!col.OnlineEnabled)
+            return new QuotaFetchResult(true, "本地模式", "GLM 套餐", Array.Empty<QuotaWindow>(), "已关闭联网读取");
+
+        string? apiKey = _secrets.Get(ApiKeySecretKey(col.Id));
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return new QuotaFetchResult(false, "", "GLM 套餐", Array.Empty<QuotaWindow>(),
+                "未填密钥", "请在设置填写智谱 GLM Coding Plan API Key", RequiresAuth: true);
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://open.bigmodel.cn/api/monitor/usage/quota/limit");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
+        if (status == HttpStatusCode.TooManyRequests)
+            return new QuotaFetchResult(false, "", "GLM 套餐 · bigmodel.cn", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            return new QuotaFetchResult(false, "", "GLM 套餐", Array.Empty<QuotaWindow>(),
+                "密钥无效", "GLM 套餐 API Key 被拒绝，请检查密钥", RequiresAuth: true);
+        if (status != HttpStatusCode.OK)
+            return new QuotaFetchResult(false, "", "GLM 套餐", Array.Empty<QuotaWindow>(),
+                $"HTTP {(int)status}", $"官网接口返回 HTTP {(int)status}");
+
+        var windows = ParseZCodeOrGlmQuota(body);
+        return new QuotaFetchResult(true, "GLM Coding Plan", "GLM · open.bigmodel.cn", windows,
+            windows.Count > 0 ? "正常" : "无额度窗口");
+    }
+
+    private async Task<QuotaFetchResult> FetchMiMoQuotaAsync(QuotaColumnConfig col, CancellationToken ct)
+    {
+        if (!col.OnlineEnabled)
+            return new QuotaFetchResult(true, "本地模式", "MiMo 套餐", Array.Empty<QuotaWindow>(), "已关闭联网读取");
+
+        string? apiKey = _secrets.Get(ApiKeySecretKey(col.Id));
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(),
+                "未填密钥", "请在设置填写 MiMo 套餐密钥（tp- 开头）", RequiresAuth: true);
+
+        string trimmedKey = apiKey.Trim();
+        if (!trimmedKey.StartsWith("tp-", StringComparison.Ordinal))
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(),
+                "密钥格式不符", "MiMo 套餐需填写 tp- 开头的套餐密钥", RequiresAuth: true);
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.xiaomimimo.com/v1/quota");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmedKey);
+        var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
+        if (status == HttpStatusCode.TooManyRequests)
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(),
+                "密钥无效", "MiMo 套餐密钥被拒绝，请确认 tp- 密钥有效", RequiresAuth: true);
+        if (status != HttpStatusCode.OK)
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(),
+                $"HTTP {(int)status}", $"官网接口返回 HTTP {(int)status}");
+
+        return ParseMiMoQuotaResponse(body);
+    }
+
+    internal static QuotaFetchResult ParseMiMoQuotaResponse(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(), "解析失败", "接口返回格式无法识别");
+
+            var data = root.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : root;
+            string plan = ReadJsonString(data, "plan_name") ?? ReadJsonString(data, "tier") ?? "MiMo Token Plan";
+            var windows = new List<QuotaWindow>();
+
+            if (data.TryGetProperty("limits", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                int idx = 0;
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    double? pct = ReadJsonDouble(item, "used_percent") ?? ReadJsonDouble(item, "percentage");
+                    double? used = ReadJsonDouble(item, "used") ?? ReadJsonDouble(item, "current");
+                    double? limit = ReadJsonDouble(item, "limit") ?? ReadJsonDouble(item, "total");
+                    double? rem = ReadJsonDouble(item, "remaining");
+                    if (pct is null && limit is > 0)
+                    {
+                        if (used is not null) pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
+                        else if (rem is not null) pct = Math.Clamp((limit.Value - rem.Value) / limit.Value * 100.0, 0, 100);
+                    }
+                    if (pct is null) continue;
+
+                    string scope = (ReadJsonString(item, "window") ?? ReadJsonString(item, "type") ?? "").ToLowerInvariant();
+                    (string title, int order) = scope switch
+                    {
+                        var s when s.Contains("5h") || s.Contains("hour") => ("5 小时", 0),
+                        var s when s.Contains("day") || s.Contains("daily") => ("每日", 1),
+                        var s when s.Contains("week") || s.Contains("7d") => ("每周", 2),
+                        var s when s.Contains("month") || s.Contains("30d") => ("每月", 3),
+                        _ => (idx == 0 ? "套餐额度" : $"额度 {idx + 1}", idx + 1),
+                    };
+                    double clamped = Math.Clamp(pct.Value, 0, 100);
+                    windows.Add(new QuotaWindow
+                    {
+                        Key = $"mimo_{idx}",
+                        Title = title,
+                        UsedPercent = clamped,
+                        ValueText = $"{clamped:0}%",
+                        SuffixText = "已用",
+                        ResetAt = ReadJsonDate(item, "reset_at") ?? ReadJsonDate(item, "nextResetTime"),
+                        SortOrder = order,
+                    });
+                    idx++;
+                }
+            }
+            else
+            {
+                double? pct = ReadJsonDouble(data, "used_percent") ?? ReadJsonDouble(data, "percentage");
+                double? used = ReadJsonDouble(data, "used");
+                double? limit = ReadJsonDouble(data, "limit") ?? ReadJsonDouble(data, "total");
+                double? rem = ReadJsonDouble(data, "remaining");
+                if (pct is null && limit is > 0)
+                {
+                    if (used is not null) pct = Math.Clamp(used.Value / limit.Value * 100.0, 0, 100);
+                    else if (rem is not null) pct = Math.Clamp((limit.Value - rem.Value) / limit.Value * 100.0, 0, 100);
+                }
+                if (pct is not null)
+                {
+                    double clamped = Math.Clamp(pct.Value, 0, 100);
+                    windows.Add(new QuotaWindow
+                    {
+                        Key = "mimo_main",
+                        Title = "套餐额度",
+                        UsedPercent = clamped,
+                        ValueText = $"{clamped:0}%",
+                        SuffixText = "已用",
+                        ResetAt = ReadJsonDate(data, "reset_at") ?? ReadJsonDate(data, "nextResetTime"),
+                        SortOrder = 1,
+                    });
+                }
+            }
+
+            return new QuotaFetchResult(true, plan, "MiMo · xiaomimimo.com", windows,
+                windows.Count > 0 ? "正常" : "无额度窗口");
+        }
+        catch
+        {
+            return new QuotaFetchResult(false, "", "MiMo 套餐", Array.Empty<QuotaWindow>(), "解析失败", "接口返回格式无法识别");
+        }
     }
 
     // ==================== 本地会话统计读取（9 大工具全覆盖） ====================
@@ -1382,18 +1849,37 @@ public sealed class AiQuotaEngine : IDisposable
         });
     }
 
-    private async Task<(HttpStatusCode Status, string Body, TimeSpan? RetryAfter)> SendCheckedAsync(
-        HttpRequestMessage req, CancellationToken ct)
+    private async Task<(HttpStatusCode Status, string Body, TimeSpan? RetryAfter)> SendCheckedCoreAsync(
+        HttpClient client, HttpRequestMessage req, CancellationToken ct)
     {
         if (req.RequestUri is null || !QuotaSecurityGuard.IsAllowedUrl(req.RequestUri.ToString()))
             throw new InvalidOperationException("拒绝发送非 HTTPS 请求");
 
-        using var resp = await GetHttpClient().SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
         TimeSpan? retryAfter = null;
         if (resp.StatusCode == HttpStatusCode.TooManyRequests && resp.Headers.TryGetValues("Retry-After", out var vals))
             retryAfter = RateLimitBackoff.ParseRetryAfterHeader(vals.FirstOrDefault(), DateTimeOffset.UtcNow);
         string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         return (resp.StatusCode, body, retryAfter);
+    }
+
+    private Task<(HttpStatusCode Status, string Body, TimeSpan? RetryAfter)> SendCheckedAsync(
+        HttpRequestMessage req, CancellationToken ct)
+        => SendCheckedCoreAsync(GetHttpClient(), req, ct);
+
+    private async Task<(HttpStatusCode Status, string Body, TimeSpan? RetryAfter)> SendCheckedWithDirectFallbackAsync(
+        Func<HttpRequestMessage> requestFactory, CancellationToken ct)
+    {
+        using var req1 = requestFactory();
+        try
+        {
+            return await SendCheckedCoreAsync(GetHttpClient(), req1, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            using var req2 = requestFactory();
+            return await SendCheckedCoreAsync(GetDirectHttpClient(), req2, ct).ConfigureAwait(false);
+        }
     }
 
     private static string ResolveOpenCodeDbPath(string home)
@@ -1767,5 +2253,6 @@ public sealed class AiQuotaEngine : IDisposable
     public void Dispose()
     {
         if (_ownsHttp) Volatile.Read(ref _http)?.Dispose();
+        if (_ownsDirectHttp) Volatile.Read(ref _directHttp)?.Dispose();
     }
 }

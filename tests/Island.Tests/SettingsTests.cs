@@ -23,6 +23,7 @@ internal static class SettingsTests
             Defaults(check);
             RoundTrip(check);
             FreePositionRoundTripAndClamp(check);
+            EnhancementsFieldsRoundTripAndClamp(check);
             UnreadableIsolated(check);
             IoFailureNeverOverwrites(check);
             UnknownFieldsKept(check);
@@ -181,6 +182,79 @@ internal static class SettingsTests
             && Math.Abs(clamped.FreePosY - 1.0) < 1e-9
             && clamped.PositionLocked
             && clamped.TargetScreenBounds == "0,0,2560,1440");
+    }
+
+    private static void EnhancementsFieldsRoundTripAndClamp(Action<string, bool> check)
+    {
+        var def = new Settings();
+        check("新增增强设置默认值：IME提示/浏览器避让开启，低电20%，额度70/90%，倒计时25分",
+            def.ImeToastEnabled
+            && def.PeripheralLowBatteryPercent == 20
+            && def.AvoidBrowserTabs
+            && def.QuotaWarningPercent == 70
+            && def.QuotaCriticalPercent == 90
+            && def.LastTimerMinutes == 25);
+
+        NewDir();
+        var custom = new Settings
+        {
+            ImeToastEnabled = false,
+            PeripheralLowBatteryPercent = 15,
+            AvoidBrowserTabs = false,
+            QuotaWarningPercent = 65,
+            QuotaCriticalPercent = 85,
+            LastTimerMinutes = 45,
+        };
+        custom.Save();
+        var loaded = Settings.Load();
+        check("新增 6 项增强配置持久化往返完全一致",
+            !loaded.ImeToastEnabled
+            && loaded.PeripheralLowBatteryPercent == 15
+            && !loaded.AvoidBrowserTabs
+            && loaded.QuotaWarningPercent == 65
+            && loaded.QuotaCriticalPercent == 85
+            && loaded.LastTimerMinutes == 45);
+
+        File.WriteAllText(Settings.FilePath, """
+        {
+          "PeripheralLowBatteryPercent": 1,
+          "QuotaWarningPercent": 10,
+          "QuotaCriticalPercent": 20,
+          "LastTimerMinutes": 0
+        }
+        """);
+        var lowClamped = Settings.Load();
+        check("新增数值字段过低越界自动钳制到安全下限（5 / 30 / 50 / 1）",
+            lowClamped.PeripheralLowBatteryPercent == 5
+            && lowClamped.QuotaWarningPercent == 30
+            && lowClamped.QuotaCriticalPercent == 50
+            && lowClamped.LastTimerMinutes == 1);
+
+        File.WriteAllText(Settings.FilePath, """
+        {
+          "PeripheralLowBatteryPercent": 90,
+          "QuotaWarningPercent": 80,
+          "QuotaCriticalPercent": 75,
+          "LastTimerMinutes": 500
+        }
+        """);
+        var crossClamped = Settings.Load();
+        check("新增数值字段过高越界与预警/告警倒挂自动修正（50 / 80 / 85 / 180）",
+            crossClamped.PeripheralLowBatteryPercent == 50
+            && crossClamped.QuotaWarningPercent == 80
+            && crossClamped.QuotaCriticalPercent == 85
+            && crossClamped.LastTimerMinutes == 180);
+
+        File.WriteAllText(Settings.FilePath, """
+        {
+          "QuotaWarningPercent": 99,
+          "QuotaCriticalPercent": 95
+        }
+        """);
+        var topClamped = Settings.Load();
+        check("额度预警上限 95 时告警强制高于预警并安全钳制到 99",
+            topClamped.QuotaWarningPercent == 95
+            && topClamped.QuotaCriticalPercent == 99);
     }
 
     private static void UnreadableIsolated(Action<string, bool> check)

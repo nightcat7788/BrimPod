@@ -18,6 +18,9 @@ internal static class AiQuotaTests
         TestLocalSessionParsers(check);
         TestDeduplicator(check);
         TestEngineOnDemandAndParsers(check);
+        TestCustomThresholdsAndNewTools(check);
+        TestCodexDirectFallback(check);
+        TestNewI18nEnhancements(check);
         TestWinSecretStoreDpapi(check);
     }
 
@@ -30,8 +33,10 @@ internal static class AiQuotaTests
             AiToolCatalog.OpenCode, AiToolCatalog.Antigravity, AiToolCatalog.Qoder,
             AiToolCatalog.QoderCn, AiToolCatalog.WorkBuddy, AiToolCatalog.WorkBuddyAi,
             AiToolCatalog.MiniMax, AiToolCatalog.ZCode,
+            AiToolCatalog.TraeCn, AiToolCatalog.Trae, AiToolCatalog.Kiro,
+            AiToolCatalog.Glm, AiToolCatalog.MiMo,
         };
-        check("AiQuota: 9大工具及区域变体均在目录中",
+        check("AiQuota: 全部内置工具（含 TRAE CN/TRAE/Kiro/GLM/MiMo）均已注册",
             required.All(id => AiToolCatalog.Find(id).Id == id));
 
         var cols = new List<QuotaColumnConfig>
@@ -391,6 +396,260 @@ internal static class AiQuotaTests
         engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
         check("AiQuota: 429 退避期内手动刷新不绕过限流",
             callCount == beforeThird);
+    }
+
+    private static void TestCustomThresholdsAndNewTools(Action<string, bool> check)
+    {
+        // 1. 自定义预警/告警阈值与单参向后兼容
+        var w65 = new QuotaWindow { UsedPercent = 65 };
+        var w82 = new QuotaWindow { UsedPercent = 82 };
+        check("AiQuota: ComputeSeverity 支持自定义预警/告警阈值且兼容单参默认 70/90",
+            w65.ComputeSeverity(null) == QuotaSeverity.Normal
+            && w65.ComputeSeverity(null, 60, 80) == QuotaSeverity.Warning
+            && w82.ComputeSeverity(null) == QuotaSeverity.Warning
+            && w82.ComputeSeverity(null, 60, 80) == QuotaSeverity.Critical
+            && new QuotaWindow { UsedPercent = 86 }.ComputeSeverity(null, 85, 70) == QuotaSeverity.Critical);
+
+        var memSecrets = new InMemorySecretStore();
+        using var thresholdEngine = new AiQuotaEngine(memSecrets, null,
+            Path.Combine(Path.GetTempPath(), "myisland-th-" + Guid.NewGuid().ToString("N")));
+        check("AiQuota: 引擎默认预警/告警阈值为 70/90",
+            thresholdEngine.WarningUsedPercent == 70 && thresholdEngine.CriticalUsedPercent == 90);
+        thresholdEngine.SetSeverityThresholds(60, 80);
+        check("AiQuota: SetSeverityThresholds 更新自定义阈值生效",
+            thresholdEngine.WarningUsedPercent == 60 && thresholdEngine.CriticalUsedPercent == 80);
+        thresholdEngine.SetSeverityThresholds(85, 70);
+        check("AiQuota: SetSeverityThresholds 强制告警阈值 >= 预警+5",
+            thresholdEngine.WarningUsedPercent == 85 && thresholdEngine.CriticalUsedPercent == 90);
+        thresholdEngine.SetSeverityThresholds(95, 90);
+        check("AiQuota: SetSeverityThresholds 预警 95 时告警安全钳制到 99",
+            thresholdEngine.WarningUsedPercent == 95 && thresholdEngine.CriticalUsedPercent == 99);
+        thresholdEngine.SetSeverityThresholds(10, 20);
+        check("AiQuota: SetSeverityThresholds 越界低值安全钳制到 30/50",
+            thresholdEngine.WarningUsedPercent == 30 && thresholdEngine.CriticalUsedPercent == 50);
+
+        // 2. TRAE CN / TRAE 解析与端到端只读查询
+        string traeBody = """
+        {
+          "data": {
+            "user_entitlement_pack_list": [
+              {
+                "entitlement_base_info": { "product_extra": { "name": "TRAE Pro" } },
+                "usage": { "fast_request_used": 120, "fast_request_limit": 600 },
+                "end_time": "2026-12-31T23:59:59Z"
+              }
+            ]
+          }
+        }
+        """;
+        var traeParsed = AiQuotaEngine.ParseTraeEntitlementResponse(traeBody, "TRAE CN", "api.trae.com.cn");
+        var traeBad = AiQuotaEngine.ParseTraeEntitlementResponse("not-json", "TRAE CN", "api.trae.com.cn");
+        check("AiQuota: TRAE 订阅响应解析与损坏 JSON 安全降级",
+            traeParsed.Success && traeParsed.PlanName == "TRAE Pro"
+            && traeParsed.Windows.Count == 1 && Math.Abs((traeParsed.Windows[0].UsedPercent ?? -1) - 20.0) < 0.01
+            && !traeBad.Success && traeBad.StatusText == "解析失败");
+
+        // 3. Kiro 本机 ~/.kiro 与 AWS SSO 缓存只读探测（隔离在临时目录，绝不泄露明文 token）
+        string kiroHome = Path.Combine(Path.GetTempPath(), "brimpod-kiro-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(kiroHome);
+            var kiroNone = AiQuotaEngine.InspectKiroLocalState(kiroHome);
+            Directory.CreateDirectory(Path.Combine(kiroHome, ".kiro"));
+            var kiroDirOnly = AiQuotaEngine.InspectKiroLocalState(kiroHome);
+
+            string ssoDir = Path.Combine(kiroHome, ".aws", "sso", "cache");
+            Directory.CreateDirectory(ssoDir);
+            string ssoFile = Path.Combine(ssoDir, "kiro-auth-token.json");
+            const string secretTok = "secret-kiro-access-token-xyz";
+            File.WriteAllText(ssoFile,
+                "{\"accessToken\":\"" + secretTok + "\",\"provider\":\"BuilderId\",\"expiresAt\":\""
+                + DateTimeOffset.UtcNow.AddHours(6).ToString("O") + "\"}");
+            var kiroActive = AiQuotaEngine.InspectKiroLocalState(kiroHome);
+
+            File.WriteAllText(ssoFile,
+                "{\"accessToken\":\"" + secretTok + "\",\"provider\":\"BuilderId\",\"expiresAt\":\""
+                + DateTimeOffset.UtcNow.AddHours(-2).ToString("O") + "\"}");
+            var kiroExpired = AiQuotaEngine.InspectKiroLocalState(kiroHome);
+
+            string activeDump = $"{kiroActive.PlanName}|{kiroActive.StatusText}|{kiroActive.ErrorMessage}";
+            check("AiQuota: Kiro 本机只读探测覆盖未安装/仅目录/有效SSO/过期SSO 且绝不泄露 token",
+                !kiroNone.Success && kiroNone.StatusText == "未安装"
+                && kiroDirOnly.Success && kiroDirOnly.PlanName == "本机已安装"
+                && kiroActive.Success && kiroActive.PlanName == "BuilderId" && kiroActive.Windows.Count == 1
+                && !activeDump.Contains(secretTok, StringComparison.Ordinal)
+                && !kiroExpired.Success && kiroExpired.RequiresAuth);
+        }
+        finally
+        {
+            try { if (Directory.Exists(kiroHome)) Directory.Delete(kiroHome, recursive: true); } catch { }
+        }
+
+        // 4. GLM 套餐 / MiMo 套餐 / TRAE CN 端到端 HTTP 桩验证
+        string glmBody = """{"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":48},{"type":"WEEK_LIMIT","percentage":25}]}}""";
+        string mimoBody = """{"data":{"plan_name":"MiMo Pro","limits":[{"window":"5h","used":40,"limit":100},{"window":"monthly","used_percent":15}]}}""";
+        var mimoParsed = AiQuotaEngine.ParseMiMoQuotaResponse(mimoBody);
+        var mimoBad = AiQuotaEngine.ParseMiMoQuotaResponse("{broken");
+        check("AiQuota: MiMo 套餐响应解析与损坏 JSON 安全降级",
+            mimoParsed.Success && mimoParsed.PlanName == "MiMo Pro"
+            && mimoParsed.Windows.Count == 2 && Math.Abs((mimoParsed.Windows[0].UsedPercent ?? -1) - 40.0) < 0.01
+            && !mimoBad.Success && mimoBad.StatusText == "解析失败");
+
+        var secrets = new InMemorySecretStore();
+        secrets.Set(AiQuotaEngine.ApiKeySecretKey("c_trae_cn"), "Bearer jwt-trae-cn-token");
+        secrets.Set(AiQuotaEngine.ApiKeySecretKey("c_glm"), "glm-api-key-123");
+        secrets.Set(AiQuotaEngine.ApiKeySecretKey("c_mimo_ok"), "tp-mimo-valid-key");
+        secrets.Set(AiQuotaEngine.ApiKeySecretKey("c_mimo_bad"), "sk-wrong-prefix");
+
+        var stubHandler = new StubHttpHandler(req =>
+        {
+            string host = req.RequestUri?.Host ?? "";
+            if (host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json") };
+            if (host.Equals("api.trae.com.cn", StringComparison.OrdinalIgnoreCase)
+                && req.Headers.Authorization?.Parameter == "jwt-trae-cn-token")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(traeBody, Encoding.UTF8, "application/json") };
+            if (host.Equals("open.bigmodel.cn", StringComparison.OrdinalIgnoreCase)
+                && req.Headers.Authorization?.Parameter == "glm-api-key-123")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(glmBody, Encoding.UTF8, "application/json") };
+            if (host.Equals("api.xiaomimimo.com", StringComparison.OrdinalIgnoreCase)
+                && req.Headers.Authorization?.Parameter == "tp-mimo-valid-key")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(mimoBody, Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        });
+
+        using var engine = new AiQuotaEngine(secrets, null,
+            Path.Combine(Path.GetTempPath(), "myisland-newtools-" + Guid.NewGuid().ToString("N")),
+            new HttpClient(stubHandler));
+        engine.Configure(new[]
+        {
+            new QuotaColumnConfig { Id = "c_trae_cn", QuotaSource = AiToolCatalog.TraeCn, StatsApp = AiToolCatalog.None },
+            new QuotaColumnConfig { Id = "c_glm", QuotaSource = AiToolCatalog.Glm, StatsApp = AiToolCatalog.None },
+            new QuotaColumnConfig { Id = "c_mimo_ok", QuotaSource = AiToolCatalog.MiMo, StatsApp = AiToolCatalog.None },
+            new QuotaColumnConfig { Id = "c_mimo_bad", QuotaSource = AiToolCatalog.MiMo, StatsApp = AiToolCatalog.None },
+        });
+        engine.RefreshAsync(manual: true).GetAwaiter().GetResult();
+        var snaps = engine.GetSnapshots().ToDictionary(s => s.Config.Id);
+        check("AiQuota: TRAE CN / GLM / MiMo 端到端查询成功且非 tp- 密钥安全提示格式不符",
+            snaps["c_trae_cn"].Windows.Count == 1 && snaps["c_trae_cn"].PlanName == "TRAE Pro"
+            && snaps["c_glm"].Windows.Count == 2 && snaps["c_glm"].Windows[0].UsedPercent == 48
+            && snaps["c_mimo_ok"].Windows.Count == 2 && snaps["c_mimo_ok"].Windows[0].UsedPercent == 40
+            && snaps["c_mimo_bad"].RequiresAuth && snaps["c_mimo_bad"].StatusText == "密钥格式不符");
+    }
+
+    private static void TestCodexDirectFallback(Action<string, bool> check)
+    {
+        const string codexBody = """
+        {
+          "plan_type": "plus",
+          "rate_limit": {
+            "primary_window": { "used_percent": 33, "reset_after_seconds": 3600 },
+            "secondary_window": { "used_percent": 12, "reset_after_seconds": 86400 }
+          }
+        }
+        """;
+
+        // 场景 A：代理通道抛出 HttpRequestException → 自动用无代理直连通道重试并成功
+        int proxyCallsA = 0, directCallsA = 0;
+        var secretsA = new InMemorySecretStore();
+        secretsA.Set(AiQuotaEngine.ApiKeySecretKey("c_codex_a"), "tok-codex-a");
+        var proxyHandlerA = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri?.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase) == true)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json") };
+            proxyCallsA++;
+            throw new HttpRequestException("Simulated proxy connection failure");
+        });
+        var directHandlerA = new StubHttpHandler(req =>
+        {
+            directCallsA++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(codexBody, Encoding.UTF8, "application/json") };
+        });
+
+        using (var engineA = new AiQuotaEngine(secretsA, null,
+            Path.Combine(Path.GetTempPath(), "myisland-codex-a-" + Guid.NewGuid().ToString("N")),
+            new HttpClient(proxyHandlerA), new HttpClient(directHandlerA)))
+        {
+            engineA.Configure(new[] { new QuotaColumnConfig { Id = "c_codex_a", QuotaSource = AiToolCatalog.Codex, StatsApp = AiToolCatalog.None } });
+            engineA.RefreshAsync(manual: true).GetAwaiter().GetResult();
+            var snapsA = engineA.GetSnapshots();
+            check("AiQuota: Codex 代理抛 HttpRequestException 自动无代理直连重试一次并成功",
+                proxyCallsA == 1 && directCallsA == 1
+                && snapsA.Count == 1 && snapsA[0].Windows.Count == 2 && snapsA[0].Windows[0].UsedPercent == 33);
+        }
+
+        // 场景 B：代理通道超时抛出 TaskCanceledException → 自动用无代理直连通道重试并成功
+        int proxyCallsB = 0, directCallsB = 0;
+        var secretsB = new InMemorySecretStore();
+        secretsB.Set(AiQuotaEngine.ApiKeySecretKey("c_codex_b"), "tok-codex-b");
+        var proxyHandlerB = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri?.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase) == true)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json") };
+            proxyCallsB++;
+            throw new TaskCanceledException("Simulated proxy timeout");
+        });
+        var directHandlerB = new StubHttpHandler(req =>
+        {
+            directCallsB++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(codexBody, Encoding.UTF8, "application/json") };
+        });
+
+        using (var engineB = new AiQuotaEngine(secretsB, null,
+            Path.Combine(Path.GetTempPath(), "myisland-codex-b-" + Guid.NewGuid().ToString("N")),
+            new HttpClient(proxyHandlerB), new HttpClient(directHandlerB)))
+        {
+            engineB.Configure(new[] { new QuotaColumnConfig { Id = "c_codex_b", QuotaSource = AiToolCatalog.Codex, StatsApp = AiToolCatalog.None } });
+            engineB.RefreshAsync(manual: true).GetAwaiter().GetResult();
+            var snapsB = engineB.GetSnapshots();
+            check("AiQuota: Codex 代理超时抛 TaskCanceledException 自动无代理直连重试一次并成功",
+                proxyCallsB == 1 && directCallsB == 1
+                && snapsB.Count == 1 && snapsB[0].Windows.Count == 2 && snapsB[0].PlanName == "plus");
+        }
+    }
+
+    private static void TestNewI18nEnhancements(Action<string, bool> check)
+    {
+        try
+        {
+            I18n.SetLanguage("en");
+            check("I18n: 本轮新增 1/2/4/5 UI 文案与严格锚定动态模板在英文下准确翻译",
+                I18n.T("输入法与大写提示") == "Input Method & Caps Lock Toast"
+                && I18n.T("外设低电提醒阈值") == "Peripheral Low Battery Threshold"
+                && I18n.T("避让浏览器/WPS 标签栏") == "Avoid Browser / WPS Tab Bar"
+                && I18n.T("额度预警阈值") == "Quota Warning Threshold"
+                && I18n.T("额度告警阈值") == "Quota Critical Threshold"
+                && I18n.T("GLM 套餐") == "GLM Plan"
+                && I18n.T("MiMo 套餐") == "MiMo Plan"
+                && I18n.T("倒计时") == "Countdown"
+                && I18n.T("番茄钟") == "Pomodoro"
+                && I18n.T("月历与节假日") == "Calendar & Holidays"
+                && I18n.T("还有 5 天") == "5 days left"
+                && I18n.T("距离春节还有 12 天") == "Spring Festival in 12 days"
+                && I18n.T("距离元旦就是今天") == "New Year's Day is today"
+                && I18n.T("2026年12月") == "Dec 2026"
+                && I18n.T("L 90% · R 85% · 盒 70%") == "L 90% · R 85% · Case 70%");
+
+            check("I18n: 新增动态模板在 TryUi 下绝不误篡改普通中文句子",
+                I18n.TryUi("今天距离项目截止还有 5 天记得提交周报") == "今天距离项目截止还有 5 天记得提交周报");
+
+            I18n.SetLanguage("ja");
+            check("I18n: 本轮新增文案与动态模板在日文下准确翻译",
+                I18n.T("倒计时") == "カウントダウン"
+                && I18n.T("番茄钟") == "ポモドーロ"
+                && I18n.T("还有 3 天") == "あと 3 日"
+                && I18n.T("L 90% · R 85% · 盒 70%") == "左 90% · 右 85% · ケース 70%");
+
+            I18n.SetLanguage("zh-TW");
+            check("I18n: 本轮新增文案与动态模板在繁體中文下准确转换",
+                I18n.T("倒计时") == "倒數計時"
+                && I18n.T("避让浏览器/WPS 标签栏") == "避讓瀏覽器/WPS 分頁列"
+                && I18n.T("还有 5 天") == "還有 5 天");
+        }
+        finally
+        {
+            I18n.SetLanguage("auto");
+        }
     }
 
     private static void TestWinSecretStoreDpapi(Action<string, bool> check)
