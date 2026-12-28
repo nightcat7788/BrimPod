@@ -50,6 +50,57 @@ public sealed partial class IslandCanvas : Control
     /// </summary>
     private Core.Monitoring.AlertEvent? _alert; public Core.Monitoring.AlertEvent? Alert { get => _alert; set { if (!ReferenceEquals(_alert, value)) Dirty = true; _alert = value; } }
 
+    /// <summary>1.5s Live Activity 瞬态轻提示（输入法 / Caps Lock / AI 额度告警）。null = 无；收起态零常驻占位。</summary>
+    private TransientToastEvent? _transientToast;
+    public TransientToastEvent? TransientToast
+    {
+        get => _transientToast;
+        set { if (_transientToast != value) { _transientToast = value; Dirty = true; } }
+    }
+
+    /// <summary>倒计时 / 番茄钟最新只读快照（Idle 时收起态零占位）。</summary>
+    private CountdownSnapshot _countdown;
+    public CountdownSnapshot Countdown
+    {
+        get => _countdown;
+        set { if (_countdown != value) { _countdown = value; Dirty = true; } }
+    }
+
+    /// <summary>外设低电提醒阈值（百分比 5..50，设备页配色与状态判定与告警同步）。</summary>
+    private int _peripheralLowBatteryPercent = 20;
+    public int PeripheralLowBatteryPercent
+    {
+        get => _peripheralLowBatteryPercent;
+        set { int v = Math.Clamp(value, 5, 50); if (_peripheralLowBatteryPercent != v) { _peripheralLowBatteryPercent = v; Dirty = true; } }
+    }
+
+    /// <summary>可选的多部件 AirPods 读数映射（键为设备名或设备 ID），用于在设备页展示 L/R/盒副标题。</summary>
+    private IReadOnlyDictionary<string, AirPodsReading>? _airPodsReadings;
+    public IReadOnlyDictionary<string, AirPodsReading>? AirPodsReadings
+    {
+        get => _airPodsReadings;
+        set { _airPodsReadings = value; Dirty = true; }
+    }
+
+    /// <summary>收起态是否存在下挂浮条（告警 / 输入法轻提示 / 倒计时到期横幅）。</summary>
+    public bool HasCollapsedOverlay => !_isExpanded && (_alert is not null || _transientToast is not null || _countdown.IsFinished);
+
+    /// <summary>收起态下挂浮条额外所需画布高度（无浮条时严格为 0）。</summary>
+    public double CollapsedOverlayExtraHeight => _isExpanded
+        ? 0
+        : (_countdown.IsFinished ? 46 : 0) + (_transientToast is not null ? 32 : 0) + (_alert is not null ? 30 : 0);
+
+    /// <summary>收起态下挂浮条所需的最小画布宽度（防止 pet 等窄胶囊裁掉横幅按钮）。</summary>
+    public double CollapsedOverlayMinWidth => _isExpanded
+        ? 0
+        : (_countdown.IsFinished ? 340 : (_transientToast is not null ? 240 : 0));
+
+    public event Action<int>? CountdownStartMinutesRequested;
+    public event Action? CountdownTogglePauseRequested;
+    public event Action? CountdownResetRequested;
+    public event Action? CountdownAcknowledgeRequested;
+    public event Action? CountdownRestartRequested;
+
     /// <summary>
     /// 历史曲线缓冲（对齐 BrimDeck 监控页的曲线）。纯 UI 侧：每来一个快照追加一个点，
     /// 不碰采样器。固定容量环形缓冲，CPU / GPU / 内存 / 下行 / 上行 / 磁盘读写各一条。
@@ -133,11 +184,13 @@ public sealed partial class IslandCanvas : Control
     /// <summary>应用图标缓存（PNG 字节 → 位图）。</summary>
     public AppIconCache? AppIcons { get; set; }
 
-    // ---- 监控页二级下钻：网络流量统计子视图状态与热区 ----
+    // ---- 监控页二级下钻：统一子视图模式（主视图 / 网络流量统计 / 月历与倒计时）----
+    public enum MonitorSubView { Main = 0, Traffic = 1, Calendar = 2 }
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
     private static readonly Dictionary<(uint From, uint To), ImmutableLinearGradientBrush> _trafficGradients = new();
-    private bool _trafficDetailOpen;
-    public bool IsTrafficDetailOpen => _trafficDetailOpen;
+    private MonitorSubView _monitorSubView = MonitorSubView.Main;
+    public bool IsTrafficDetailOpen => _monitorSubView == MonitorSubView.Traffic;
+    public bool IsCalendarSubViewOpen => _monitorSubView == MonitorSubView.Calendar;
     private int _trafficRange; // 0=今日, 1=7日, 2=30日
     private bool _trafficAppCumulative; // false=实时, true=累计
     private readonly AppTrafficOrderFreezer _appTrafficFreezer = new();
@@ -157,6 +210,25 @@ public sealed partial class IslandCanvas : Control
     private int _hoverTrafficDayIdx = -1;
     private int _hoverTrafficAppIdx = -1;
     private bool _hoverTrafficAppCard;
+
+    // ---- 月历 / 农历 + 倒计时子视图状态与热区 ----
+    private int _calYear = DateTime.Today.Year;
+    private int _calMonth = DateTime.Today.Month;
+    private CalendarMonthGrid? _calGridCache;
+    private int _calCacheYear, _calCacheMonth;
+    private DateTime _calCacheToday;
+    private Rect _calEntryPillRect;
+    private bool _hoverCalEntry;
+    private Rect _calBackBtn, _calPrevBtn, _calTodayBtn, _calNextBtn;
+    private Rect _timerPrimaryBtn, _timerResetBtn, _timerAckBtn, _timerRestartBtn;
+    private readonly Rect[] _timerPresetBtns = new Rect[4];
+    private string? _hoverCalBtn;
+
+    // ---- 收起态倒计时片段与下挂横幅热区 ----
+    private Rect _collapsedCountdownRect;
+    private Rect _collapsedBannerRect;
+    private Rect _bannerAckBtn;
+    private Rect _bannerRestartBtn;
 
     /// <summary>每屏"允许重试写入"按钮（写入未确认被暂停后出现）。对齐参考版 allowRetry。</summary>
     public Dictionary<uint, Rect> ScreenRetryButtons { get; } = new();
@@ -305,13 +377,26 @@ public sealed partial class IslandCanvas : Control
     private static bool HitRect(Rect rect, Point pt)
         => rect.Width > 0 && rect.Height > 0 && rect.Contains(pt);
 
-    /// <summary>页签与顶栏设置齿轮点击命中；命中返回 true。</summary>
+    /// <summary>页签、顶栏时间（直达月历与倒计时）与设置齿轮点击命中；命中返回 true。</summary>
     public bool HandleTabClick(Point pos)
     {
         if (!IsExpanded) return false;
         if (_settingsBtn.Contains(pos))
         {
             SettingsRequested?.Invoke();
+            return true;
+        }
+        if (HitRect(_headerClockRect, pos))
+        {
+            if (Page == "monitor" && _monitorSubView == MonitorSubView.Calendar)
+            {
+                ExitMonitorSubView();
+                return true;
+            }
+            string prev = Page;
+            Page = "monitor";
+            OpenCalendarSubView();
+            if (Page != prev) PageChanged?.Invoke(Page);
             return true;
         }
         string before = Page;
@@ -322,8 +407,60 @@ public sealed partial class IslandCanvas : Control
         else if (_tabScreens.Contains(pos)) Page = "screens";
         else if (_tabDevices.Contains(pos)) Page = "devices";
         else return false;
+        if (Page == "monitor" && before == "monitor" && _monitorSubView != MonitorSubView.Main)
+            ExitMonitorSubView();
         Dirty = true;   // Page 的 setter 已标脏；这里兜底
         if (Page != before) PageChanged?.Invoke(Page);
+        return true;
+    }
+
+    public bool IsCollapsedCountdownPoint(Point pos) => !_isExpanded && HitRect(_collapsedCountdownRect, pos);
+    public bool IsOverCollapsedBanner(Point pos) => !_isExpanded && HitRect(_collapsedBannerRect, pos);
+
+    /// <summary>处理收起态下挂倒计时到期横幅按钮点击（知道了 / 再来一次）。</summary>
+    public bool HandleCollapsedBannerPress(Point pos)
+    {
+        if (_isExpanded) return false;
+        if (HitRect(_bannerAckBtn, pos))
+        {
+            CountdownAcknowledgeRequested?.Invoke();
+            return true;
+        }
+        if (HitRect(_bannerRestartBtn, pos))
+        {
+            CountdownRestartRequested?.Invoke();
+            return true;
+        }
+        return HitRect(_collapsedBannerRect, pos);
+    }
+
+    /// <summary>打开监控页二级「月历与倒计时」子视图（不新增第 7 个顶栏页签）。</summary>
+    public void OpenCalendarSubView()
+    {
+        var today = DateTime.Today;
+        if (_calYear <= 0 || _calMonth is < 1 or > 12)
+        {
+            _calYear = today.Year;
+            _calMonth = today.Month;
+        }
+        _monitorSubView = MonitorSubView.Calendar;
+        _hoverCalEntry = false;
+        _hoverTrafficEntry = false;
+        HoverProcessCard = false;
+        _hoverCalBtn = null;
+        Cursor = null;
+        MarkDirty();
+    }
+
+    /// <summary>若当前处于监控页二级子视图（流量统计或月历倒计时）则优先退回监控主视图并返回 true。</summary>
+    public bool ExitMonitorSubView()
+    {
+        if (_monitorSubView == MonitorSubView.Main) return false;
+        if (_monitorSubView == MonitorSubView.Traffic) return ExitTrafficDetail();
+        _monitorSubView = MonitorSubView.Main;
+        _hoverCalBtn = null;
+        Cursor = null;
+        MarkDirty();
         return true;
     }
 
@@ -366,8 +503,8 @@ public sealed partial class IslandCanvas : Control
     /// <summary>若当前处于「网络流量统计」二级子视图则退回监控主视图并返回 true。</summary>
     public bool ExitTrafficDetail()
     {
-        if (!_trafficDetailOpen) return false;
-        _trafficDetailOpen = false;
+        if (_monitorSubView != MonitorSubView.Traffic) return false;
+        _monitorSubView = MonitorSubView.Main;
         _trafficResetConfirmUntilUtc = DateTime.MinValue;
         _trafficResetTimer?.Stop();
         _hoverTrafficBtn = null;
@@ -380,23 +517,25 @@ public sealed partial class IslandCanvas : Control
         return true;
     }
 
-    /// <summary>清理监控页主视图及流量统计子视图悬停态与手型光标。</summary>
+    /// <summary>清理监控页主视图及二级子视图悬停态与手型光标。</summary>
     public void ClearMonitorHover()
     {
-        bool changed = HoverProcessCard || _hoverTrafficEntry
+        bool changed = HoverProcessCard || _hoverTrafficEntry || _hoverCalEntry
             || _hoverTrafficBtn is not null || _hoverTrafficDayIdx != -1
-            || _hoverTrafficAppIdx != -1 || _hoverTrafficAppCard;
+            || _hoverTrafficAppIdx != -1 || _hoverTrafficAppCard || _hoverCalBtn is not null;
         HoverProcessCard = false;
         _hoverTrafficEntry = false;
+        _hoverCalEntry = false;
         _hoverTrafficBtn = null;
         _hoverTrafficDayIdx = -1;
         _hoverTrafficAppIdx = -1;
         _hoverTrafficAppCard = false;
+        _hoverCalBtn = null;
         if (Cursor is not null) Cursor = null;
         if (changed) MarkDirty();
     }
 
-    /// <summary>监控页指针悬停检测：处理主视图热区高亮/进程榜冻结及流量子视图悬停读数。</summary>
+    /// <summary>监控页指针悬停检测：处理主视图热区高亮/进程榜冻结及流量/月历子视图悬停态。</summary>
     public void HandleMonitorHover(Point pos)
     {
         if (!IsExpanded || Page != "monitor")
@@ -404,7 +543,33 @@ public sealed partial class IslandCanvas : Control
             ClearMonitorHover();
             return;
         }
-        if (_trafficDetailOpen)
+        if (_monitorSubView == MonitorSubView.Calendar)
+        {
+            string? cbtn = null;
+            if (HitRect(_calBackBtn, pos)) cbtn = "back";
+            else if (HitRect(_calPrevBtn, pos)) cbtn = "prev";
+            else if (HitRect(_calTodayBtn, pos)) cbtn = "today";
+            else if (HitRect(_calNextBtn, pos)) cbtn = "next";
+            else if (HitRect(_timerPrimaryBtn, pos)) cbtn = "tprimary";
+            else if (HitRect(_timerResetBtn, pos)) cbtn = "treset";
+            else if (HitRect(_timerAckBtn, pos)) cbtn = "tack";
+            else if (HitRect(_timerRestartBtn, pos)) cbtn = "trestart";
+            else
+            {
+                for (int i = 0; i < _timerPresetBtns.Length; i++)
+                {
+                    if (HitRect(_timerPresetBtns[i], pos)) { cbtn = $"tp{i}"; break; }
+                }
+            }
+            Cursor = cbtn is not null ? HandCursor : null;
+            if (cbtn != _hoverCalBtn)
+            {
+                _hoverCalBtn = cbtn;
+                MarkDirty();
+            }
+            return;
+        }
+        if (_monitorSubView == MonitorSubView.Traffic)
         {
             string? btn = null;
             if (_trafficBackBtn.Contains(pos)) btn = "back";
@@ -444,11 +609,13 @@ public sealed partial class IslandCanvas : Control
         bool hProc = ProcessCardRect.Contains(pos);
         bool hSort = ProcessSortButton.Contains(pos);
         bool hEntry = _trafficEntryPillRect.Contains(pos) || _trafficFooterRect.Contains(pos);
-        Cursor = (hSort || hEntry) ? HandCursor : null;
-        if (hProc != HoverProcessCard || hEntry != _hoverTrafficEntry)
+        bool hCal = HitRect(_calEntryPillRect, pos) || HitRect(_headerClockRect, pos);
+        Cursor = (hSort || hEntry || hCal) ? HandCursor : null;
+        if (hProc != HoverProcessCard || hEntry != _hoverTrafficEntry || hCal != _hoverCalEntry)
         {
             HoverProcessCard = hProc;
             _hoverTrafficEntry = hEntry;
+            _hoverCalEntry = hCal;
             MarkDirty();
         }
     }
@@ -475,11 +642,63 @@ public sealed partial class IslandCanvas : Control
         _trafficResetTimer.Start();
     }
 
-    /// <summary>监控页：按下。处理流量统计下钻入口、子视图交互及「CPU / 内存」分段按钮。</summary>
+    /// <summary>监控页：按下。处理流量统计、月历倒计时下钻入口、子视图交互及「CPU / 内存」分段按钮。</summary>
     public bool HandleMonitorPress(Point pos)
     {
         if (!IsExpanded || Page != "monitor") return false;
-        if (_trafficDetailOpen)
+        if (_monitorSubView == MonitorSubView.Calendar)
+        {
+            if (HitRect(_calBackBtn, pos)) { ExitMonitorSubView(); return true; }
+            if (HitRect(_calPrevBtn, pos))
+            {
+                var prev = new DateTime(Math.Clamp(_calYear, 2, 9998), Math.Clamp(_calMonth, 1, 12), 1).AddMonths(-1);
+                _calYear = prev.Year;
+                _calMonth = prev.Month;
+                MarkDirty();
+                return true;
+            }
+            if (HitRect(_calNextBtn, pos))
+            {
+                var next = new DateTime(Math.Clamp(_calYear, 2, 9998), Math.Clamp(_calMonth, 1, 12), 1).AddMonths(1);
+                _calYear = next.Year;
+                _calMonth = next.Month;
+                MarkDirty();
+                return true;
+            }
+            if (HitRect(_calTodayBtn, pos))
+            {
+                var today = DateTime.Today;
+                _calYear = today.Year;
+                _calMonth = today.Month;
+                MarkDirty();
+                return true;
+            }
+            if (HitRect(_timerAckBtn, pos)) { CountdownAcknowledgeRequested?.Invoke(); return true; }
+            if (HitRect(_timerRestartBtn, pos)) { CountdownRestartRequested?.Invoke(); return true; }
+            if (HitRect(_timerResetBtn, pos)) { CountdownResetRequested?.Invoke(); return true; }
+            if (HitRect(_timerPrimaryBtn, pos))
+            {
+                if (_countdown.IsActive)
+                    CountdownTogglePauseRequested?.Invoke();
+                else
+                {
+                    int mins = Math.Clamp((int)Math.Round(_countdown.LastPresetDuration.TotalMinutes), 1, 180);
+                    if (mins <= 0) mins = 25;
+                    CountdownStartMinutesRequested?.Invoke(mins);
+                }
+                return true;
+            }
+            for (int i = 0; i < _timerPresetBtns.Length && i < CountdownTimerEngine.DefaultPresetMinutes.Length; i++)
+            {
+                if (HitRect(_timerPresetBtns[i], pos))
+                {
+                    CountdownStartMinutesRequested?.Invoke(CountdownTimerEngine.DefaultPresetMinutes[i]);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (_monitorSubView == MonitorSubView.Traffic)
         {
             if (_trafficBackBtn.Contains(pos))
             {
@@ -535,9 +754,14 @@ public sealed partial class IslandCanvas : Control
             return false;
         }
 
+        if (HitRect(_calEntryPillRect, pos))
+        {
+            OpenCalendarSubView();
+            return true;
+        }
         if (_trafficEntryPillRect.Contains(pos) || _trafficFooterRect.Contains(pos))
         {
-            _trafficDetailOpen = true;
+            _monitorSubView = MonitorSubView.Traffic;
             _hoverTrafficEntry = false;
             HoverProcessCard = false;
             _hoverTrafficBtn = null;
@@ -822,6 +1046,11 @@ public sealed partial class IslandCanvas : Control
         }
 
         // 第五十七轮：左右装饰带（左状态环 / 右彩柱）已移除，胶囊内容直接占满整个区域。
+        // 倒计时按需段：仅在 Running / Paused 时占右侧小段；Idle 严格 0px 零占位。
+        double cdSegW = _countdown.IsActive ? MeasureCountdownBadgeWidth() : 0;
+        Rect viewRect = cdSegW > 0 && r.Width > cdSegW + 44
+            ? SafeRect(r.X, r.Y, r.Width - cdSegW, r.Height)
+            : r;
 
         if (View == "pet")
         {
@@ -830,17 +1059,137 @@ public sealed partial class IslandCanvas : Control
             Pet.DiskActive = OperatingSystem.IsMacOS() ? 0 : (Snapshot?.DiskUsagePercent ?? 0);
             Pet.SurfaceColor = pal.Surface;                     // 眼睑遮罩与深浅对比度跟随主题
             Pet.AccentColor = pal.Accent;                       // accent 配色跟随主题强调色
-            double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
-            Pet.Draw(dc, r.X + r.Width / 2, cy + 0.8, petScale, 1, LookPoint, PointerNear);
+            double petScale = Math.Clamp(viewRect.Height / 44.0, 0.64, 0.82);
+            Pet.Draw(dc, viewRect.X + viewRect.Width / 2, cy + 0.8, petScale, 1, LookPoint, PointerNear);
         }
-        else if (View == "clock") DrawClock(dc, pal, r, cy);
-        else if (View == "combo") DrawCombo(dc, pal, r, cy);
-        else if (View == "ai") DrawAiQuotaCompact(dc, pal, r, cy);
-        else if (View == "media") DrawMedia(dc, pal, r, cy);
-        else DrawDash(dc, pal, r, cy);
+        else if (View == "clock") DrawClock(dc, pal, viewRect, cy);
+        else if (View == "combo") DrawCombo(dc, pal, viewRect, cy);
+        else if (View == "ai") DrawAiQuotaCompact(dc, pal, viewRect, cy);
+        else if (View == "media") DrawMedia(dc, pal, viewRect, cy);
+        else DrawDash(dc, pal, viewRect, cy);
 
-        // 告警叠加层：任何收起视图之上都画，到期由 IslandWindow 的计时器置 null
-        if (_alert is not null) DrawAlertBadge(dc, pal, r);
+        if (cdSegW > 0 && viewRect.Width < r.Width)
+        {
+            DrawCollapsedCountdownSegment(dc, pal, SafeRect(viewRect.Right, r.Y, cdSegW, r.Height), cy);
+        }
+        else
+        {
+            _collapsedCountdownRect = default;
+        }
+
+        // 收起态下挂浮层（倒计时到期横幅 / 1.5s 输入法轻提示 / 告警徽标）：无激活项时零绘制零占位
+        _collapsedBannerRect = default;
+        _bannerAckBtn = default;
+        _bannerRestartBtn = default;
+        double overlayY = r.Bottom + 4;
+        if (_countdown.IsFinished)
+        {
+            overlayY += DrawCountdownFinishedBanner(dc, pal, r, overlayY) + 4;
+        }
+        if (_transientToast is { } toast)
+        {
+            overlayY += DrawTransientToast(dc, pal, r, overlayY, toast) + 4;
+        }
+        if (_alert is not null)
+        {
+            DrawAlertBadge(dc, pal, r, overlayY);
+        }
+    }
+
+    /// <summary>收起态倒计时按需段宽度：空闲/到期严格返回 0（零占位），仅运行/暂停态按实际文字实测。</summary>
+    public double MeasureCountdownBadgeWidth()
+    {
+        if (!_countdown.IsActive) return 0;
+        var ft = RenderKit.Text($"⏱ {_countdown.FormattedRemaining}", 11.5, Palette.Accent, true);
+        return Math.Ceiling(Math.Max(70, ft.WidthIncludingTrailingWhitespace + 22));
+    }
+
+    private void DrawCollapsedCountdownSegment(DrawingContext dc, Palette pal, Rect seg, double cy)
+    {
+        _collapsedCountdownRect = seg;
+        dc.DrawLine(RenderKit.PenOf(pal.Hairline, 1, 0.55), new Point(seg.X + 1, cy - 8), new Point(seg.X + 1, cy + 8));
+        Color tint = _countdown.IsPaused ? pal.Warning : pal.Accent;
+        var ft = RenderKit.Text($"⏱ {_countdown.FormattedRemaining}", 11.5, tint, true);
+        double tx = seg.X + 8 + Math.Max(0, (seg.Width - 14 - ft.WidthIncludingTrailingWhitespace) / 2);
+        double ty = cy - ft.Height / 2 - 2.2;
+        dc.DrawText(ft, new Point(tx, ty));
+
+        double barW = Math.Max(20, seg.Width - 18);
+        double barX = seg.X + 8 + Math.Max(0, (seg.Width - 14 - barW) / 2);
+        double barY = Math.Min(seg.Bottom - 5.5, ty + ft.Height + 1.5);
+        dc.DrawRectangle(RenderKit.Faint(pal.Track, 0.85), null, new RoundedRect(SafeRect(barX, barY, barW, 2.5), 1.25));
+        double fillW = barW * Math.Clamp(_countdown.Progress, 0, 1);
+        if (fillW >= 1.5)
+            dc.DrawRectangle(RenderKit.BrushOf(tint), null, new RoundedRect(SafeRect(barX, barY, Math.Max(3, fillW), 2.5), 1.25));
+    }
+
+    /// <summary>倒计时到期 Live Activity 横幅（挂于胶囊正下方，提供「知道了」与「再来一次」点击热区）。</summary>
+    private double DrawCountdownFinishedBanner(DrawingContext dc, Palette pal, Rect r, double y)
+    {
+        var titleFt = RenderKit.Text("⏱ " + I18n.T("计时结束"), 11, pal.Text, true);
+        var ackFt = RenderKit.Text("知道了", 10, pal.Text, true);
+        var restartFt = RenderKit.Text("再来一次", 10, pal.Surface, true);
+
+        double ackW = Math.Max(52, ackFt.WidthIncludingTrailingWhitespace + 16);
+        double restartW = Math.Max(60, restartFt.WidthIncludingTrailingWhitespace + 16);
+        const double btnH = 22, gap = 6, padX = 12, h = 34;
+        double totalW = padX + titleFt.WidthIncludingTrailingWhitespace + 10 + ackW + gap + restartW + padX;
+        double x = r.X + (r.Width - totalW) / 2;
+        var box = SafeRect(x, y, totalW, h);
+        _collapsedBannerRect = box;
+
+        double rad = pal.SquareCorners ? 4 : h / 2;
+        dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.96), RenderKit.PenOf(pal.Accent, 1.1, 0.85), new RoundedRect(box, rad));
+
+        double cx = box.X + padX;
+        dc.DrawText(titleFt, new Point(cx, box.Y + (h - titleFt.Height) / 2));
+        cx += titleFt.WidthIncludingTrailingWhitespace + 10;
+
+        double btnY = box.Y + (h - btnH) / 2;
+        double btnRad = pal.SquareCorners ? 3 : btnH / 2;
+        _bannerAckBtn = SafeRect(cx, btnY, ackW, btnH);
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.95), RenderKit.PenOf(pal.Rim, 0.9, 0.7), new RoundedRect(_bannerAckBtn, btnRad));
+        dc.DrawText(ackFt, new Point(_bannerAckBtn.X + (ackW - ackFt.WidthIncludingTrailingWhitespace) / 2,
+            _bannerAckBtn.Y + (btnH - ackFt.Height) / 2 - 0.3));
+        cx += ackW + gap;
+
+        _bannerRestartBtn = SafeRect(cx, btnY, restartW, btnH);
+        dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(_bannerRestartBtn, btnRad));
+        dc.DrawText(restartFt, new Point(_bannerRestartBtn.X + (restartW - restartFt.WidthIncludingTrailingWhitespace) / 2,
+            _bannerRestartBtn.Y + (btnH - restartFt.Height) / 2 - 0.3));
+
+        return h;
+    }
+
+    /// <summary>1.5s Live Activity 瞬态轻提示浮条（输入法切换 / Caps Lock / AI 额度告警）。</summary>
+    private double DrawTransientToast(DrawingContext dc, Palette pal, Rect r, double y, TransientToastEvent toast)
+    {
+        Color tint = toast.IsCritical ? pal.Up : (toast.Highlight ? pal.Accent : pal.TextDim);
+        var badgeFt = RenderKit.Text(toast.Badge, 10, toast.Highlight || toast.IsCritical ? pal.Surface : pal.Text, true);
+        var labelFt = RenderKit.Trimmed(toast.Label, 10.5, pal.Text, 180, true);
+
+        const double h = 24, padX = 8;
+        double badgeW = Math.Max(22, badgeFt.WidthIncludingTrailingWhitespace + 10);
+        bool showLabel = !string.IsNullOrWhiteSpace(toast.Label)
+            && !string.Equals(toast.Label, toast.Badge, StringComparison.OrdinalIgnoreCase);
+        double totalW = padX + badgeW + (showLabel ? 7 + labelFt.WidthIncludingTrailingWhitespace : 0) + padX;
+        double x = r.X + (r.Width - totalW) / 2;
+        var box = SafeRect(x, y, totalW, h);
+        double rad = pal.SquareCorners ? 4 : h / 2;
+
+        dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.95), RenderKit.PenOf(tint, 1.0, 0.7), new RoundedRect(box, rad));
+
+        var badgeRect = SafeRect(box.X + padX - 2, box.Y + 3, badgeW, h - 6);
+        dc.DrawRectangle(toast.Highlight || toast.IsCritical ? RenderKit.BrushOf(tint) : RenderKit.Faint(pal.Elevated, 0.95),
+            null, new RoundedRect(badgeRect, pal.SquareCorners ? 2 : (h - 6) / 2));
+        dc.DrawText(badgeFt, new Point(badgeRect.X + (badgeW - badgeFt.WidthIncludingTrailingWhitespace) / 2,
+            badgeRect.Y + (badgeRect.Height - badgeFt.Height) / 2 - 0.3));
+
+        if (showLabel)
+        {
+            dc.DrawText(labelFt, new Point(badgeRect.Right + 6, box.Y + (h - labelFt.Height) / 2 - 0.2));
+        }
+        return h;
     }
 
     /// <summary>
@@ -851,7 +1200,7 @@ public sealed partial class IslandCanvas : Control
     ///   · 胶囊内部：各视图高仅 32–46px 且内容实测撑满，任何叠加都会遮住网速 / 波形。
     /// 窗口高 600，胶囊下方全是透明区——挂在下沿外侧既可见又不遮挡，也不改变胶囊宽度。
     /// </summary>
-    private void DrawAlertBadge(DrawingContext dc, Palette pal, Rect r)
+    private void DrawAlertBadge(DrawingContext dc, Palette pal, Rect r, double y)
     {
         var ev = _alert!;
         string value = Core.Monitoring.AlertEvaluator.FormatValue(ev.Kind, ev.Value);
@@ -862,11 +1211,10 @@ public sealed partial class IslandCanvas : Control
         var ft = RenderKit.Trimmed(text, fontSize, Colors.White, 220, strong: true);
         double padX = 6, h = fontSize + 8;
         double w = Math.Max(h, ft.Width + padX * 2);
-        // 居中挂在胶囊下沿外侧（留 3px 间隙，与胶囊之间有一道「悬浮」感）
+        // 居中挂在胶囊下沿外侧（留间隙，与胶囊之间有一道「悬浮」感）
         double x = r.X + (r.Width - w) / 2;
-        double y = r.Bottom + 3;
 
-        var bg = new RoundedRect(new Rect(x, y, w, h), h / 2);
+        var bg = new RoundedRect(SafeRect(x, y, w, h), h / 2);
         // 高温与低电都用 pal.Up（现有语义：红 = 过高 / 低电量告警）
         dc.DrawRectangle(RenderKit.BrushOf(pal.Up), RenderKit.PenOf(pal.Surface, 1, 0.6), bg);
         dc.DrawText(ft, new Point(x + (w - ft.Width) / 2, y + (h - ft.Height) / 2));
@@ -1260,9 +1608,24 @@ public sealed partial class IslandCanvas : Control
         _settingsBtn = SafeRect(gearX - 6, tabY - 4, gearTxt.WidthIncludingTrailingWhitespace + 12, 22);
         dc.DrawText(gearTxt, new Point(gearX, tabY - 1));
 
-        var clockText = RenderKit.Text(DateTime.Now.ToString("HH:mm"), 12, pal.TextDim);
+        bool calActive = Page == "monitor" && _monitorSubView == MonitorSubView.Calendar;
+        string headerClockLabel = _countdown.IsActive
+            ? $"⏱ {_countdown.FormattedRemaining}"
+            : DateTime.Now.ToString("HH:mm");
+        var clockText = RenderKit.Text(headerClockLabel, 12, calActive || _countdown.IsActive ? pal.Accent : pal.TextDim, calActive || _countdown.IsActive);
         double clockX = gearX - 12 - clockText.WidthIncludingTrailingWhitespace;
-        _headerClockRect = SafeRect(clockX - 4, tabY - 4, clockText.WidthIncludingTrailingWhitespace + 8, clockText.Height + 8);
+        if (_countdown.IsActive && clockX < lastTabRight + 8)
+        {
+            clockText = RenderKit.Text(_countdown.FormattedRemaining, 11.5, pal.Accent, true);
+            clockX = gearX - 10 - clockText.WidthIncludingTrailingWhitespace;
+        }
+        _headerClockRect = SafeRect(clockX - 6, tabY - 4, clockText.WidthIncludingTrailingWhitespace + 12, clockText.Height + 8);
+        if (calActive || _hoverCalEntry)
+        {
+            dc.DrawRectangle(RenderKit.Faint(pal.Accent, calActive ? 0.20 : 0.12),
+                calActive ? RenderKit.PenOf(pal.Accent, 0.8, 0.55) : null,
+                new RoundedRect(_headerClockRect, pal.SquareCorners ? 3 : 8));
+        }
         dc.DrawText(clockText, new Point(clockX, tabY));
 
         _headerPluginBadgeRect = default;
@@ -1992,10 +2355,111 @@ public sealed partial class IslandCanvas : Control
     /// 环内是设备类型图标，下方是大号百分比 + 名称 + 状态（低电量/偏低/充电中）。
     /// 读不到电量的设备不显示——绝不编造数值。
     /// </summary>
+    private readonly record struct DeviceCardModel(DeviceBattery.Device Device, string? PartsSubtitle);
+
+    private List<DeviceCardModel> BuildDeviceCards()
+    {
+        var cards = new List<DeviceCardModel>(Devices.Count);
+        string leftLbl = I18n.T("左");
+        string rightLbl = I18n.T("右");
+        string caseLbl = I18n.T("盒");
+
+        // 将同一副 AirPods/蓝牙耳机的 Left/Right/Case 分项行（若存在）聚合为单张多部件卡，并走 AirPodsBleParser.FormatPartsSubtitle
+        var groupedParts = new Dictionary<string, (string BaseName, string Kind, string Id, int? L, int? R, int? C, bool LC, bool RC, bool CC)>(StringComparer.OrdinalIgnoreCase);
+        var partOrder = new List<string>();
+        var standalone = new List<DeviceBattery.Device>();
+
+        foreach (var dev in Devices)
+        {
+            if (TryParseAirPodsPartName(dev.Name, out string baseName, out char slot))
+            {
+                if (!groupedParts.TryGetValue(baseName, out var acc))
+                {
+                    acc = (baseName, dev.Kind, dev.Id, null, null, null, false, false, false);
+                    partOrder.Add(baseName);
+                }
+                if (slot == 'L') { acc.L = dev.Percent; acc.LC = dev.Charging; }
+                else if (slot == 'R') { acc.R = dev.Percent; acc.RC = dev.Charging; }
+                else { acc.C = dev.Percent; acc.CC = dev.Charging; }
+                groupedParts[baseName] = acc;
+            }
+            else
+            {
+                standalone.Add(dev);
+            }
+        }
+
+        foreach (var baseName in partOrder)
+        {
+            var g = groupedParts[baseName];
+            var reading = new AirPodsReading(
+                ModelId: 0,
+                ModelName: g.BaseName,
+                IsSingleUnit: false,
+                LeftPercent: g.L,
+                RightPercent: g.R,
+                CasePercent: g.C,
+                LeftCharging: g.LC,
+                RightCharging: g.RC,
+                CaseCharging: g.CC,
+                IsFlipped: false);
+            int summaryPct = Math.Clamp(reading.SummaryPercent >= 0 ? reading.SummaryPercent : 0, 0, 100);
+            var synth = new DeviceBattery.Device(g.Kind, g.BaseName, summaryPct, reading.AnyCharging, g.Id);
+            string sub = AirPodsBleParser.FormatPartsSubtitle(reading, leftLbl, rightLbl, caseLbl);
+            cards.Add(new DeviceCardModel(synth, sub));
+        }
+
+        foreach (var dev in standalone)
+        {
+            string? partsSub = null;
+            if (_airPodsReadings is not null
+                && (_airPodsReadings.TryGetValue(dev.Id, out var r) || _airPodsReadings.TryGetValue(dev.Name, out r))
+                && r.HasAnyBattery)
+            {
+                partsSub = AirPodsBleParser.FormatPartsSubtitle(r, leftLbl, rightLbl, caseLbl);
+            }
+            cards.Add(new DeviceCardModel(dev, partsSub));
+        }
+
+        return cards;
+    }
+
+    private static bool TryParseAirPodsPartName(string name, out string baseName, out char slot)
+    {
+        baseName = "";
+        slot = '\0';
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (!trimmed.Contains("AirPods", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.Contains("Beats", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.Contains("Buds", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        static bool StripSuffix(string s, string suffix, out string stripped)
+        {
+            if (s.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && s.Length > suffix.Length + 2)
+            {
+                stripped = s[..^suffix.Length].TrimEnd(' ', '-', '·', '(', '（');
+                return stripped.Length > 0;
+            }
+            stripped = "";
+            return false;
+        }
+
+        if (StripSuffix(trimmed, " Left", out baseName) || StripSuffix(trimmed, "-Left", out baseName) || StripSuffix(trimmed, " (Left)", out baseName) || StripSuffix(trimmed, " 左耳", out baseName))
+        { slot = 'L'; return true; }
+        if (StripSuffix(trimmed, " Right", out baseName) || StripSuffix(trimmed, "-Right", out baseName) || StripSuffix(trimmed, " (Right)", out baseName) || StripSuffix(trimmed, " 右耳", out baseName))
+        { slot = 'R'; return true; }
+        if (StripSuffix(trimmed, " Case", out baseName) || StripSuffix(trimmed, "-Case", out baseName) || StripSuffix(trimmed, " (Case)", out baseName) || StripSuffix(trimmed, " 充电盒", out baseName))
+        { slot = 'C'; return true; }
+        return false;
+    }
+
     private void DrawDevicesPage(DrawingContext dc, Palette pal, Rect r, double y0)
     {
         double x = r.X + 18, w = r.Width - 36, y = y0;
-        if (Devices.Count == 0)
+        var cards = BuildDeviceCards();
+        if (cards.Count == 0)
         {
             var emptyBox = SafeRect(x + Math.Max(0, (w - 360) / 2), y + 24, Math.Min(360, w), 108);
             dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.8), RenderKit.PenOf(pal.Rim, 0.85, 0.6), new RoundedRect(emptyBox, 14));
@@ -2006,40 +2470,44 @@ public sealed partial class IslandCanvas : Control
             return;
         }
 
-        // 顶部设备状态汇总胶囊（对齐 Windows v1.3.5）
+        // 顶部设备状态汇总胶囊（对齐 Windows v1.3.5 + 自定义外设低电阈值）
         int chargingCnt = 0, minPct = 101;
-        for (int i = 0; i < Devices.Count; i++)
+        for (int i = 0; i < cards.Count; i++)
         {
-            if (Devices[i].Charging) chargingCnt++;
-            if (Devices[i].Percent >= 0 && Devices[i].Percent < minPct) minPct = Devices[i].Percent;
+            var dev = cards[i].Device;
+            if (dev.Charging) chargingCnt++;
+            if (dev.Percent >= 0 && dev.Percent < minPct) minPct = dev.Percent;
         }
         string sumStr = minPct <= 100
-            ? $"已连接 {Devices.Count} 台设备 · 最低电量 {minPct}%{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}"
-            : $"已连接 {Devices.Count} 台设备{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}";
+            ? $"已连接 {cards.Count} 台设备 · 最低电量 {minPct}%{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}"
+            : $"已连接 {cards.Count} 台设备{(chargingCnt > 0 ? $" · {chargingCnt} 台充电中" : "")}";
         var sumFt = RenderKit.Trimmed(I18n.T(sumStr), 10.2, pal.TextDim, w - 24, false);
         var sumPill = SafeRect(x, y, Math.Min(w, sumFt.WidthIncludingTrailingWhitespace + 26), 22);
         dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(sumPill, 11));
-        var dotCol = minPct <= 20 ? pal.Up : (chargingCnt > 0 ? DownC : pal.Accent);
+        var dotCol = minPct <= _peripheralLowBatteryPercent ? pal.Up : (chargingCnt > 0 ? DownC : pal.Accent);
         dc.DrawEllipse(RenderKit.BrushOf(dotCol), null, new Point(sumPill.X + 11, sumPill.Y + 11), 3, 3);
         dc.DrawText(sumFt, new Point(sumPill.X + 19, sumPill.Y + (22 - sumFt.Height) / 2));
         y += 30;
 
-        // 每个设备一张 Bento 卡：柔光底晕 + 大电量环 + 图标 + 百分比 + 名称 + 状态胶囊
+        // 每个设备一张 Bento 卡：柔光底晕 + 大电量环 + 图标 + 百分比(含充电⚡) + 名称 + 多部件副标题/24h历史 + 状态胶囊
         const double cardW = 130, cardH = 180, gap = 10;
         int perRow = Math.Max(1, (int)((w + gap) / (cardW + gap)));
-        int rowCnt = Math.Min(perRow, Devices.Count);
+        int rowCnt = Math.Min(perRow, cards.Count);
         double rowStartX = x + Math.Max(0, (w - (rowCnt * cardW + (rowCnt - 1) * gap)) / 2);
 
-        for (int i = 0; i < Devices.Count; i++)
+        for (int i = 0; i < cards.Count; i++)
         {
-            var dev = Devices[i];
-            double cx = (Devices.Count <= perRow ? rowStartX : x) + (i % perRow) * (cardW + gap);
+            var card = cards[i];
+            var dev = card.Device;
+            double cx = (cards.Count <= perRow ? rowStartX : x) + (i % perRow) * (cardW + gap);
             double cy = y + (i / perRow) * (cardH + gap);
             var box = SafeRect(cx, cy, cardW, cardH);
             dc.DrawRectangle(RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.82 : 0.92),
                 RenderKit.PenOf(pal.Rim, 0.85, 0.6), new RoundedRect(box, 13));
 
-            Color c = dev.Charging ? DownC : dev.Percent <= 20 ? pal.Up : dev.Percent <= 40 ? pal.Warning : ResColor(Res.Batt, pal);
+            int lowThr = dev.Kind == "内置" ? 20 : _peripheralLowBatteryPercent;
+            int warnThr = Math.Min(90, Math.Max(40, lowThr + 15));
+            Color c = dev.Charging ? DownC : dev.Percent <= lowThr ? pal.Up : dev.Percent <= warnThr ? pal.Warning : ResColor(Res.Batt, pal);
 
             const double ring = 58;
             double rx = cx + cardW / 2, ry = cy + 16 + ring / 2;
@@ -2054,24 +2522,36 @@ public sealed partial class IslandCanvas : Control
                 : Glyph.Battery;
             DrawIcon(dc, g, rx - (12 * 1.1) / 2, ry, pal.Text, 1.1);
 
-            var pct = RenderKit.Text($"{dev.Percent}%", 20, c, true);
+            string pctLabel = dev.Charging ? $"{dev.Percent}%⚡" : $"{dev.Percent}%";
+            var pct = RenderKit.Text(pctLabel, dev.Charging ? 18.5 : 20, c, true);
             dc.DrawText(pct, new Point(rx - pct.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 8));
 
             var nm = RenderKit.Trimmed(dev.Name, 11, pal.Text, cardW - 14, true);
             dc.DrawText(nm, new Point(rx - nm.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 35));
 
-            var history = BatteryHistoryService.Summarize(dev.HistoryKey, TimeSpan.FromHours(24));
-            if (history.Count > 0)
+            if (!string.IsNullOrEmpty(card.PartsSubtitle))
             {
-                string historyText = history.Count == 1
-                    ? I18n.T($"24h 记录 {history.LastPercent}%")
-                    : I18n.T($"24h {history.FirstPercent}→{history.LastPercent}% · 低 {history.LowestPercent}%");
-                var ht = RenderKit.Trimmed(historyText, 8.5, pal.TextTertiary, cardW - 12, false);
-                dc.DrawText(ht, new Point(rx - ht.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 51));
+                var pt = RenderKit.Trimmed(card.PartsSubtitle, 8.6, pal.Accent, cardW - 10, true);
+                dc.DrawText(pt, new Point(rx - pt.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 51));
+            }
+            else
+            {
+                var history = BatteryHistoryService.Summarize(dev.HistoryKey, TimeSpan.FromHours(24));
+                if (history.Count > 0)
+                {
+                    string historyText = history.Count == 1
+                        ? I18n.T($"24h 记录 {history.LastPercent}%")
+                        : I18n.T($"24h {history.FirstPercent}→{history.LastPercent}% · 低 {history.LowestPercent}%");
+                    var ht = RenderKit.Trimmed(historyText, 8.5, pal.TextTertiary, cardW - 12, false);
+                    dc.DrawText(ht, new Point(rx - ht.WidthIncludingTrailingWhitespace / 2, cy + 16 + ring + 51));
+                }
             }
 
-            string state = dev.Charging ? "充电中" : dev.Percent <= 20 ? "电量低" : dev.Percent <= 40 ? "电量偏低" : "电量充足";
-            bool hl = dev.Charging || dev.Percent <= 40;
+            string state = dev.Charging ? $"⚡ {I18n.T("充电中")}"
+                : dev.Percent <= lowThr ? I18n.T("电量低")
+                : dev.Percent <= warnThr ? I18n.T("电量偏低")
+                : I18n.T("电量充足");
+            bool hl = dev.Charging || dev.Percent <= warnThr;
             var st = RenderKit.Text(state, 9.5, hl ? c : pal.TextDim, hl);
             double pw = Math.Min(cardW - 14, st.WidthIncludingTrailingWhitespace + 14);
             var stPill = SafeRect(rx - pw / 2, cy + cardH - 25, pw, 17);
@@ -2589,12 +3069,24 @@ public sealed partial class IslandCanvas : Control
     // ==================== 展开态：四组卡片（占用 / 温度 / 上下速度 / 电池） ====================
     private void DrawMonitorPage(DrawingContext dc, Palette pal, Rect r, double y0)
     {
-        if (_trafficDetailOpen)
+        if (_monitorSubView == MonitorSubView.Calendar)
         {
             ProcessSortButton = default;
             ProcessCardRect = default;
             _trafficEntryPillRect = default;
             _trafficFooterRect = default;
+            _calEntryPillRect = default;
+            DrawCalendarSubView(dc, pal, r, y0);
+            return;
+        }
+
+        if (_monitorSubView == MonitorSubView.Traffic)
+        {
+            ProcessSortButton = default;
+            ProcessCardRect = default;
+            _trafficEntryPillRect = default;
+            _trafficFooterRect = default;
+            _calEntryPillRect = default;
             DrawTrafficDetailPage(dc, pal, r, y0);
             if (MonitorPaused)
             {
@@ -2608,6 +3100,9 @@ public sealed partial class IslandCanvas : Control
             return;
         }
 
+        _calBackBtn = _calPrevBtn = _calTodayBtn = _calNextBtn = default;
+        _timerPrimaryBtn = _timerResetBtn = _timerAckBtn = _timerRestartBtn = default;
+        for (int i = 0; i < _timerPresetBtns.Length; i++) _timerPresetBtns[i] = default;
         _trafficBackBtn = default;
         _trafficRangeBtns[0] = _trafficRangeBtns[1] = _trafficRangeBtns[2] = default;
         _trafficResetBtn = default;
@@ -2827,8 +3322,23 @@ public sealed partial class IslandCanvas : Control
             dc.DrawText(none, new Point(x2 + 16, cy + 8));
         }
 
-        // ⑤ 底部：读数健康状态（Reading<T> 三态）。
-        // 有读不到的项就把名字和原因列出来，让采样错误一眼可见，而不是在卡片里显示一个假的 0。
+        // ⑤ 底部：左侧读数健康状态 + 右侧「月历与倒计时」二级下钻快捷徽标（绝不增第 7 个顶栏页签）
+        double statusY = Math.Min(r.Bottom - 20, y2 + botH + 9);
+        string calPillLabel = _countdown.IsActive
+            ? $"⏱ {_countdown.FormattedRemaining} · {I18n.T("月历与倒计时")} ›"
+            : $"{DateTime.Today:MM/dd} · {I18n.T("月历与倒计时")} ›";
+        var calPillFt = RenderKit.Text(calPillLabel, 9.5, pal.Accent, true);
+        double calPillW = Math.Min(r.Width * 0.48, calPillFt.WidthIncludingTrailingWhitespace + 14);
+        _calEntryPillRect = SafeRect(r.Right - pad - calPillW, statusY - 3, calPillW, 18);
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Accent, _hoverCalEntry ? (pal.IsDark ? 0.28 : 0.22) : (pal.IsDark ? 0.14 : 0.10)),
+            _hoverCalEntry ? RenderKit.PenOf(pal.Accent, 0.85, 0.65) : null,
+            new RoundedRect(_calEntryPillRect, pal.SquareCorners ? 3 : 9));
+        dc.DrawText(calPillFt, new Point(
+            _calEntryPillRect.X + (_calEntryPillRect.Width - calPillFt.WidthIncludingTrailingWhitespace) / 2,
+            _calEntryPillRect.Y + (_calEntryPillRect.Height - calPillFt.Height) / 2 - 0.3));
+
+        double statusMaxW = Math.Max(80, _calEntryPillRect.X - (r.X + pad) - 10);
         if (s is not null)
         {
             var problems = new List<string>();
@@ -2842,16 +3352,15 @@ public sealed partial class IslandCanvas : Control
             Check("CPU", stt.Cpu); Check("内存", stt.Memory); Check("磁盘", stt.Disk);
             Check("网速", stt.NetDown); Check("CPU 温度", stt.CpuTemp); Check("GPU 温度", stt.GpuTemp);
             Check("SSD 温度", stt.SsdTemp);
-            double sy = Math.Min(r.Bottom - 16, y2 + botH + 10);   // 贴着卡片底，不浮在面板底
             if (problems.Count > 0)
             {
-                var line = RenderKit.Trimmed("⚠ " + string.Join(" · ", problems), 9, pal.Warning, r.Width - 2 * pad, false);
-                dc.DrawText(line, new Point(r.X + pad, sy));
+                var line = RenderKit.Trimmed("⚠ " + string.Join(" · ", problems), 9, pal.Warning, statusMaxW, false);
+                dc.DrawText(line, new Point(r.X + pad, statusY));
             }
             else
             {
                 var ok = RenderKit.Text("读数正常", 9, pal.TextTertiary);
-                dc.DrawText(ok, new Point(r.X + pad, sy));
+                dc.DrawText(ok, new Point(r.X + pad, statusY));
             }
         }
         if (MonitorPaused)
@@ -2862,6 +3371,246 @@ public sealed partial class IslandCanvas : Control
             dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.92), RenderKit.PenOf(pal.Accent, 0.9, 0.7),
                 new RoundedRect(pr, pal.SquareCorners ? 3 : 8));
             dc.DrawText(pt, new Point(pr.X + 6, pr.Y + 2));
+        }
+    }
+
+    // ==================== 监控页二级下钻：月历 / 农历 + 倒计时 / 番茄钟子视图 ====================
+
+    private CalendarMonthGrid GetCachedMonthGrid(int year, int month, DateTime today)
+    {
+        if (_calGridCache is not null && _calCacheYear == year && _calCacheMonth == month && _calCacheToday == today)
+            return _calGridCache;
+        _calCacheYear = year;
+        _calCacheMonth = month;
+        _calCacheToday = today;
+        return _calGridCache = LunarCalendarEngine.BuildMonthGrid(year, month, today);
+    }
+
+    private void DrawCalendarSubView(DrawingContext dc, Palette pal, Rect r, double y0)
+    {
+        _calBackBtn = _calPrevBtn = _calTodayBtn = _calNextBtn = default;
+        _timerPrimaryBtn = _timerResetBtn = _timerAckBtn = _timerRestartBtn = default;
+        for (int i = 0; i < _timerPresetBtns.Length; i++) _timerPresetBtns[i] = default;
+
+        const double pad = 16;
+        double left = r.X + pad;
+        double W = Math.Max(200, r.Width - pad * 2);
+        double cardRad = pal.SquareCorners ? 3 : 11;
+        double btnRad = pal.SquareCorners ? 3 : 7;
+        DateTime today = DateTime.Today;
+        var grid = GetCachedMonthGrid(_calYear, _calMonth, today);
+
+        Rect PillBtn(string key, string text, double x, double y, double w, double h, bool primary = false)
+        {
+            bool hov = _hoverCalBtn == key;
+            var rect = SafeRect(x, y, w, h);
+            IBrush bg = primary
+                ? RenderKit.Faint(pal.Accent, hov ? 1.0 : 0.90)
+                : RenderKit.Faint(pal.Elevated, hov ? 0.98 : 0.84);
+            IPen? pen = primary
+                ? null
+                : RenderKit.PenOf(hov ? pal.Accent : pal.Rim, 0.85, hov ? 0.75 : 0.55);
+            dc.DrawRectangle(bg, pen, new RoundedRect(rect, btnRad));
+            var ft = RenderKit.Text(text, 9.8, primary ? pal.Surface : (hov ? pal.Text : pal.TextDim), primary || hov);
+            dc.DrawText(ft, new Point(rect.X + (rect.Width - ft.WidthIncludingTrailingWhitespace) / 2,
+                rect.Y + (rect.Height - ft.Height) / 2 - 0.3));
+            return rect;
+        }
+
+        // ① 顶部控制栏：← 返回 | 2026-12 丙午马年 | ‹ 今天 ›
+        var backFt = RenderKit.Text("← 返回", 9.8, pal.TextDim);
+        double backW = Math.Clamp(backFt.WidthIncludingTrailingWhitespace + 16, 56, 92);
+        _calBackBtn = PillBtn("back", "← 返回", left, y0, backW, 22);
+
+        double rightX = left + W;
+        _calNextBtn = PillBtn("next", "›", rightX - 24, y0, 24, 22);
+        rightX -= 28;
+        var todayFt = RenderKit.Text("今天", 9.8, pal.Text);
+        double todayW = Math.Clamp(todayFt.WidthIncludingTrailingWhitespace + 14, 42, 74);
+        _calTodayBtn = PillBtn("today", "今天", rightX - todayW, y0, todayW, 22);
+        rightX -= todayW + 4;
+        _calPrevBtn = PillBtn("prev", "‹", rightX - 24, y0, 24, 22);
+        rightX -= 28;
+
+        string monthHeader = string.IsNullOrEmpty(grid.LunarYearHeader)
+            ? $"{grid.Year}-{grid.Month:D2}"
+            : $"{grid.Year}-{grid.Month:D2} · {grid.LunarYearHeader}";
+        double titleAvail = Math.Max(80, rightX - (_calBackBtn.Right + 10));
+        var mhFt = RenderKit.Trimmed(monthHeader, 12, pal.Text, titleAvail, true);
+        dc.DrawText(mhFt, new Point(_calBackBtn.Right + 10, y0 + (22 - mhFt.Height) / 2));
+
+        // ② 农历今日 + 最近法定节假日倒计时条
+        double stripY = y0 + 28;
+        var stripRect = SafeRect(left, stripY, W, 24);
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, 0.85), RenderKit.PenOf(pal.Rim, 0.75, 0.5), new RoundedRect(stripRect, 8));
+
+        string todayLunar = LunarCalendarEngine.FormatLunarDate(today);
+        string leftInfo = string.IsNullOrEmpty(todayLunar)
+            ? $"{today:yyyy-MM-dd}"
+            : $"{I18n.T("农历")} · {todayLunar}";
+        var hc = LunarCalendarEngine.GetNextHolidayCountdown(today);
+        string rightInfo = "";
+        if (hc is not null)
+        {
+            string hName = I18n.T(hc.Name);
+            rightInfo = hc.IsToday
+                ? $"{hName} · {I18n.T("就是今天")}"
+                : $"{I18n.T("距离")} {hName} {I18n.T("还有 {n} 天").Replace("{n}", hc.DaysRemaining.ToString())}";
+        }
+        double rightReserve = 0;
+        if (!string.IsNullOrEmpty(rightInfo))
+        {
+            var rFt = RenderKit.Text(rightInfo, 9.6, pal.Accent, true);
+            rightReserve = rFt.WidthIncludingTrailingWhitespace + 18;
+            var badgeBox = SafeRect(stripRect.Right - rightReserve + 2, stripRect.Y + 3, rightReserve - 6, 18);
+            dc.DrawRectangle(RenderKit.Faint(pal.Accent, 0.16), null, new RoundedRect(badgeBox, 6));
+            dc.DrawText(rFt, new Point(badgeBox.X + (badgeBox.Width - rFt.WidthIncludingTrailingWhitespace) / 2,
+                badgeBox.Y + (badgeBox.Height - rFt.Height) / 2 - 0.3));
+        }
+        var lFt = RenderKit.Trimmed(leftInfo, 9.8, pal.TextDim, Math.Max(80, W - rightReserve - 16), false);
+        dc.DrawText(lFt, new Point(stripRect.X + 10, stripRect.Y + (24 - lFt.Height) / 2));
+
+        // ③ 6×7 阴阳双历网格卡
+        double gridY = stripY + 30;
+        const double gridH = 216;
+        var gridCard = SafeRect(left, gridY, W, gridH);
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.86 : 0.94),
+            RenderKit.PenOf(pal.Rim, 0.8, 0.55), new RoundedRect(gridCard, cardRad));
+
+        double innerX = gridCard.X + 8;
+        double innerW = Math.Max(140, gridCard.Width - 16);
+        double colW = innerW / 7.0;
+        string[] weekHeaders = { "一", "二", "三", "四", "五", "六", "日" };
+        for (int c = 0; c < 7; c++)
+        {
+            var wh = RenderKit.Text(weekHeaders[c], 9.2, c >= 5 ? pal.Accent : pal.TextTertiary, true);
+            dc.DrawText(wh, new Point(innerX + c * colW + (colW - wh.WidthIncludingTrailingWhitespace) / 2, gridCard.Y + 5));
+        }
+        dc.DrawLine(RenderKit.PenOf(pal.Hairline, 0.8, 0.5),
+            new Point(innerX, gridCard.Y + 21), new Point(innerX + innerW, gridCard.Y + 21));
+
+        double cellsTop = gridCard.Y + 24;
+        double cellH = (gridH - 28) / 6.0;
+        Color holCol = ReadableCached(DownC, pal);
+        Color workCol = pal.Warning;
+
+        for (int i = 0; i < grid.Days.Count && i < 42; i++)
+        {
+            var cell = grid.Days[i];
+            int row = i / 7;
+            int col = i % 7;
+            var box = SafeRect(innerX + col * colW + 1.5, cellsTop + row * cellH + 1, colW - 3, cellH - 2);
+
+            if (cell.IsToday)
+            {
+                dc.DrawRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.28 : 0.20),
+                    RenderKit.PenOf(pal.Accent, 1.1, 0.85), new RoundedRect(box, 6));
+            }
+            else if (cell.IsHoliday && cell.IsCurrentMonth)
+            {
+                dc.DrawRectangle(RenderKit.Faint(holCol, pal.IsDark ? 0.13 : 0.10), null, new RoundedRect(box, 6));
+            }
+            else if (cell.IsWorkdayAdjustment && cell.IsCurrentMonth)
+            {
+                dc.DrawRectangle(RenderKit.Faint(workCol, pal.IsDark ? 0.13 : 0.10), null, new RoundedRect(box, 6));
+            }
+
+            Color dayCol = cell.IsToday ? pal.Text
+                : !cell.IsCurrentMonth ? pal.TextTertiary
+                : cell.IsWeekend ? pal.Accent
+                : pal.Text;
+            var dayFt = RenderKit.Text(cell.Date.Day.ToString(), 10.5, dayCol, cell.IsToday || cell.IsCurrentMonth);
+            dc.DrawText(dayFt, new Point(box.X + (box.Width - dayFt.WidthIncludingTrailingWhitespace) / 2, box.Y + 1.5));
+
+            if (!string.IsNullOrEmpty(cell.BadgeText))
+            {
+                Color bCol = cell.IsHoliday ? holCol : workCol;
+                var bFt = RenderKit.Text(cell.BadgeText, 7.2, bCol, true);
+                dc.DrawText(bFt, new Point(box.Right - bFt.WidthIncludingTrailingWhitespace - 2.5, box.Y + 1.5));
+            }
+
+            if (!string.IsNullOrEmpty(cell.DisplaySubLabel))
+            {
+                Color subCol = cell.HasHighlightSubLabel
+                    ? (cell.IsCurrentMonth ? pal.Accent : pal.TextTertiary)
+                    : (cell.IsCurrentMonth ? pal.TextDim : pal.TextTertiary);
+                var subFt = RenderKit.Trimmed(cell.DisplaySubLabel, 7.6, subCol, Math.Max(14, box.Width - 4), cell.HasHighlightSubLabel && cell.IsCurrentMonth);
+                dc.DrawText(subFt, new Point(box.X + (box.Width - subFt.WidthIncludingTrailingWhitespace) / 2,
+                    Math.Min(box.Bottom - subFt.Height - 1, box.Y + 14.5)));
+            }
+        }
+
+        // ④ 底部紧凑倒计时 / 番茄钟快捷控制条（5m / 15m / 25m / 45m + 开始/暂停/重置/到期操作）
+        double timerY = gridY + gridH + 8;
+        double timerH = Math.Max(74, r.Bottom - timerY - 12);
+        var timerCard = SafeRect(left, timerY, W, timerH);
+        dc.DrawRectangle(RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.88 : 0.94),
+            RenderKit.PenOf(_countdown.IsFinished ? pal.Accent : pal.Rim, 0.9, _countdown.IsFinished ? 0.8 : 0.55),
+            new RoundedRect(timerCard, cardRad));
+
+        double tx = timerCard.X + 12;
+        double topRowY = timerCard.Y + 8;
+        Color timerColor = _countdown.IsFinished ? pal.Up : (_countdown.IsPaused ? pal.Warning : pal.Accent);
+        var titleFt = RenderKit.Text($"⏱ {I18n.T("倒计时")} / {I18n.T("番茄钟")}", 10, pal.TextDim, true);
+        dc.DrawText(titleFt, new Point(tx, topRowY + 4));
+
+        string readoutText = _countdown.IsActive || _countdown.IsFinished
+            ? _countdown.FormattedRemaining
+            : I18n.T("空闲");
+        var readoutFt = RenderKit.Text(readoutText, 15.5, _countdown.IsActive || _countdown.IsFinished ? timerColor : pal.Text, true);
+        dc.DrawText(readoutFt, new Point(tx + titleFt.WidthIncludingTrailingWhitespace + 12, topRowY));
+
+        if (_countdown.IsFinished || _countdown.IsPaused)
+        {
+            string tag = _countdown.IsFinished ? "计时结束" : "暂停";
+            var tagFt = RenderKit.Text(tag, 8.8, timerColor, true);
+            var tagBox = SafeRect(tx + titleFt.WidthIncludingTrailingWhitespace + 12 + readoutFt.WidthIncludingTrailingWhitespace + 8,
+                topRowY + 3, tagFt.WidthIncludingTrailingWhitespace + 10, 16);
+            dc.DrawRectangle(RenderKit.Faint(timerColor, 0.16), null, new RoundedRect(tagBox, 8));
+            dc.DrawText(tagFt, new Point(tagBox.X + 5, tagBox.Y + (16 - tagFt.Height) / 2 - 0.3));
+        }
+
+        // 右侧主操作按钮
+        double btnRight = timerCard.Right - 12;
+        if (_countdown.IsFinished)
+        {
+            _timerRestartBtn = PillBtn("trestart", "再来一次", btnRight - 64, topRowY, 64, 22, primary: true);
+            _timerAckBtn = PillBtn("tack", "知道了", _timerRestartBtn.X - 60, topRowY, 54, 22, primary: false);
+        }
+        else if (_countdown.IsActive)
+        {
+            _timerResetBtn = PillBtn("treset", "重置", btnRight - 48, topRowY, 48, 22, primary: false);
+            string toggleLbl = _countdown.IsRunning ? "暂停" : "继续";
+            _timerPrimaryBtn = PillBtn("tprimary", toggleLbl, _timerResetBtn.X - 58, topRowY, 52, 22, primary: true);
+        }
+        else
+        {
+            _timerPrimaryBtn = PillBtn("tprimary", "开始", btnRight - 56, topRowY, 56, 22, primary: true);
+        }
+
+        // 细进度条
+        double barY = topRowY + 27;
+        double barW = Math.Max(60, timerCard.Width - 24);
+        dc.DrawRectangle(RenderKit.Faint(pal.Track, 0.8), null, new RoundedRect(SafeRect(tx, barY, barW, 3.5), 1.75));
+        if (_countdown.IsActive || _countdown.IsFinished)
+        {
+            double fillW = barW * Math.Clamp(_countdown.Progress, 0, 1);
+            if (fillW > 1)
+                dc.DrawRectangle(RenderKit.BrushOf(timerColor), null, new RoundedRect(SafeRect(tx, barY, Math.Max(4, fillW), 3.5), 1.75));
+        }
+
+        // 预设快捷按钮：5m / 15m / 25m / 45m
+        double presetY = barY + 9;
+        int lastPresetMin = (int)Math.Round(_countdown.LastPresetDuration.TotalMinutes);
+        double px = tx;
+        int[] presets = CountdownTimerEngine.DefaultPresetMinutes;
+        for (int i = 0; i < presets.Length && i < _timerPresetBtns.Length; i++)
+        {
+            int mins = presets[i];
+            bool selected = lastPresetMin == mins;
+            string lbl = $"{mins}m";
+            _timerPresetBtns[i] = PillBtn($"tp{i}", lbl, px, presetY, 46, 21, primary: selected && !_countdown.IsActive);
+            px += 52;
         }
     }
 
@@ -4422,10 +5171,11 @@ public sealed partial class IslandCanvas : Control
     public double MeasureDevicesHeight()
     {
         const double cardW = 130, cardH = 180, gap = 10;
-        if (Devices.Count == 0) return 144;              // 空状态 Bento 引导卡（24 + 108 + 12）
-        double w = 524;                                  // 与 DrawDevicesPage 的 r.Width - 36（560 - 36）一致
+        int count = BuildDeviceCards().Count;
+        if (count == 0) return 144;              // 空状态 Bento 引导卡（24 + 108 + 12）
+        double w = 524;                          // 与 DrawDevicesPage 的 r.Width - 36（560 - 36）一致
         int perRow = Math.Max(1, (int)((w + gap) / (cardW + gap)));
-        int rows = (Devices.Count + perRow - 1) / perRow;
+        int rows = (count + perRow - 1) / perRow;
         return 30 + rows * cardH + (rows - 1) * gap + 12;
     }
 

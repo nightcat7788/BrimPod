@@ -147,6 +147,10 @@ public sealed class IslandWindow : Window
     private readonly MacSecretStore _aiSecrets = new();
     private readonly Island.App.Services.SqliteReadOnlyRunner _aiSqlite = new();
     private readonly AiQuotaEngine _aiQuota;
+    private readonly CountdownTimerEngine _countdown = new();
+    private readonly MacImeWatcher _imeWatcher;
+    private DispatcherTimer? _toastClearTimer;
+    private readonly HashSet<string> _quotaCriticalAlerted = new(StringComparer.Ordinal);
     private readonly double[] _audioBars = new double[16];
     private const int PetPhaseSec = 10, ComboPhaseSec = 30;
 
@@ -169,7 +173,14 @@ public sealed class IslandWindow : Window
         ExtendClientAreaTitleBarHeightHint = -1;
 
         _aiQuota = new AiQuotaEngine(_aiSecrets, _aiSqlite);
+        _imeWatcher = new MacImeWatcher(IsImeToastSuppressed);
+        _imeWatcher.Changed += ev => Dispatcher.UIThread.Post(() => ShowTransientToast(ev, durationMs: 1500));
         InitMacAiQuota();
+        _canvas.CountdownStartMinutesRequested += StartCountdownMinutes;
+        _canvas.CountdownTogglePauseRequested += ToggleCountdownPause;
+        _canvas.CountdownResetRequested += ResetCountdown;
+        _canvas.CountdownAcknowledgeRequested += AcknowledgeCountdown;
+        _canvas.CountdownRestartRequested += RestartCountdown;
 
         // 弹簧初值按初始视图尺寸直接到位（否则从 550 宽慢慢收缩）
         var s0 = ViewSize(_canvas.View);
@@ -245,7 +256,7 @@ public sealed class IslandWindow : Window
             if (e.Key == Key.Escape)
             {
                 if (_canvas.ClipMenuVisible) _canvas.CloseClipMenu();
-                else if (_canvas.Page == "monitor" && _canvas.ExitTrafficDetail()) { }
+                else if (_canvas.Page == "monitor" && _canvas.ExitMonitorSubView()) { }
                 else SetExpanded(false);
                 e.Handled = true;
                 return;
@@ -293,6 +304,35 @@ public sealed class IslandWindow : Window
                 if (_expanded || _canvas.View is "combo" or "dash")
                     _canvas.MarkDirty();
             }
+
+            // 倒计时状态机轮询：Idle / Paused / 已展示到期横幅时零额外渲染与唤醒开销
+            var cdState = _countdown.State;
+            if (cdState == CountdownState.Running || (cdState == CountdownState.Finished && !_canvas.Countdown.IsFinished))
+            {
+                var cdSnap = _countdown.PollTick();
+                _canvas.Countdown = cdSnap;
+                if (cdSnap.JustFinished)
+                {
+                    Haptics.Alignment();
+                    RefreshCollapsedWidth();
+                    _canvas.MarkDirty();
+                    WakeFrame();
+                }
+                else if (cdSnap.IsRunning)
+                {
+                    if (!_expanded)
+                    {
+                        double want = ViewSize(_canvas.View).W;
+                        if (Math.Abs(want - _bodyW.Target) > 1.5)
+                            _bodyW.To(want + (_hoverGrow ? HoverGrowW : 0), null, SpringHoverRatio);
+                        _canvas.MarkDirty();
+                    }
+                    else if (_canvas.Page == "monitor")
+                    {
+                        _canvas.MarkDirty();
+                    }
+                }
+            }
         };
         _tick.Start();
 
@@ -311,7 +351,8 @@ public sealed class IslandWindow : Window
         _canvas.PointerMoved += (_, e) =>
         {
             var pos = e.GetPosition(_canvas);
-            bool over = _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
+            bool overBanner = !_expanded && _canvas.IsOverCollapsedBanner(pos);
+            bool over = !overBanner && _canvas.BodyRect.Inflate(new Thickness(24, 18)).Contains(pos);
             ArmHover(over, pos, e.KeyModifiers);
             var pointerProps = e.GetCurrentPoint(_canvas).Properties;
             if (_capsuleDragging && (pointerProps.IsLeftButtonPressed || pointerProps.IsRightButtonPressed))
@@ -467,6 +508,12 @@ public sealed class IslandWindow : Window
                     return;
                 }
                 _canvas.CloseClipMenu();
+                e.Handled = true;
+                return;
+            }
+            // 收起态下挂横幅（倒计时到期「知道了 / 再来一次」）：优先响应，避免触发拖拽或展开
+            if (!_expanded && props.IsLeftButtonPressed && _canvas.HandleCollapsedBannerPress(pos0))
+            {
                 e.Handled = true;
                 return;
             }
@@ -1352,6 +1399,12 @@ public sealed class IslandWindow : Window
 
     private void ApplyPartUnderPointer(Point pos)
     {
+        if (_canvas.IsCollapsedCountdownPoint(pos))
+        {
+            _canvas.Page = "monitor";
+            _canvas.OpenCalendarSubView();
+            return;
+        }
         var pageId = Island.Core.Monitoring.MotionCoupling.PickExpandedPage(
             _canvas.View, pos.X - _canvas.BodyRect.X, _canvas.BodyRect.Width);
         if (_canvas.View is "media" || (_canvas.View == "combo" && pageId == "devices"))
@@ -1594,10 +1647,12 @@ public sealed class IslandWindow : Window
             cols = AiQuotaEngine.DetectDefaultColumns();
             _settings.AiQuotaColumnsJson = QuotaColumnConfig.SerializeList(cols);
         }
+        _aiQuota.SetSeverityThresholds(_settings.QuotaWarningPercent, _settings.QuotaCriticalPercent);
         _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
         _aiQuota.Updated += snaps => Dispatcher.UIThread.Post(() =>
         {
             _canvas.AiQuotaSnapshots = snaps;
+            CheckAiQuotaAlerts(snaps);
             if (!_expanded && _canvas.View == "ai") RefreshCollapsedWidth();
         });
         _canvas.QuotaRefreshRequested += () => _ = _aiQuota.RefreshAsync(manual: true);
@@ -1607,6 +1662,7 @@ public sealed class IslandWindow : Window
 
     private void ApplyMacAiQuotaConfig()
     {
+        _aiQuota.SetSeverityThresholds(_settings.QuotaWarningPercent, _settings.QuotaCriticalPercent);
         var cols = QuotaColumnConfig.ParseList(_settings.AiQuotaColumnsJson);
         _aiQuota.Configure(cols, _settings.AiQuotaCustomPricesJson);
         SyncMacAiQuotaDisplay();
@@ -1621,7 +1677,156 @@ public sealed class IslandWindow : Window
         _canvas.AiShowRemaining = _settings.AiQuotaShowRemaining;
         _canvas.AiNestedRings = _settings.AiQuotaNestedRings;
         _canvas.AiRingLetters = _settings.AiQuotaRingLetters;
+        _canvas.AiQuotaWarningPercent = _settings.QuotaWarningPercent;
+        _canvas.AiQuotaCriticalPercent = _settings.QuotaCriticalPercent;
         if (!_expanded && _canvas.View == "ai") RefreshCollapsedWidth();
+    }
+
+    private void CheckAiQuotaAlerts(IReadOnlyList<QuotaColumnSnapshot> snaps)
+    {
+        int warn = _settings.QuotaWarningPercent;
+        int crit = _settings.QuotaCriticalPercent;
+        int rearm = Math.Max(0, crit - 5);
+
+        foreach (var snap in snaps)
+        {
+            foreach (var w in snap.Windows)
+            {
+                double? used = w.ComputeUsedPercent(snap.Config.TargetAmount);
+                if (used is not { } u) continue;
+                string key = $"{snap.Config.Id}:{w.Key}";
+                var sev = w.ComputeSeverity(snap.Config.TargetAmount, warn, crit);
+                if (sev == QuotaSeverity.Critical)
+                {
+                    if (_quotaCriticalAlerted.Add(key) && !_expanded && !IsImeToastSuppressed())
+                    {
+                        string toolName = I18n.TryUi(snap.Config.EffectiveName);
+                        ShowTransientToast(new TransientToastEvent(
+                            Badge: $"{Math.Round(u)}%",
+                            Label: $"{toolName} · {I18n.T(w.Title)}",
+                            Highlight: true,
+                            IsCritical: true), durationMs: 3500);
+                    }
+                }
+                else if (u < rearm)
+                {
+                    _quotaCriticalAlerted.Remove(key);
+                }
+            }
+        }
+    }
+
+    private bool IsImeToastSuppressed()
+    {
+        if (!IsVisible) return true;
+        if (_hideFullscreen && _alwaysOnTop && OperatingSystem.IsMacOS()
+            && TryGetNativeWindowHandle(this, out var h)
+            && MacImeWatcher.IsWindowOccluded(h))
+            return true;
+        return false;
+    }
+
+    private void ShowTransientToast(TransientToastEvent ev, int durationMs = 1500)
+    {
+        if (_expanded) return;
+        _canvas.TransientToast = ev;
+        _canvas.MarkDirty();
+        WakeFrame();
+        if (_toastClearTimer is null)
+        {
+            _toastClearTimer = new DispatcherTimer(DispatcherPriority.Normal);
+            _toastClearTimer.Tick += (_, _) =>
+            {
+                _toastClearTimer.Stop();
+                _canvas.TransientToast = null;
+                _canvas.MarkDirty();
+                WakeFrame();
+            };
+        }
+        _toastClearTimer.Stop();
+        _toastClearTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 800, 6000));
+        _toastClearTimer.Start();
+    }
+
+    // ---------- 倒计时 / 番茄钟控制 ----------
+    private void StartCountdownMinutes(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, CountdownTimerEngine.MinPresetMinutes, CountdownTimerEngine.MaxPresetMinutes);
+        if (!_countdown.StartMinutes(clamped)) return;
+        UpdateSetting(s => s.LastTimerMinutes = clamped);
+        _canvas.Countdown = _countdown.GetSnapshot();
+        RefreshCollapsedWidth();
+        _canvas.MarkDirty();
+        WakeFrame();
+    }
+
+    private void ToggleCountdownPause()
+    {
+        if (!_countdown.TogglePauseResume()) return;
+        _canvas.Countdown = _countdown.GetSnapshot();
+        _canvas.MarkDirty();
+        WakeFrame();
+    }
+
+    private void ResetCountdown()
+    {
+        _canvas.Countdown = _countdown.Reset();
+        RefreshCollapsedWidth();
+        _canvas.MarkDirty();
+        WakeFrame();
+    }
+
+    private void AcknowledgeCountdown()
+    {
+        _canvas.Countdown = _countdown.Acknowledge();
+        RefreshCollapsedWidth();
+        _canvas.MarkDirty();
+        WakeFrame();
+    }
+
+    private void RestartCountdown()
+    {
+        _canvas.Countdown = _countdown.RestartLast();
+        RefreshCollapsedWidth();
+        _canvas.MarkDirty();
+        WakeFrame();
+    }
+
+    private void SetImeToastEnabled(bool enabled)
+    {
+        // 遵守 [ui/shared-settings-early-return]：无条件同步监听器与持久化
+        _imeWatcher.SetEnabled(enabled);
+        if (!enabled)
+        {
+            _toastClearTimer?.Stop();
+            _canvas.TransientToast = null;
+        }
+        UpdateSetting(s => s.ImeToastEnabled = enabled);
+    }
+
+    private void SetPeripheralLowBatteryPercent(int percent)
+    {
+        int clamped = Math.Clamp(percent, 5, 50);
+        _peripheralAlerts.Reset();
+        _canvas.PeripheralLowBatteryPercent = clamped;
+        UpdateSetting(s => s.PeripheralLowBatteryPercent = clamped);
+        _canvas.MarkDirty();
+    }
+
+    private void SetQuotaThresholds(int warningPercent, int criticalPercent)
+    {
+        int warn = Math.Clamp(warningPercent, 30, 95);
+        int minCrit = Math.Min(99, Math.Max(50, warn + 5));
+        int crit = Math.Clamp(criticalPercent, minCrit, 99);
+        _quotaCriticalAlerted.Clear();
+        _aiQuota.SetSeverityThresholds(warn, crit);
+        UpdateSetting(s =>
+        {
+            s.QuotaWarningPercent = warn;
+            s.QuotaCriticalPercent = crit;
+        });
+        SyncMacAiQuotaDisplay();
+        _canvas.MarkDirty();
     }
 
     private bool _petHoverOnly;
@@ -1772,18 +1977,19 @@ public sealed class IslandWindow : Window
             return;
         }
         if (_expanded) return;
+        int periphThreshold = Math.Clamp(_settings.PeripheralLowBatteryPercent, 5, 50);
         foreach (var device in devices)
         {
             if (device.Kind == "内置") continue;   // 本机电池由 OnSnapshot 的 AlertEvaluator 负责
             var level = _peripheralAlerts.Evaluate(
                 device.HistoryKey, device.Percent, device.Charging,
-                threshold: _settings.BatteryAlertThreshold,
+                threshold: periphThreshold,
                 tiered: _settings.BatteryAlertTiered);
             if (level == PeripheralAlertLevel.None) continue;
             var alertEv = new AlertEvent(AlertKind.LowBattery, device.Percent, DateTime.UtcNow, device.Name);
-            RecordMcpAlert(McpStateStore.FromAlert(alertEv, _settings.BatteryAlertThreshold, _lastMonitorSnapshot?.TopProcesses), _lastMonitorSnapshot);
+            RecordMcpAlert(McpStateStore.FromAlert(alertEv, periphThreshold, _lastMonitorSnapshot?.TopProcesses), _lastMonitorSnapshot);
             ShowAlertBadge(alertEv);
-            Console.Error.WriteLine($"[alert] peripheral {device.Name} = {device.Percent}% ({level})");
+            Console.Error.WriteLine($"[alert] peripheral {device.Name} = {device.Percent}% ({level}, threshold={periphThreshold}%)");
         }
     }
 
@@ -1881,8 +2087,10 @@ public sealed class IslandWindow : Window
         // 彻底消除展开/切换动画期间每 8ms 调 2–4 次 AppKit setFrame 引起的合成卡顿与底边闪跳。
         {
             bool resized = false;
-            double wantW = Math.Clamp(Math.Max(_bodyW.Value, _bodyW.Target) + 40, 240, WinWMax);
-            double curNeedW = Math.Clamp(_bodyW.Value + 24, 240, WinWMax);
+            double overlayExtraH = _canvas.CollapsedOverlayExtraHeight;
+            double overlayMinW = _canvas.CollapsedOverlayMinWidth;
+            double wantW = Math.Clamp(Math.Max(Math.Max(_bodyW.Value, _bodyW.Target) + 40, overlayMinW), 240, WinWMax);
+            double curNeedW = Math.Clamp(Math.Max(_bodyW.Value + 24, overlayMinW), 240, WinWMax);
             if (wantW > WinW)
             {
                 WinW = wantW;
@@ -1894,8 +2102,8 @@ public sealed class IslandWindow : Window
                 resized = true;
             }
 
-            double wantH = Math.Clamp(Math.Max(_bodyH.Value, _bodyH.Target) + 32, 56, WinHMax);
-            double curNeedH = Math.Clamp(_bodyH.Value + 16, 56, WinHMax);
+            double wantH = Math.Clamp(Math.Max(_bodyH.Value, _bodyH.Target) + 32 + overlayExtraH, 56, WinHMax);
+            double curNeedH = Math.Clamp(_bodyH.Value + 16 + overlayExtraH, 56, WinHMax);
             if (wantH > WinH)
             {
                 WinH = wantH;
@@ -2008,19 +2216,22 @@ public sealed class IslandWindow : Window
     private (double W, double H) ViewSizeRaw(string view)
     {
         // 第五十七轮：左右装饰带已移除，胶囊宽度 = 内容实测宽度（不再有额外装饰宽度）
+        // 倒计时按需附加宽度：Idle 时严格返回 0，Running / Paused 时平滑并入胶囊右侧。
         double h = CompactViewHeight(view);
-        return view switch
+        double cdW = _canvas.MeasureCountdownBadgeWidth();
+        double baseW = view switch
         {
             // 时钟胶囊：时间 + 日期 + 天气。宽度按实际内容实测，避免固定宽度留大片空白
             // 第五十八轮压缩：combo 高度 44→38（内容实测：22px 环 + 17px 数字，38px 已够用）
-            "clock" => (_canvas.MeasureClockWidth(), h),
-            "ai" => (_canvas.MeasureAiQuotaWidth(), h),
-            "media" => (_canvas.MeasureMediaWidth(), h),
-            "pet" => (82, h),
+            "clock" => _canvas.MeasureClockWidth(),
+            "ai" => _canvas.MeasureAiQuotaWidth(),
+            "media" => _canvas.MeasureMediaWidth(),
+            "pet" => 82,
             // 信息胶囊：时间 + 4 个表盘 + 3 个温度 + 网速。宽度实测（原来固定 440，加了读数会溢出）
-            "combo" => (_canvas.MeasureComboWidth(), h),
-            _ => (_canvas.MeasureDashWidth(), h),   // dash：核心柱 + 温度 + 占用 + 电池 + 网速（实测宽度）
+            "combo" => _canvas.MeasureComboWidth(),
+            _ => _canvas.MeasureDashWidth(),   // dash：核心柱 + 温度 + 占用 + 电池 + 网速（实测宽度）
         };
+        return (baseW + cdW, h);
     }
 
     /// <summary>装饰开关切换后重测收起态宽度（装饰带改变胶囊总宽）。</summary>
@@ -2178,6 +2389,12 @@ public sealed class IslandWindow : Window
             _petHoverOnly = st.PetHoverOnly;
             _petPhaseSec = Math.Clamp(st.PetPhaseSeconds, 3, 300);
             _infoPhaseSec = Math.Clamp(st.InfoPhaseSeconds, 3, 300);
+            _canvas.PeripheralLowBatteryPercent = st.PeripheralLowBatteryPercent;
+            _countdown.SetLastPresetMinutes(st.LastTimerMinutes);
+            _canvas.Countdown = _countdown.GetSnapshot();
+            _imeWatcher.SetEnabled(st.ImeToastEnabled);
+            _aiQuota.SetSeverityThresholds(st.QuotaWarningPercent, st.QuotaCriticalPercent);
+            SyncMacAiQuotaDisplay();
             if (_petHoverOnly)
             {
                 _canvas.View = "pet";
@@ -3188,6 +3405,9 @@ public sealed class IslandWindow : Window
                 SetHideFullscreen = on => { _hideFullscreen = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideFullscreen = on); },
                 SetHideInScreenshots = on => { _hideInScreenshots = on; ApplyAlwaysOnTop(); UpdateSetting(s => s.HideInScreenshots = on); },
                 SetClickThrough = on => { _clickThrough = on; ApplyClickThrough(); UpdateSetting(s => s.ClickThrough = on); },
+                SetImeToastEnabled = SetImeToastEnabled,
+                SetPeripheralLowBatteryPercent = SetPeripheralLowBatteryPercent,
+                SetQuotaThresholds = SetQuotaThresholds,
                 SetAutoCloseBuiltin = on => { UpdateSetting(s => s.AutoCloseBuiltin = on); },
                 McpChanged = () =>
                 {
@@ -3235,8 +3455,11 @@ public sealed class IslandWindow : Window
                     _settings.TempAlertThreshold = 90;
                     _settings.BatteryAlertEnabled = true;
                     _settings.BatteryAlertThreshold = 20;
+                    _settings.PeripheralLowBatteryPercent = 20;
                     _settings.BatteryAlertTiered = true;
                     _settings.BatteryHistoryEnabled = true;
+                    _settings.ImeToastEnabled = true;
+                    _settings.AvoidBrowserTabs = true;
                     _settings.McpEnabled = false;
                     _settings.MonitorIntervalMs = 1000;
                     _settings.ClipboardRetention = "session";
@@ -3245,6 +3468,14 @@ public sealed class IslandWindow : Window
                     _settings.AiQuotaNestedRings = true;
                     _settings.AiQuotaRingLetters = true;
                     _settings.AiQuotaCustomPricesJson = "";
+                    _settings.QuotaWarningPercent = 70;
+                    _settings.QuotaCriticalPercent = 90;
+                    _settings.LastTimerMinutes = 25;
+                    _peripheralAlerts.Reset();
+                    _quotaCriticalAlerted.Clear();
+                    _countdown.SetLastPresetMinutes(25);
+                    _countdown.Reset();
+                    _canvas.Countdown = _countdown.GetSnapshot();
                     BatteryHistoryService.SetEnabled(true);
                     McpStateStore.DeleteStateFile();
                     _settings.Save();
@@ -3303,6 +3534,50 @@ public sealed class IslandWindow : Window
             menu.Items.Add(Item("AI 额度", () => UserPickedView("ai")));
             menu.Items.Add(Item("媒体律动", () => UserPickedView("media")));
             menu.Items.Add(Item("小形象", () => UserPickedView("pet")));
+            menu.Items.Add(new NativeMenuItemSeparator());
+
+            // 倒计时 / 番茄钟快捷子菜单（含 5/15/25/45m 预设、暂停/继续、再来一次、知道了与月历子视图入口）
+            var timerMenu = new NativeMenu();
+            foreach (int mins in CountdownTimerEngine.DefaultPresetMinutes)
+            {
+                int m = mins;
+                string label = m == 25
+                    ? $"{m} {I18n.T("分钟")} · {I18n.T("番茄钟")}"
+                    : $"{m} {I18n.T("分钟")}";
+                var mi = new NativeMenuItem(label);
+                mi.Click += (_, _) => StartCountdownMinutes(m);
+                timerMenu.Items.Add(mi);
+            }
+            timerMenu.Items.Add(new NativeMenuItemSeparator());
+            var pauseResumeItem = new NativeMenuItem(I18n.T("暂停"));
+            pauseResumeItem.Click += (_, _) => ToggleCountdownPause();
+            timerMenu.Items.Add(pauseResumeItem);
+            var restartItem = new NativeMenuItem(I18n.T("再来一次"));
+            restartItem.Click += (_, _) => RestartCountdown();
+            timerMenu.Items.Add(restartItem);
+            var ackResetItem = new NativeMenuItem(I18n.T("重置"));
+            ackResetItem.Click += (_, _) =>
+            {
+                if (_countdown.State == CountdownState.Finished) AcknowledgeCountdown();
+                else ResetCountdown();
+            };
+            timerMenu.Items.Add(ackResetItem);
+            timerMenu.Items.Add(new NativeMenuItemSeparator());
+            timerMenu.Items.Add(Item("月历与倒计时", () =>
+            {
+                UserPickedPage("monitor");
+                _canvas.OpenCalendarSubView();
+                SetExpanded(true);
+            }));
+            timerMenu.Opening += (_, _) =>
+            {
+                var st = _countdown.State;
+                pauseResumeItem.IsEnabled = st is CountdownState.Running or CountdownState.Paused;
+                pauseResumeItem.Header = st == CountdownState.Paused ? I18n.T("继续") : I18n.T("暂停");
+                ackResetItem.IsEnabled = st != CountdownState.Idle;
+                ackResetItem.Header = st == CountdownState.Finished ? I18n.T("知道了") : I18n.T("重置");
+            };
+            menu.Items.Add(new NativeMenuItem($"{I18n.T("倒计时")} / {I18n.T("番茄钟")}") { Menu = timerMenu });
             // Mac 功能开关：显示器控制（内置月光功能，无需另装/另启动）
             if (OperatingSystem.IsMacOS())
             {
@@ -3701,6 +3976,8 @@ public sealed class IslandWindow : Window
             _hoverTimer.Stop();
             _canvas.Dirty = false;
             _canvas.Alert = null;
+            _canvas.TransientToast = null;
+            _imeWatcher.SetEnabled(false);
             // 让弹簧立刻归位，避免 AtRest 为 false 时还有人去动它
             _bodyW.Snap(_bodyW.Target); _bodyH.Snap(_bodyH.Target);
         }
@@ -3729,6 +4006,9 @@ public sealed class IslandWindow : Window
         _weatherUiTimer.Stop();
         _alertClearTimer?.Stop();
         _alertClearTimer = null;
+        _toastClearTimer?.Stop();
+        _toastClearTimer = null;
+        _imeWatcher.Dispose();
         _screensTimer.Stop();
         _builtinCountdownTimer.Stop();
         _islandSwitchTimer.Stop();

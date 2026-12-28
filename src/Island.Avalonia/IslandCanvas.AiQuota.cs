@@ -31,6 +31,31 @@ public sealed partial class IslandCanvas
     private bool _aiRingLetters = true;
     public bool AiRingLetters { get => _aiRingLetters; set { if (_aiRingLetters != value) { _aiRingLetters = value; Dirty = true; } } }
 
+    private int _aiQuotaWarningPercent = 70;
+    public int AiQuotaWarningPercent
+    {
+        get => _aiQuotaWarningPercent;
+        set { int v = Math.Clamp(value, 30, 95); if (_aiQuotaWarningPercent != v) { _aiQuotaWarningPercent = v; Dirty = true; } }
+    }
+
+    private int _aiQuotaCriticalPercent = 90;
+    public int AiQuotaCriticalPercent
+    {
+        get => _aiQuotaCriticalPercent;
+        set { int v = Math.Clamp(value, 50, 99); if (_aiQuotaCriticalPercent != v) { _aiQuotaCriticalPercent = v; Dirty = true; } }
+    }
+
+    private Color QuotaSeverityColor(QuotaWindow? window, double? targetAmount, Color normal, Palette pal)
+    {
+        if (window is null) return normal;
+        return window.ComputeSeverity(targetAmount, _aiQuotaWarningPercent, _aiQuotaCriticalPercent) switch
+        {
+            QuotaSeverity.Critical => pal.Up,
+            QuotaSeverity.Warning => pal.Warning,
+            _ => normal,
+        };
+    }
+
     public event Action? QuotaRefreshRequested;
     public event Action? QuotaSettingsRequested;
 
@@ -79,8 +104,9 @@ public sealed partial class IslandCanvas
         {
             var snap = snaps[i];
             var primary = snap.PrimaryWindow;
-            double? used = primary?.ComputeUsedPercent(snap.Config.TargetAmount);
-            var txtCol = used is { } u ? RenderKit.LevelColor(u, pal.Text, pal) : pal.TextDim;
+            var txtCol = primary is not null
+                ? QuotaSeverityColor(primary, snap.Config.TargetAmount, pal.Text, pal)
+                : pal.TextDim;
             texts[i] = RenderKit.Text(FormatAiCompactReadout(snap, _aiShowRemaining), 13, txtCol, true);
             if (i > 0) contentW += 12;
             contentW += ringD + 5 + texts[i].WidthIncludingTrailingWhitespace;
@@ -104,8 +130,7 @@ public sealed partial class IslandCanvas
                 {
                     var w = rings[ri];
                     double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                    double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
-                    var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                    var arcCol = QuotaSeverityColor(w, snap.Config.TargetAmount, brand, pal);
                     RenderKit.Ring(dc, center, dias[ri], thicks[ri], dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
                 }
             }
@@ -113,8 +138,7 @@ public sealed partial class IslandCanvas
             {
                 var w = rings.Count > 0 ? rings[0] : null;
                 double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
-                var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                var arcCol = QuotaSeverityColor(w, snap.Config.TargetAmount, brand, pal);
                 RenderKit.Ring(dc, center, ringD, 2.4, dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
             }
 
@@ -302,8 +326,7 @@ public sealed partial class IslandCanvas
             {
                 var w = snap.Windows[i];
                 double? dispPct = w.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                double? usedPct = w.ComputeUsedPercent(snap.Config.TargetAmount);
-                var barColor = usedPct is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                var barColor = QuotaSeverityColor(w, snap.Config.TargetAmount, brand, pal);
 
                 string rightVal = dispPct is { } dp && !w.IsBalance
                     ? $"{dp:0}%{(showRem ? "余" : "")}"

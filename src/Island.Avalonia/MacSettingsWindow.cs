@@ -43,6 +43,9 @@ public sealed class MacSettingsWindow : Window
         public Action<bool> SetHideFullscreen = _ => { };
         public Action<bool> SetHideInScreenshots = _ => { };
         public Action<bool> SetClickThrough = _ => { };
+        public Action<bool> SetImeToastEnabled = _ => { };
+        public Action<int> SetPeripheralLowBatteryPercent = _ => { };
+        public Action<int, int> SetQuotaThresholds = (_, _) => { };
         public Action<bool> SetAutoCloseBuiltin = _ => { };
         public Action McpChanged = () => { };
         public Action ResetAll = () => { };
@@ -325,6 +328,9 @@ public sealed class MacSettingsWindow : Window
         behavior.Children.Add(Row("全屏游戏/视频时自动隐藏", Switch(settings.HideFullscreen, host.SetHideFullscreen)));
         behavior.Children.Add(Row("截图中隐藏（防截图/录屏入镜）", Switch(settings.HideInScreenshots, host.SetHideInScreenshots)));
         behavior.Children.Add(Row("鼠标穿透（游戏防误触）", Switch(settings.ClickThrough, host.SetClickThrough)));
+        var imeToastChk = Switch(settings.ImeToastEnabled, host.SetImeToastEnabled);
+        ToolTip.SetTip(imeToastChk, I18n.T("切换输入法或 Caps Lock 时弹出轻提示"));
+        behavior.Children.Add(Row("输入法与大写提示", imeToastChk));
         var lockPosChk = Switch(settings.PositionLocked, host.SetPositionLocked);
         behavior.Children.Add(Row("锁定胶囊位置", lockPosChk));
         var resetPosBtn = new Button { Content = I18n.T("重置位置（顶部居中）") };
@@ -349,6 +355,17 @@ public sealed class MacSettingsWindow : Window
             new[] { ("10", "10%"), ("15", "15%"), ("20", "20%（默认）"), ("30", "30%"), ("40", "40%") },
             settings.BatteryAlertThreshold.ToString(),
             v => { if (int.TryParse(v, out int level)) { settings.BatteryAlertThreshold = level; settings.RequestSave(); } })));
+        var periphPresets = new List<(string Id, string Label)>
+        {
+            ("5", "5%"), ("10", "10%"), ("15", "15%"), ("20", "20%（默认）"), ("25", "25%"), ("30", "30%"), ("40", "40%"), ("50", "50%"),
+        };
+        int curPeriphPct = Math.Clamp(settings.PeripheralLowBatteryPercent, 5, 50);
+        if (!periphPresets.Any(p => p.Id == curPeriphPct.ToString()))
+            periphPresets.Add((curPeriphPct.ToString(), $"{curPeriphPct}%"));
+        behavior.Children.Add(Row("外设低电提醒阈值", Combo(
+            periphPresets.ToArray(),
+            curPeriphPct.ToString(),
+            v => { if (int.TryParse(v, out int pct)) host.SetPeripheralLowBatteryPercent(Math.Clamp(pct, 5, 50)); })));
         behavior.Children.Add(Row("外设分级低电提醒（10% 严重 / 5% 紧急）", Switch(settings.BatteryAlertTiered,
             v => { settings.BatteryAlertTiered = v; settings.RequestSave(); })));
         behavior.Children.Add(Row("记录电量历史（仅本地，保留 30 天）", Switch(settings.BatteryHistoryEnabled,
@@ -408,6 +425,78 @@ public sealed class MacSettingsWindow : Window
         aiPanel.Children.Add(Row("显示剩余额度（关=已用 / 开=剩余）", Switch(settings.AiQuotaShowRemaining, v => { settings.AiQuotaShowRemaining = v; host.ApplyAiQuotaConfig(); })));
         aiPanel.Children.Add(Row("收起胶囊嵌套多环（最多 3 层）", Switch(settings.AiQuotaNestedRings, v => { settings.AiQuotaNestedRings = v; host.ApplyAiQuotaConfig(); })));
         aiPanel.Children.Add(Row("环内显示工具首字母", Switch(settings.AiQuotaRingLetters, v => { settings.AiQuotaRingLetters = v; host.ApplyAiQuotaConfig(); })));
+
+        var warnChoices = new List<int> { 30, 50, 60, 70, 75, 80, 85, 90, 95 };
+        int curWarn = Math.Clamp(settings.QuotaWarningPercent, 30, 95);
+        if (!warnChoices.Contains(curWarn)) { warnChoices.Add(curWarn); warnChoices.Sort(); }
+
+        var critChoices = new List<int> { 50, 60, 70, 80, 85, 90, 95, 98, 99 };
+        int curCrit = Math.Clamp(settings.QuotaCriticalPercent, Math.Min(99, Math.Max(50, curWarn + 5)), 99);
+        if (!critChoices.Contains(curCrit)) { critChoices.Add(curCrit); critChoices.Sort(); }
+
+        bool syncingQuotaThr = false;
+        ComboBox? warnCombo = null;
+        ComboBox? critCombo = null;
+
+        warnCombo = Combo(
+            warnChoices.Select(v => (v.ToString(), $"{v}%")).ToArray(),
+            curWarn.ToString(),
+            raw =>
+            {
+                if (syncingQuotaThr || !int.TryParse(raw, out int nextWarn)) return;
+                syncingQuotaThr = true;
+                try
+                {
+                    int w = Math.Clamp(nextWarn, 30, 95);
+                    int minCrit = Math.Min(99, Math.Max(50, w + 5));
+                    int c = Math.Clamp(settings.QuotaCriticalPercent, minCrit, 99);
+                    if (critCombo is not null)
+                    {
+                        int ci = critChoices.IndexOf(c);
+                        if (ci < 0)
+                        {
+                            // 若当前值不在预设列表中，选最接近且 >= minCrit 的预设
+                            ci = critChoices.FindIndex(x => x >= minCrit);
+                            if (ci >= 0) c = critChoices[ci];
+                        }
+                        if (ci >= 0 && critCombo.SelectedIndex != ci)
+                            critCombo.SelectedIndex = ci;
+                    }
+                    host.SetQuotaThresholds(w, c);
+                }
+                finally { syncingQuotaThr = false; }
+            });
+
+        critCombo = Combo(
+            critChoices.Select(v => (v.ToString(), $"{v}%")).ToArray(),
+            curCrit.ToString(),
+            raw =>
+            {
+                if (syncingQuotaThr || !int.TryParse(raw, out int nextCrit)) return;
+                syncingQuotaThr = true;
+                try
+                {
+                    int c = Math.Clamp(nextCrit, 50, 99);
+                    int maxWarn = Math.Clamp(c - 5, 30, 95);
+                    int w = Math.Clamp(settings.QuotaWarningPercent, 30, maxWarn);
+                    if (warnCombo is not null)
+                    {
+                        int wi = warnChoices.IndexOf(w);
+                        if (wi < 0)
+                        {
+                            wi = warnChoices.FindLastIndex(x => x <= maxWarn);
+                            if (wi >= 0) w = warnChoices[wi];
+                        }
+                        if (wi >= 0 && warnCombo.SelectedIndex != wi)
+                            warnCombo.SelectedIndex = wi;
+                    }
+                    host.SetQuotaThresholds(w, c);
+                }
+                finally { syncingQuotaThr = false; }
+            });
+
+        aiPanel.Children.Add(Row("额度预警阈值", warnCombo));
+        aiPanel.Children.Add(Row("额度告警阈值", critCombo));
 
         var aiColsHost = new StackPanel { Spacing = 8 };
         var quotaOpts = AiToolCatalog.QuotaSources.Select(d => (d.Id, d.DisplayName)).ToArray();

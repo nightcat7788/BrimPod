@@ -142,6 +142,83 @@ internal static class Program
             string ja = ClipRetention.RetentionLabel("7d");
             Assert("i18n-live", en == "Keep 7 Days" && ja == "7日間保持");
 
+            // 6) AirPods BLE 解析与多部件格式化
+            byte[] airPodsPayload = new byte[27];
+            airPodsPayload[0] = 0x07; // Proximity Pairing
+            airPodsPayload[1] = 0x19; // Min length
+            airPodsPayload[3] = 0x0E; // AirPods Pro (0x0E20)
+            airPodsPayload[4] = 0x20;
+            airPodsPayload[5] = 0x20; // bit5=1 -> not flipped
+            airPodsPayload[6] = 0x89; // secondary(R)=8(80%), primary(L)=9(90%)
+            airPodsPayload[7] = 0x47; // chargeFlags=0x4(case charging), case=7(70%)
+            bool apParsed = Island.Core.Monitoring.AirPodsBleParser.TryParse(
+                Island.Core.Monitoring.AirPodsBleParser.AppleCompanyId, airPodsPayload, out var apReading);
+            string apSub = Island.Core.Monitoring.AirPodsBleParser.FormatPartsSubtitle(apReading, "L", "R", "Case");
+            byte[] airPodsPartial = (byte[])airPodsPayload.Clone();
+            airPodsPartial[6] = 0xF9; // R unavailable (0x0F), L=90%
+            bool apPartialOk = Island.Core.Monitoring.AirPodsBleParser.TryParse(0x004C, airPodsPartial, out var apPartial);
+            Assert("airpods-ble-parser", apParsed && apReading is not null
+                && apReading.ModelName == "AirPods Pro"
+                && apReading.LeftPercent == 90 && apReading.RightPercent == 80 && apReading.CasePercent == 70
+                && apReading.CaseCharging && !apReading.LeftCharging
+                && apSub == "L 90% · R 80% · Case 70%⚡"
+                && apPartialOk && apPartial is not null && apPartial.LeftPercent == 90 && apPartial.RightPercent is null);
+
+            // 7) 倒计时/番茄钟确定性状态机（注入时钟，零睡眠）
+            long fakeNowMs = 10_000;
+            var timer = new Island.Core.Monitoring.CountdownTimerEngine(() => fakeNowMs);
+            bool started = timer.StartMinutes(5);
+            fakeNowMs += 60_000;
+            bool paused = timer.Pause();
+            fakeNowMs += 120_000; // 暂停期间不流失时间
+            bool resumed = timer.Resume();
+            fakeNowMs += 240_000; // 剩余 4 分钟全部走完
+            var fin1 = timer.PollTick();
+            var fin2 = timer.PollTick();
+            var restarted = timer.RestartLast();
+            var acked = timer.Acknowledge();
+            Assert("countdown-timer-engine", started && paused && resumed
+                && fin1.IsFinished && fin1.JustFinished
+                && fin2.IsFinished && !fin2.JustFinished
+                && restarted.IsRunning && restarted.TotalDuration == TimeSpan.FromMinutes(5)
+                && acked.State == Island.Core.Monitoring.CountdownState.Idle);
+
+            // 8) 农历月历与法定节假日倒计时引擎
+            var grid = Island.Core.Monitoring.LunarCalendarEngine.BuildMonthGrid(2026, 2, new DateTime(2026, 2, 17));
+            var cny = Island.Core.Monitoring.LunarCalendarEngine.GetDayInfo(new DateTime(2026, 2, 17), true, new DateTime(2026, 2, 17));
+            var qingming = Island.Core.Monitoring.LunarCalendarEngine.GetNextHolidayCountdown(new DateTime(2026, 4, 1));
+            string gz2026 = Island.Core.Monitoring.LunarCalendarEngine.FormatGanZhiYear(2026);
+            Assert("lunar-calendar-engine", grid.Days.Count == 42
+                && gz2026 == "丙午马年"
+                && cny.IsToday && cny.IsHoliday && cny.BadgeText == "休" && cny.FestivalName == "春节"
+                && qingming is not null && qingming.Name == "清明节" && qingming.DaysRemaining == 3);
+
+            // 9) 顶部胶囊避让浏览器/WPS 标签栏策略
+            bool isChrome = Island.Core.Monitoring.WindowPolicy.IsBrowserOrWpsProcess("Google Chrome.app");
+            var avoidHit = Island.Core.Monitoring.WindowPolicy.ComputeTopBarAvoidOffset(
+                "Google Chrome", capsuleLeft: 200, capsuleWidth: 220, capsuleTop: 4, capsuleHeight: 36,
+                workLeft: 0, workRight: 1920, windowLeft: 0, windowRight: 1920, windowTop: 0,
+                windowNearTop: true, tabStripRight: 900);
+            var avoidMiss = Island.Core.Monitoring.WindowPolicy.ComputeTopBarAvoidOffset(
+                "Finder", capsuleLeft: 200, capsuleWidth: 220, capsuleTop: 4, capsuleHeight: 36,
+                workLeft: 0, workRight: 1920, windowLeft: 0, windowRight: 1920, windowTop: 0,
+                windowNearTop: true);
+            Assert("top-bar-tab-avoid", isChrome && avoidHit.Shifted && avoidHit.Kind == Island.Core.Monitoring.BrowserTabAvoidKind.ChromiumBrowser
+                && !avoidMiss.Shifted);
+
+            // 10) macOS IME/CapsLock 轻提示格式化与非 macOS 安全 no-op
+            Island.Core.Monitoring.I18n.SetLanguage("zh-CN");
+            var imeZh = MacImeWatcher.FormatImeToast("com.apple.inputmethod.SCIM.ITABC", "简体拼音");
+            var imeEn = MacImeWatcher.FormatImeToast("com.apple.keylayout.ABC", "ABC");
+            var capsOn = MacImeWatcher.FormatCapsToast(true);
+            using (var watcher = new MacImeWatcher())
+            {
+                watcher.SetEnabled(false);
+            }
+            Assert("mac-ime-watcher", imeZh.Badge == "中" && imeZh.Highlight
+                && imeEn.Badge == "英" && !imeEn.Highlight
+                && capsOn.Badge == "CAPS ON" && capsOn.Highlight);
+
             bool allOk = results.TrueForAll(r => r.Ok);
             string summary = string.Join(", ", results.Select(r => $"{r.Name}:{(r.Ok ? "PASS" : "FAIL")}"));
             if (allOk)
