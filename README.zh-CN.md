@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款面向 **Windows** 与 **macOS** 的轻量级原生桌面灵动胶囊（Dynamic Capsule）系统监控、AI 开发工具额度追踪与效率操控台。支持沿屏幕四边悬浮贴靠，实时展示硬件指标、AI 编程额度、同步歌词媒体与无线外设电量，鼠标悬停丝滑展开 Bento 全能面板。
 
-**当前版本：1.6.4** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
+**当前版本：1.6.5** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **内置四语言实时切换**（`简体中文` / `English` / `日本語` / `繁體中文`）
 
 Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.Core` 数据模型、读数三态语义（`Reading<T>`）、硬件传感器护栏与探测崩溃防护（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 无线外设协议引擎（`HidPeripheralProtocol`）、解析阻尼弹簧与耦合曲线（`IslandMotion`）、同步歌词引擎（`LyricsEngine`）、AI 开发工具额度与本地 Token 统计引擎（`AiQuotaEngine`）、按需版本检测（`UpdateChecker`）、四语言本地化引擎（`I18n`）及只读插件引擎（`JsonPluginEngine`）。开发说明详见 [SOURCE-README.txt](SOURCE-README.txt) 与 [README-Mac.md](README-Mac.md)。
 
@@ -33,13 +33,13 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 
 ## 下载
 
-**最新版本 v1.6.4（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.4>
+**最新版本 v1.6.5（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.5>
 
 | 产物 | 平台 | 说明 |
 |---|---|---|
-| `BrimPod-Setup-1.6.4.exe` | Windows (x64) | 官方自包含单文件安装包（约 60 MB；默认装入 `Program Files`、配置免 UAC 管理员自启，覆盖升级自动清理旧版散落 DLL） |
-| `BrimPod-1.6.4-portable.zip` | Windows (x64) | 精简自包含便携版（约 60 MB，解压仅 7 个文件；放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持免 UAC 管理员自启） |
-| `BrimPod-1.6.4-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.5.exe` | Windows (x64) | 官方自包含单文件安装包（约 60 MB；默认装入 `Program Files`、配置免 UAC 管理员自启，覆盖升级自动清理旧版散落 DLL） |
+| `BrimPod-1.6.5-portable.zip` | Windows (x64) | 精简自包含便携版（约 60 MB，解压仅 7 个文件；放置于盘符根下独立文件夹如 `C:\BrimPod` 同样支持免 UAC 管理员自启） |
+| `BrimPod-1.6.5-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 应用（macOS 13+，约 41 MB，免装 .NET 运行时），解压后拖入 `/Applications`，详见 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台产物 SHA256 校验清单 |
 
 > **macOS 首次打开说明**：macOS 版本目前使用本地 ad-hoc 签名，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可：
@@ -50,6 +50,12 @@ Windows 与 macOS 各自采用零分配原生自绘实现，共享 `src/Island.C
 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 核心特性
+
+- **输入法/大写锁瞬态提示、AirPods 三电量、浏览器顶栏避让与倒计时/农历月历（Windows & macOS）**：
+  - **1.5s 输入法与大写锁瞬态轻提示**：收起态零常驻占位，仅在中/英输入法或 Caps Lock 真实切换时浮出 1.5 秒轻提示（全屏自动静默）。
+  - **AirPods 三电量与低电阈值自定义**：解析 Apple BLE Continuity 广播呈现左耳/右耳/充电盒独立电量与充电态，支持自定义 `5%–50%` 外设低电告警阈值。
+  - **顶部胶囊智能避让浏览器/WPS 标签栏**：事件驱动（零后台轮询）自动避开贴顶 Chrome / Edge / Brave / Firefox / 360 / WPS 标签区与窗口控制按钮。
+  - **倒计时/番茄钟与农历月历二级子视图**：空闲零占位，运行态在胶囊按需显示 `⏱ mm:ss`，到期横幅支持一键「知道了 / 再来一次」；监控页内置下钻阴阳双历与法定节假日倒计时（不增第 7 页签），AI 额度同步支持自定义预警/告警阈值与 TRAE / Kiro / GLM / MiMo 套餐。
 
 - **全屏自由拖动定位、24px 边缘智能磁吸与智能内向展开（Windows & macOS）**：
   - 收起态直接按住鼠标左键（或展开态按住顶栏空白区）即可在多显示器任意位置自由拖放悬浮，靠近屏幕四边 `24px` 内或 Windows 任务栏空隙时自动磁吸对齐；位于上半屏自动向下展开、下半屏自动向上展开永不出屏，右键菜单与设置中心支持一键「锁定当前位置」防误碰与「重置位置（顶部居中）」。

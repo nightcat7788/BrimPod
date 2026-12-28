@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款支援 **Windows** 與 **macOS** 的輕量級原生桌面靈動膠囊（Dynamic Capsule）系統監控、AI 開發工具額度追蹤與效率操控台。支援沿螢幕四邊懸浮貼靠，即時呈現硬體指標、AI 編程配額、同步歌詞媒體與無線周邊電量，滑鼠懸停絲滑展開 Bento 全能面板。
 
-**目前版本：1.6.4** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
+**目前版本：1.6.5** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
 
 Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構，共享 `src/Island.Core` 資料模型、讀數三態語意（`Reading<T>`）、硬體感測器護欄與崩潰防護（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 無線周邊協定引擎（`HidPeripheralProtocol`）、解析阻尼彈簧物理（`IslandMotion`）、同步歌詞引擎（`LyricsEngine`）、AI 開發工具額度與本機 Token 統計引擎（`AiQuotaEngine`）、按需版本檢測（`UpdateChecker`）、四語言本地化引擎（`I18n`）及唯讀外掛引擎（`JsonPluginEngine`）。
 
@@ -33,13 +33,13 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 ## 下載
 
-**最新版本 v1.6.4（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.4>
+**最新版本 v1.6.5（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.5>
 
 | 產物 | 平台 | 說明 |
 |---|---|---|
-| `BrimPod-Setup-1.6.4.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
-| `BrimPod-1.6.4-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
-| `BrimPod-1.6.4-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.5.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
+| `BrimPod-1.6.5-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
+| `BrimPod-1.6.5-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台產物 SHA256 校驗清單 |
 
 > **macOS 首次開啟說明**：macOS 版本目前使用本機 ad-hoc 簽章，首次開啟若系統提示「已損毀」或「無法驗證開發者」，請在終端機執行以下指令解除隔離屬性：
@@ -50,6 +50,9 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 完整更新記錄請見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 核心特性
+
+- **輸入法/大寫鎖瞬態提示、AirPods 三電量、瀏覽器頂欄避讓與倒數計時/農曆月曆（Windows & macOS）**：
+  - 僅在中/英輸入法或 Caps Lock 切換時彈出 1.5 秒輕提示（收起態零常駐佔位）；支援 AirPods 左/右耳與充電盒 BLE 三電量與自訂低電告警門檻（`5%–50%`）、瀏覽器/WPS 標籤欄事件驅動避讓、按需倒數番茄鐘與監控頁下鑽陰陽雙曆節假日倒數，以及 AI 額度自訂預警/告警門檻與 TRAE / Kiro / GLM / MiMo 方案。
 
 - **全螢幕自由拖曳定位、24px 邊緣智慧磁吸與智慧內向展開（Windows & macOS）**：
   - 收起態直接按住滑鼠左鍵（或展開態按住頂欄空白區）即可在多螢幕任意座標自由拖放懸浮，靠近螢幕四邊 `24px` 內或 Windows 工作列空隙時自動磁吸對齊；位於上半螢幕自動向下展開、下半螢幕自動向上展開永不出界，右鍵選單與設定中心支援一鍵「鎖定目前位置」與「重設位置（頂部置中）」。

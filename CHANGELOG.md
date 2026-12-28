@@ -2,6 +2,24 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.6.5]
+
+### 输入法/大写锁瞬态提示、AirPods 三电量、浏览器顶栏避让与 AI 额度/倒计时/农历月历增强（Windows & macOS）
+- **输入法与大小写 1.5s 瞬态轻提示（零常驻占位，Windows & macOS）**：
+  - 仅在切换中/英输入法或 `Caps Lock` 状态真实变化时弹出 1.5 秒 Live Activity 瞬态轻提示，收起态绝不常驻占位；首次基线、普通切窗与全屏隐藏期间自动静默，设置项 `ImeToastEnabled` 关闭后立即停监听归零开销。
+  - Windows 基于纯 Win32 `IMM32` + `SendMessageTimeoutW`（防挂死窗口阻塞）+ `VK_CAPITAL` + `SetWinEventHook`；macOS 基于 Carbon `TIS` + `CGEventSourceFlagsState`。
+- **AirPods 三电量 BLE 广播解析与外设低电阈值自定义**：
+  - 新增共享 `AirPodsBleParser` 解析 Apple `0x004C` / `0x07` Proximity Pairing 广播（左耳 / 右耳 / 充电盒三电量、充电态、flipped bit 与无效槽过滤）；Windows `DeviceService` 按需启停 WinRT `BluetoothLEAdvertisementWatcher` 并按 `ModelId` 对 BLE 随机私有地址（RPA）轮换去重。
+  - 双端支持在设置中自定义外设低电提醒阈值（默认 `20%`，可调 `5%–50%`），设备页充电态展示闪电标识与三部件电量副标题。
+- **顶部胶囊智能避让浏览器 / WPS 标签栏（Windows）**：
+  - 扩展 `WindowPolicy.ComputeTopBarAvoidOffset` 与事件驱动前台窗口避让（零新增后台轮询定时器），`Edge = "top"` 收起态且开启「避让浏览器/WPS 标签栏」时自动避让贴顶 Chrome / Edge / Brave / Firefox / 360 / WPS 标签栏与控制按钮，窗口切走即归位。
+- **AI 额度增强 + 倒计时/番茄钟 + 农历月历二级子视图（零顶栏第 7 页签膨胀）**：
+  - **AI 额度增强**：全链路支持自定义预警阈值（`30%–95%`，默认 `70%`）与告警阈值（`50%–99%`，默认 `90%`）；Codex 系统代理请求失败时自动无代理直连重试一次（禁用重定向 + 严格 HTTPS 白名单）；新增 **TRAE CN、TRAE、Kiro、GLM 套餐、MiMo 套餐** 5 项工具支持（凭据全走 `ISecretStore` 加密）。
+  - **倒计时 / 番茄钟**：新增跨平台 `CountdownTimerEngine`，空闲零占位零定时器；运行/暂停态在收起胶囊按需显示 `⏱ mm:ss` 与细进度条；到期弹出可点击的 Live Activity 横幅（「知道了」复位 /「再来一次」按原预设重开），并加入托盘/菜单栏快捷菜单。
+  - **月历、农历与法定节假日倒计时**：新增纯 .NET `ChineseLunisolarCalendar` 引擎 `LunarCalendarEngine`（支持闰月、节气、传统节日与 2026–2027 中国法定节假日/调休倒计时），双端复用监控页二级下钻视图（点击顶栏时钟或监控页徽标切入，`Esc` / `← 返回` 退回）。
+- **四语词典扩充与全量验证**：
+  - 四语言词典 `I18n.cs` 扩充至 `1025+` 词条与严格锚定动态模板（0 重复键）；全套零依赖单元测试增至 **583 条**全部通过，`Island.Avalonia --self-test` 扩充至 **14/14 PASS**。
+
 ## [1.6.4]
 
 ### 安全与持久化审计加固：凭据零明文、剪贴板并发互斥与硬上限、单实例 Fail-Closed 及 macOS 本体自检（Windows & macOS）
