@@ -212,8 +212,21 @@ public static class DeviceService
                 lock (_gate)
                 {
                     if (!_wanted) return;
+                    // AirPods 随机私有地址（RPA）轮换时清理旧地址的同型号条目，避免设备页短暂出现重复行
+                    List<ulong>? staleSameModel = null;
+                    foreach (var kv in _airPodsCache)
+                    {
+                        if (kv.Key != args.BluetoothAddress && kv.Value.Reading.ModelId == reading.ModelId)
+                        {
+                            staleSameModel ??= new List<ulong>();
+                            staleSameModel.Add(kv.Key);
+                        }
+                    }
+                    if (staleSameModel is not null)
+                        foreach (ulong oldAddr in staleSameModel) _airPodsCache.Remove(oldAddr);
+
                     bool isNew = !_airPodsCache.TryGetValue(args.BluetoothAddress, out var prev);
-                    bool readingChanged = isNew || prev.Reading != reading;
+                    bool readingChanged = isNew || prev.Reading != reading || staleSameModel is not null;
                     _airPodsCache[args.BluetoothAddress] = (reading, now);
 
                     if (readingChanged && (isNew || now - _lastAirPodsPushTick >= 1500))
@@ -260,7 +273,7 @@ public static class DeviceService
             Charging: reading.AnyCharging,
             Subtitle: string.IsNullOrEmpty(subtitle) ? null : subtitle,
             PluggedIn: false,
-            StableKey: $"airpods:{bleAddress:X12}");
+            StableKey: $"airpods:{reading.ModelId:X4}");
     }
 
     private static List<DeviceInfo> MergeAirPodsIntoListLocked(IReadOnlyList<DeviceInfo> source, long nowMs)

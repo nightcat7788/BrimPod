@@ -1076,7 +1076,7 @@ public sealed class SettingsWindow : Window
             v => { _settings.AiQuotaRingLetters = v; _settings.RequestSave(); _host.ApplyAiQuotaConfig(); }));
         ComboBox? critCombo = null;
         var warnCombo = Combo(
-            new[] { ("50", "50%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%") },
+            new[] { ("30", "30%"), ("40", "40%"), ("50", "50%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%") },
             _settings.QuotaWarningPercent.ToString(),
             v =>
             {
@@ -1087,11 +1087,14 @@ public sealed class SettingsWindow : Window
                 _host.ApplyAiQuotaConfig();
             });
         critCombo = Combo(
-            new[] { ("55", "55%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%"), ("99", "99%") },
+            new[] { ("50", "50%"), ("55", "55%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%"), ("99", "99%") },
             _settings.QuotaCriticalPercent.ToString(),
             v =>
             {
-                _settings.QuotaCriticalPercent = int.Parse(v);
+                int nextCrit = int.Parse(v);
+                if (_settings.QuotaWarningPercent >= nextCrit)
+                    _settings.QuotaWarningPercent = Math.Max(30, nextCrit - 5);
+                _settings.QuotaCriticalPercent = nextCrit;
                 _settings.ClampValues();
                 SyncComboSelection(warnCombo, _settings.QuotaWarningPercent.ToString());
                 SyncComboSelection(critCombo, _settings.QuotaCriticalPercent.ToString());

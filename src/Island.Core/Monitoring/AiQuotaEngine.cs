@@ -1501,7 +1501,7 @@ public sealed class AiQuotaEngine : IDisposable
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
         var (status, body, retryAfter) = await SendCheckedAsync(req, ct).ConfigureAwait(false);
         if (status == HttpStatusCode.TooManyRequests)
-            return new QuotaFetchResult(false, "", "GLM 套餐 · bigmodel.cn", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
+            return new QuotaFetchResult(false, "", "GLM · open.bigmodel.cn", Array.Empty<QuotaWindow>(), "请求频繁", "HTTP 429", true, retryAfter);
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             return new QuotaFetchResult(false, "", "GLM 套餐", Array.Empty<QuotaWindow>(),
                 "密钥无效", "GLM 套餐 API Key 被拒绝，请检查密钥", RequiresAuth: true);

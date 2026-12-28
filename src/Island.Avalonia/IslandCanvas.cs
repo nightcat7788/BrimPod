@@ -3452,10 +3452,9 @@ public sealed partial class IslandCanvas : Control
         string rightInfo = "";
         if (hc is not null)
         {
-            string hName = I18n.T(hc.Name);
             rightInfo = hc.IsToday
-                ? $"{hName} · {I18n.T("就是今天")}"
-                : $"{I18n.T("距离")} {hName} {I18n.T("还有 {n} 天").Replace("{n}", hc.DaysRemaining.ToString())}";
+                ? I18n.T($"距离 {hc.Name} 就是今天")
+                : I18n.T($"距离 {hc.Name} 还有 {hc.DaysRemaining} 天");
         }
         double rightReserve = 0;
         if (!string.IsNullOrEmpty(rightInfo))

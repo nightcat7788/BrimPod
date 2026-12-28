@@ -2642,7 +2642,7 @@ public partial class IslandWindow : Window
             _lastAvoidActive = anyAvoid;
             PositionOnEdge();
         }
-        else if (_lastAvoidActive && !nearTop && !_expanded && !_dockMoving)
+        else if (_lastAvoidActive && !anyAvoid && !_expanded && !_dockMoving)
         {
             _lastAvoidActive = false;
             PositionOnEdge();
