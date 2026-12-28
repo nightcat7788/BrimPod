@@ -18,6 +18,9 @@ public sealed class DevicesPage : DpiAwareElement
 {
     public Palette? Palette { get; set; }
 
+    /// <summary>外设低电提醒与高亮阈值（百分比，默认 20%，范围 5..50%）。</summary>
+    public int LowBatteryThreshold { get; set; } = 20;
+
     /// <summary>可选外部预览/测试注入设备列表；为空时读取实时 DeviceService.Snapshot。</summary>
     internal IReadOnlyList<DeviceInfo>? OverrideDevices { get; set; }
 
@@ -81,24 +84,36 @@ public sealed class DevicesPage : DpiAwareElement
         }
     }
 
-    private static Color LevelColor(DeviceInfo d, Palette pal)
+    private static Color LevelColor(DeviceInfo d, Palette pal, int lowThreshold)
     {
         if (d.Charging || d.PluggedIn)
             return pal.IsDark ? Color.FromRgb(0x34, 0xD3, 0x99) : Color.FromRgb(0x16, 0xA3, 0x4A);
-        if (d.Percent is >= 0 and <= 20)
+        int low = d.Kind == "battery" ? 20 : Math.Clamp(lowThreshold, 5, 50);
+        int warn = Math.Min(60, low + 15);
+        if (d.Percent >= 0 && d.Percent <= low)
             return pal.IsDark ? Color.FromRgb(0xF8, 0x71, 0x71) : Color.FromRgb(0xDC, 0x26, 0x26);
-        if (d.Percent is >= 0 and <= 40)
+        if (d.Percent >= 0 && d.Percent <= warn)
             return pal.IsDark ? Color.FromRgb(0xFB, 0xBF, 0x24) : Color.FromRgb(0xD9, 0x77, 0x06);
         return d.Kind == "battery"
             ? (pal.IsDark ? Color.FromRgb(0x38, 0xBD, 0xF8) : Color.FromRgb(0x02, 0x84, 0xC7))
             : pal.Accent;
     }
 
-    private static string StatusText(DeviceInfo d)
+    private static string StatusText(DeviceInfo d, int lowThreshold)
     {
-        if (d.Charging) return !string.IsNullOrWhiteSpace(d.Subtitle) ? d.Subtitle! : "充电中";
-        if (d.Percent is >= 0 and <= 20) return "电量低";
-        if (d.Percent is >= 0 and <= 40) return "电量偏低";
+        bool isMultiPart = !string.IsNullOrWhiteSpace(d.Subtitle) && d.Subtitle!.Contains('·');
+        if (isMultiPart) return d.Subtitle!;
+        if (d.Charging)
+        {
+            string chgLabel = !string.IsNullOrWhiteSpace(d.Subtitle)
+                ? I18n.TryUi(d.Subtitle!)
+                : I18n.T("充电中");
+            return chgLabel.Contains('⚡') ? chgLabel : $"⚡ {chgLabel}";
+        }
+        int low = d.Kind == "battery" ? 20 : Math.Clamp(lowThreshold, 5, 50);
+        int warn = Math.Min(60, low + 15);
+        if (d.Percent >= 0 && d.Percent <= low) return "电量低";
+        if (d.Percent >= 0 && d.Percent <= warn) return "电量偏低";
         if (!string.IsNullOrWhiteSpace(d.Subtitle)) return d.Subtitle!;
         return KindLabel(d.Kind);
     }
@@ -177,7 +192,8 @@ public sealed class DevicesPage : DpiAwareElement
         var sumPill = RenderKit.SafeRect(2, 2, Math.Min(W - 4, sumFt.WidthIncludingTrailingWhitespace + 26), 22);
         dc.DrawRoundedRectangle(RenderKit.Faint(pal.SurfaceAlt, pal.IsDark ? 0.72 : 0.88),
             RenderKit.PenOf(pal.Track, 0.8, 0.55), sumPill, 11, 11);
-        Color dotC = minPct <= 20 ? (pal.IsDark ? Color.FromRgb(0xF8, 0x71, 0x71) : Color.FromRgb(0xDC, 0x26, 0x26))
+        int lowThreshold = Math.Clamp(LowBatteryThreshold, 5, 50);
+        Color dotC = minPct <= lowThreshold ? (pal.IsDark ? Color.FromRgb(0xF8, 0x71, 0x71) : Color.FromRgb(0xDC, 0x26, 0x26))
             : (chargingCnt > 0 ? Color.FromRgb(0x34, 0xD3, 0x99) : pal.Accent);
         dc.DrawEllipse(RenderKit.BrushOf(dotC), null, new Point(sumPill.X + 11, sumPill.Y + 11), 3.0, 3.0);
         dc.DrawText(sumFt, new Point(sumPill.X + 19, sumPill.Y + (22 - sumFt.Height) / 2));
@@ -188,14 +204,14 @@ public sealed class DevicesPage : DpiAwareElement
         double cardH = Math.Clamp(availH, 186, 210);
         double topY = headerH + 6 + Math.Max(0, (availH - cardH) / 2);
         double maxCardW = n <= 2 ? 176 : (n == 3 ? 156 : 132);
-        double cardW = Math.Min(maxCardW, (W - 4 - gap * (n - 1)) / n);
+        double cardW = Math.Min(maxCardW, (W - 4 - gap * (n - 1)) / Math.Max(1, n));
         double totalW = cardW * n + gap * (n - 1);
         double x0 = (W - totalW) / 2;
 
         for (int i = 0; i < n; i++)
         {
             var d = devices[i];
-            var color = LevelColor(d, pal);
+            var color = LevelColor(d, pal, lowThreshold);
             bool hover = i == _hoverIdx;
             double x = x0 + i * (cardW + gap);
             var card = RenderKit.SafeRect(x, topY, cardW, cardH);
@@ -265,17 +281,21 @@ public sealed class DevicesPage : DpiAwareElement
                 historyH = 13;
             }
 
-            // 7. 底部状态胶囊
-            string stTxt = StatusText(d);
-            bool highlightStatus = d.Charging || d.PluggedIn || (d.Percent >= 0 && d.Percent <= 40);
-            var stFt = RenderKit.Trimmed(stTxt, 9.5, highlightStatus ? color : pal.TextDim, cardW - 22, highlightStatus, ppd);
-            double pillW = Math.Min(cardW - 14, stFt.WidthIncludingTrailingWhitespace + 14);
+            // 7. 底部状态胶囊（支持 AirPods 多部件三电量与充电态高亮）
+            string stTxt = StatusText(d, lowThreshold);
+            bool isMultiPart = !string.IsNullOrWhiteSpace(d.Subtitle) && d.Subtitle!.Contains('·');
+            int devLow = d.Kind == "battery" ? 20 : lowThreshold;
+            bool highlightStatus = d.Charging || d.PluggedIn || (d.Percent >= 0 && d.Percent <= Math.Min(60, devLow + 15));
+            double stFont = isMultiPart ? 8.8 : 9.5;
+            double maxPillTextW = Math.Max(24, cardW - (isMultiPart ? 14 : 22));
+            var stFt = RenderKit.Trimmed(stTxt, stFont, highlightStatus ? color : pal.TextDim, maxPillTextW, highlightStatus, ppd);
+            double pillW = Math.Min(cardW - 8, stFt.WidthIncludingTrailingWhitespace + 12);
             double pillH = 18;
             double pillY = Math.Min(card.Bottom - pillH - 10, y + name.Height + 6 + historyH);
             var stPill = RenderKit.SafeRect(cx - pillW / 2, pillY, pillW, pillH);
             dc.DrawRoundedRectangle(
                 highlightStatus ? RenderKit.Faint(color, pal.IsDark ? 0.16 : 0.12) : RenderKit.Faint(pal.Surface, pal.IsDark ? 0.65 : 0.85),
-                null, stPill, 9, 9);
+                d.Charging ? RenderKit.PenOf(color, 0.8, 0.55) : null, stPill, 9, 9);
             dc.DrawText(stFt, new Point(cx - stFt.Width / 2, pillY + (pillH - stFt.Height) / 2));
         }
     }

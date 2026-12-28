@@ -567,6 +567,8 @@ public sealed class SettingsWindow : Window
         _settings.HideFullscreen = true;
         _settings.HideInScreenshots = false;
         _settings.AvoidWindowButtons = true;
+        _settings.AvoidBrowserTabs = true;
+        _settings.ImeToastEnabled = true;
         _settings.FullscreenWhitelist = "";
         _settings.MaximizeWhitelist = "";
         _settings.NotificationsEnabled = false;
@@ -595,6 +597,7 @@ public sealed class SettingsWindow : Window
         _settings.TempAlertThreshold = 90;
         _settings.BatteryAlertEnabled = true;
         _settings.BatteryAlertThreshold = 20;
+        _settings.PeripheralLowBatteryPercent = 20;
         _settings.BatteryAlertTiered = true;
         _settings.BatteryHistoryEnabled = true;
         _settings.McpEnabled = false;
@@ -612,11 +615,15 @@ public sealed class SettingsWindow : Window
         _settings.AiQuotaNestedRings = true;
         _settings.AiQuotaRingLetters = true;
         _settings.AiQuotaCustomPricesJson = "";
+        _settings.QuotaWarningPercent = 70;
+        _settings.QuotaCriticalPercent = 90;
+        _settings.LastTimerMinutes = 25;
         ClipboardService.SetExcludedProcesses("");
         _host.SetClipboardRetention("session");
         BatteryHistoryService.SetEnabled(true);   // 和设置页的开关走同一个入口
         _settings.Save();
         _host.McpChanged();
+        _host.BehaviorOptionsChanged();
         _host.ApplyAiQuotaConfig();
 
         _host.SetTheme("Dark");
@@ -827,6 +834,10 @@ public sealed class SettingsWindow : Window
             v => { _settings.HideInScreenshots = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
         behavior.Add(ToggleRow("顶部胶囊避让窗口关闭按钮", _settings.AvoidWindowButtons,
             v => { _settings.AvoidWindowButtons = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        behavior.Add(ToggleRow("顶部胶囊避让浏览器/WPS 标签栏", _settings.AvoidBrowserTabs,
+            v => { _settings.AvoidBrowserTabs = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
+        behavior.Add(ToggleRow("切换输入法或 Caps Lock 时弹出轻提示", _settings.ImeToastEnabled,
+            v => { _settings.ImeToastEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
         behavior.Add(ToggleRow("允许拖入底部任务栏空隙吸附（零注入）", _settings.TaskbarDockEnabled,
             v => { _settings.TaskbarDockEnabled = v; _settings.RequestSave(); _host.BehaviorOptionsChanged(); }));
         var lockPosToggle = new ToggleSwitch(_p, _settings.PositionLocked, "锁定胶囊位置");
@@ -941,6 +952,10 @@ public sealed class SettingsWindow : Window
             new[] { ("15", "15%"), ("20", "20%（默认）"), ("30", "30%"), ("40", "40%") },
             _settings.BatteryAlertThreshold.ToString(),
             v => { _settings.BatteryAlertThreshold = int.Parse(v); _settings.RequestSave(); })));
+        monitor.Add(Row("外设低电提醒阈值", Combo(
+            new[] { ("5", "5%"), ("10", "10%"), ("15", "15%"), ("20", "20%（默认）"), ("25", "25%"), ("30", "30%"), ("40", "40%"), ("50", "50%") },
+            _settings.PeripheralLowBatteryPercent.ToString(),
+            v => { _settings.PeripheralLowBatteryPercent = int.Parse(v); _settings.ClampValues(); _settings.RequestSave(); _host.BehaviorOptionsChanged(); })));
         monitor.Add(ToggleRow("外设分级低电提醒（10% 严重 / 5% 紧急）", _settings.BatteryAlertTiered,
             v => { _settings.BatteryAlertTiered = v; _settings.RequestSave(); }));
         monitor.Add(ToggleRow("记录电量历史（仅本地，保留 30 天）", _settings.BatteryHistoryEnabled,
@@ -1058,7 +1073,33 @@ public sealed class SettingsWindow : Window
         disp.Add(ToggleRow("收起胶囊嵌套多环（外→内按短→长周期，最多 3 环）", _settings.AiQuotaNestedRings,
             v => { _settings.AiQuotaNestedRings = v; _settings.RequestSave(); _host.ApplyAiQuotaConfig(); }));
         disp.Add(ToggleRow("环内显示工具首字母", _settings.AiQuotaRingLetters,
-            v => { _settings.AiQuotaRingLetters = v; _settings.RequestSave(); _host.ApplyAiQuotaConfig(); }, last: true));
+            v => { _settings.AiQuotaRingLetters = v; _settings.RequestSave(); _host.ApplyAiQuotaConfig(); }));
+        ComboBox? critCombo = null;
+        var warnCombo = Combo(
+            new[] { ("50", "50%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%") },
+            _settings.QuotaWarningPercent.ToString(),
+            v =>
+            {
+                _settings.QuotaWarningPercent = int.Parse(v);
+                _settings.ClampValues();
+                if (critCombo is not null) SyncComboSelection(critCombo, _settings.QuotaCriticalPercent.ToString());
+                _settings.RequestSave();
+                _host.ApplyAiQuotaConfig();
+            });
+        critCombo = Combo(
+            new[] { ("55", "55%"), ("60", "60%"), ("65", "65%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%"), ("99", "99%") },
+            _settings.QuotaCriticalPercent.ToString(),
+            v =>
+            {
+                _settings.QuotaCriticalPercent = int.Parse(v);
+                _settings.ClampValues();
+                SyncComboSelection(warnCombo, _settings.QuotaWarningPercent.ToString());
+                SyncComboSelection(critCombo, _settings.QuotaCriticalPercent.ToString());
+                _settings.RequestSave();
+                _host.ApplyAiQuotaConfig();
+            });
+        disp.Add(Row("额度预警阈值", warnCombo));
+        disp.Add(Row("额度告警阈值", critCombo, last: true));
         panel.Children.Add(disp);
 
         // 2. 列配置列表（折叠行设计：8 个工具一眼全可见，点「编辑」展开该列详情）

@@ -435,6 +435,26 @@ public partial class App : Application
         }));
         menu.Items.Add(tools);
 
+        // 倒计时 / 番茄钟快捷子菜单（5/15/25/45 分钟 + 暂停/继续/重置 + 到期处理 + 月历入口）
+        var timerMenu = new System.Windows.Controls.MenuItem { Header = "倒计时" };
+        foreach (int mins in Island.Core.Monitoring.CountdownTimerEngine.DefaultPresetMinutes)
+        {
+            int presetMin = mins;
+            timerMenu.Items.Add(MenuItem($"{presetMin} 分钟", (_, _) => _island?.StartCountdownMinutes(presetMin)));
+        }
+        timerMenu.Items.Add(new System.Windows.Controls.Separator());
+        var timerPauseItem = MenuItem("暂停", (_, _) => _island?.ToggleCountdownPause());
+        var timerResetItem = MenuItem("重置", (_, _) => _island?.ResetCountdown());
+        var timerAckItem = MenuItem("知道了", (_, _) => _island?.AcknowledgeCountdown());
+        var timerRestartItem = MenuItem("再来一次", (_, _) => _island?.RestartCountdownLast());
+        timerMenu.Items.Add(timerPauseItem);
+        timerMenu.Items.Add(timerResetItem);
+        timerMenu.Items.Add(timerAckItem);
+        timerMenu.Items.Add(timerRestartItem);
+        timerMenu.Items.Add(new System.Windows.Controls.Separator());
+        timerMenu.Items.Add(MenuItem("月历与倒计时", (_, _) => _island?.OpenCalendarAndTimerView()));
+        menu.Items.Add(timerMenu);
+
         // 界面语言快捷切换
         var langMenu = new System.Windows.Controls.MenuItem { Header = "界面语言" };
         var langEntries = new System.Collections.Generic.List<(string Code, System.Windows.Controls.MenuItem Item)>();
@@ -467,6 +487,12 @@ public partial class App : Application
             lettersItem.IsChecked = _settings.DecorLetters;
             heroItem.IsChecked = _settings.ComboNumericHero;
             lockPosItem.IsChecked = _settings.PositionLocked;
+            var cdSnap = _island?.CurrentCountdown ?? default;
+            timerPauseItem.Header = Island.Core.Monitoring.I18n.T(cdSnap.IsPaused ? "继续" : "暂停");
+            timerPauseItem.IsEnabled = cdSnap.IsActive;
+            timerResetItem.IsEnabled = cdSnap.IsActive;
+            timerAckItem.Visibility = cdSnap.IsFinished ? Visibility.Visible : Visibility.Collapsed;
+            timerRestartItem.IsEnabled = cdSnap.State != Island.Core.Monitoring.CountdownState.Idle || _settings.LastTimerMinutes > 0;
             string curLang = Island.Core.Monitoring.I18n.NormalizeSettingCode(_settings.Language);
             foreach (var (code, li) in langEntries)
             {
@@ -771,6 +797,7 @@ public partial class App : Application
     {
         Dispatcher.BeginInvoke(() =>
         {
+            Services.DeviceService.RefreshLocalizedLabels();
             _tray?.UpdateToolTip($"{Island.Core.Monitoring.I18n.BrandName} v{Settings.AppVersion} · {Island.Core.Monitoring.I18n.T("桌面灵动岛")}");
             _island?.ApplyLanguage();
             if (_menu is not null) FluentChrome.LocalizeTree(_menu);

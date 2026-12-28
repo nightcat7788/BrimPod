@@ -6,6 +6,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Island.Core.Monitoring;
+using Windows.Devices.Bluetooth.Advertisement;
+using Windows.Storage.Streams;
 
 namespace Island.App.Services;
 
@@ -43,6 +45,10 @@ public static class DeviceService
     private static int _forceWirelessPending;
     private static int _historyPreloaded;
     private static long _lastSampleTick;
+    private static BluetoothLEAdvertisementWatcher? _airPodsWatcher;
+    private static readonly Dictionary<ulong, (AirPodsReading Reading, long LastSeenTickMs)> _airPodsCache = new();
+    private const long AirPodsStaleMs = 180_000;
+    private static long _lastAirPodsPushTick;
 
     /// <summary>每次后台采样刷新完成后触发（供 UI 立即重绘设备页、监控页与收起胶囊）。</summary>
     public static event Action? Updated;
@@ -99,6 +105,7 @@ public static class DeviceService
             _wanted = false;
             _timer?.Dispose();
             _timer = null;
+            StopAirPodsWatcherLocked();
         }
     }
 
@@ -112,10 +119,196 @@ public static class DeviceService
             {
                 _timer?.Dispose();
                 _timer = null;
+                StopAirPodsWatcherLocked();
                 return;
             }
+            StartAirPodsWatcherLocked();
         }
         EnsureTimer();
+    }
+
+    /// <summary>语言切换后刷新已缓存 AirPods 多部件副标题的本地化标签。</summary>
+    public static void RefreshLocalizedLabels()
+    {
+        bool changed = false;
+        lock (_gate)
+        {
+            if (_airPodsCache.Count == 0 || _devices.Count == 0) return;
+            var merged = MergeAirPodsIntoListLocked(_devices, Environment.TickCount64);
+            if (!SequenceEqual(_devices, merged))
+            {
+                Volatile.Write(ref _devices, merged);
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            try { Updated?.Invoke(); } catch { }
+        }
+    }
+
+    private static void StartAirPodsWatcherLocked()
+    {
+        if (_airPodsWatcher is not null) return;
+        try
+        {
+            var watcher = new BluetoothLEAdvertisementWatcher
+            {
+                ScanningMode = BluetoothLEScanningMode.Passive,
+            };
+            watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add(
+                new BluetoothLEManufacturerData { CompanyId = AirPodsBleParser.AppleCompanyId });
+            watcher.Received += OnAirPodsAdvertisementReceived;
+            watcher.Start();
+            _airPodsWatcher = watcher;
+        }
+        catch (Exception ex)
+        {
+            // 无蓝牙适配器、蓝牙关闭或权限受限时静默降级
+            Log($"AirPods BLE 监听启动降级：{ex.GetType().Name}: {ex.Message}");
+            _airPodsWatcher = null;
+        }
+    }
+
+    private static void StopAirPodsWatcherLocked()
+    {
+        var watcher = _airPodsWatcher;
+        _airPodsWatcher = null;
+        if (watcher is null) return;
+        try
+        {
+            watcher.Received -= OnAirPodsAdvertisementReceived;
+            watcher.Stop();
+        }
+        catch { }
+    }
+
+    private static void OnAirPodsAdvertisementReceived(
+        BluetoothLEAdvertisementWatcher sender,
+        BluetoothLEAdvertisementReceivedEventArgs args)
+    {
+        try
+        {
+            var mfgList = args.Advertisement?.ManufacturerData;
+            if (mfgList is null || mfgList.Count == 0) return;
+
+            foreach (var md in mfgList)
+            {
+                if (md.CompanyId != AirPodsBleParser.AppleCompanyId) continue;
+                var buf = md.Data;
+                if (buf is null || buf.Length < AirPodsBleParser.MinPayloadBytes || buf.Length > 256) continue;
+
+                byte[] bytes = new byte[buf.Length];
+                using (var reader = DataReader.FromBuffer(buf))
+                {
+                    reader.ReadBytes(bytes);
+                }
+
+                if (!AirPodsBleParser.TryParse(md.CompanyId, bytes, out var reading) || reading is null)
+                    continue;
+
+                long now = Environment.TickCount64;
+                bool shouldNotify = false;
+                lock (_gate)
+                {
+                    if (!_wanted) return;
+                    bool isNew = !_airPodsCache.TryGetValue(args.BluetoothAddress, out var prev);
+                    bool readingChanged = isNew || prev.Reading != reading;
+                    _airPodsCache[args.BluetoothAddress] = (reading, now);
+
+                    if (readingChanged && (isNew || now - _lastAirPodsPushTick >= 1500))
+                    {
+                        _lastAirPodsPushTick = now;
+                        var mergedWireless = MergeAirPodsIntoListLocked(_cachedWireless, now);
+                        _cachedWireless = mergedWireless;
+
+                        var nextAll = new List<DeviceInfo>();
+                        foreach (var cur in _devices)
+                            if (cur.Kind == "battery") nextAll.Add(cur);
+                        nextAll.AddRange(mergedWireless);
+
+                        if (!SequenceEqual(_devices, nextAll))
+                        {
+                            Volatile.Write(ref _devices, nextAll);
+                            shouldNotify = true;
+                        }
+                    }
+                }
+
+                if (shouldNotify)
+                {
+                    var airDevice = BuildAirPodsDeviceInfo(args.BluetoothAddress, reading);
+                    BatteryHistoryService.Record(airDevice.HistoryKey, airDevice.Percent,
+                        airDevice.Charging, DateTimeOffset.UtcNow);
+                    try { Updated?.Invoke(); } catch { }
+                }
+                break;
+            }
+        }
+        catch { }
+    }
+
+    private static DeviceInfo BuildAirPodsDeviceInfo(ulong bleAddress, AirPodsReading reading)
+    {
+        string subtitle = AirPodsBleParser.FormatPartsSubtitle(
+            reading, I18n.T("左"), I18n.T("右"), I18n.T("盒"));
+        string kind = reading.IsSingleUnit ? "headset" : "earbuds";
+        return new DeviceInfo(
+            Name: reading.ModelName,
+            Kind: kind,
+            Percent: reading.SummaryPercent,
+            Charging: reading.AnyCharging,
+            Subtitle: string.IsNullOrEmpty(subtitle) ? null : subtitle,
+            PluggedIn: false,
+            StableKey: $"airpods:{bleAddress:X12}");
+    }
+
+    private static List<DeviceInfo> MergeAirPodsIntoListLocked(IReadOnlyList<DeviceInfo> source, long nowMs)
+    {
+        // 清理 3 分钟未再广播的过期 AirPods 记录
+        List<ulong>? expired = null;
+        foreach (var kv in _airPodsCache)
+        {
+            if (nowMs - kv.Value.LastSeenTickMs > AirPodsStaleMs)
+            {
+                expired ??= new List<ulong>();
+                expired.Add(kv.Key);
+            }
+        }
+        if (expired is not null)
+        {
+            foreach (ulong k in expired) _airPodsCache.Remove(k);
+        }
+
+        var airDevices = new List<DeviceInfo>(_airPodsCache.Count);
+        foreach (var kv in _airPodsCache)
+            airDevices.Add(BuildAirPodsDeviceInfo(kv.Key, kv.Value.Reading));
+
+        var result = new List<DeviceInfo>(source.Count + airDevices.Count);
+        foreach (var d in source)
+        {
+            // 跳过旧 AirPods BLE 条目（由最新缓存重建），并用多部件 BLE 条目升级同名 PnP AirPods 单电量项
+            if (d.StableKey is not null && d.StableKey.StartsWith("airpods:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (airDevices.Count > 0 && IsLikelyGenericAirPodsEntry(d, airDevices))
+                continue;
+            result.Add(d);
+        }
+        result.AddRange(airDevices);
+        return result;
+    }
+
+    private static bool IsLikelyGenericAirPodsEntry(DeviceInfo candidate, List<DeviceInfo> airDevices)
+    {
+        if (candidate.Kind is not ("earbuds" or "headset")) return false;
+        string name = candidate.Name;
+        foreach (var ap in airDevices)
+        {
+            if (name.Contains(ap.Name, StringComparison.OrdinalIgnoreCase)
+                || name.Contains("AirPods", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     public static string Glyph(string kind) => kind switch
@@ -187,7 +380,11 @@ public static class DeviceService
                 }
                 catch { }
 
-                lock (_gate) _cachedWireless = wireless;
+                lock (_gate)
+                {
+                    wireless = MergeAirPodsIntoListLocked(wireless, Environment.TickCount64);
+                    _cachedWireless = wireless;
+                }
                 list.AddRange(wireless);
 
                 // 仅记录本轮实际扫描到的无线外设读数，绝不把未扫描轮次的 _cachedWireless 旧缓存伪造成新样本。
@@ -198,7 +395,11 @@ public static class DeviceService
             }
             else
             {
-                lock (_gate) list.AddRange(_cachedWireless);
+                lock (_gate)
+                {
+                    _cachedWireless = MergeAirPodsIntoListLocked(_cachedWireless, Environment.TickCount64);
+                    list.AddRange(_cachedWireless);
+                }
             }
 
             if (freshBuiltin is not null)

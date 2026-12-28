@@ -91,11 +91,16 @@ public sealed class IslandCanvas : DpiAwareElement
     public (string Proc, string Title)? ActiveWindow { get; set; }
     public bool MicActive { get; set; }
     public ActivityView? Activity { get; set; }
+    public CountdownSnapshot Countdown { get; set; }
+    public Rect TimerAckRect { get; private set; }
+    public Rect TimerRestartRect { get; private set; }
     public IReadOnlyList<ResolvedPluginCard>? PluginCards { get; set; }
     public IReadOnlyList<QuotaColumnSnapshot>? AiQuotaSnapshots { get; set; }
     public bool AiShowRemaining { get; set; }
     public bool AiNestedRings { get; set; } = true;
     public bool AiRingLetters { get; set; } = true;
+    public int AiQuotaWarningPercent { get; set; } = 70;
+    public int AiQuotaCriticalPercent { get; set; } = 90;
 
     public HashSet<string>? DashItems { get; set; }
     private bool Want(string key) => DashItems is null || DashItems.Contains(key);
@@ -283,6 +288,8 @@ public sealed class IslandCanvas : DpiAwareElement
             dc.DrawEllipse(null, PenOf(Color.FromRgb(0x3F, 0xC1, 0x5E), 1.1, 0.45), new Point(dotX, dotY), 5.0, 5.0);
         }
 
+        TimerAckRect = Rect.Empty;
+        TimerRestartRect = Rect.Empty;
         if (Activity is { } act && DateTime.Now < act.Until)
             DrawActivity(dc, pal, r, contentCy, act);
         else
@@ -389,28 +396,66 @@ public sealed class IslandCanvas : DpiAwareElement
             "temp" or "battery" => pal.Up,
             "quota" => pal.Warning,
             "music" => act.CustomTint ?? pal.Accent,
+            "ime" or "caps" or "timer_done" => act.CustomTint ?? pal.Accent,
             _ => pal.Accent,
         };
 
         // 左侧彩色圆章 + 图标/短标
         Point badgeC = new(r.X + 20, cy);
         dc.DrawEllipse(Faint(tint, pal.IsDark ? 0.24 : 0.16), PenOf(tint, 0.8, 0.45), badgeC, 12, 12);
-        string badgeGlyph = act.Kind switch
-        {
-            "volume" => act.Muted ? "✕" : "♪",
-            "music" => "♫",
-            "translation" => "译",
-            "notification" => "讯",
-            "battery" => "!",
-            "temp" => "!",
-            "quota" => "◈",
-            _ => "●",
-        };
-        var gFt = Text(badgeGlyph, 10.5, tint, true, ppd);
+        string badgeGlyph = !string.IsNullOrEmpty(act.BadgeGlyph)
+            ? act.BadgeGlyph
+            : act.Kind switch
+            {
+                "volume" => act.Muted ? "✕" : "♪",
+                "music" => "♫",
+                "translation" => "译",
+                "notification" => "讯",
+                "battery" => "!",
+                "temp" => "!",
+                "quota" => "◈",
+                "ime" => I18n.T("中"),
+                "caps" => "A",
+                "timer_done" => "⏱",
+                _ => "●",
+            };
+        var gFt = Text(badgeGlyph, 10.5, tint, true, ppd, translate: false);
         dc.DrawText(gFt, new Point(badgeC.X - gFt.Width / 2, cy - gFt.Height / 2));
 
         double leftX = r.X + ActivityLeft;
-        // 曲目、译文和通知共用标题与正文布局。
+
+        // 倒计时到期交互横幅：左标题 + 右「知道了」与「再来一次」双按钮
+        if (act.Kind == "timer_done")
+        {
+            Color activeTxt = (tint.R * 299 + tint.G * 587 + tint.B * 114) / 1000 > 155
+                ? Color.FromRgb(0x14, 0x18, 0x20) : Colors.White;
+            var restartFt = Text("再来一次", 9.8, activeTxt, true, ppd);
+            var ackFt = Text("知道了", 9.8, pal.Text, true, ppd);
+            double btnH = Math.Clamp(r.Height - 12, 20, 24);
+            double restartW = Math.Max(54, restartFt.WidthIncludingTrailingWhitespace + 14);
+            double ackW = Math.Max(46, ackFt.WidthIncludingTrailingWhitespace + 14);
+            double restartX = r.Right - 10 - restartW;
+            double ackX = restartX - 6 - ackW;
+            double btnY = cy - btnH / 2;
+            double btnRad = pal.SquareCorners ? 3 : btnH / 2;
+
+            TimerRestartRect = RenderKit.SafeRect(restartX, btnY, restartW, btnH);
+            TimerAckRect = RenderKit.SafeRect(ackX, btnY, ackW, btnH);
+
+            dc.DrawRoundedRectangle(Faint(pal.SurfaceAlt, pal.IsDark ? 0.92 : 0.96),
+                PenOf(pal.Track, 0.85, 0.7), TimerAckRect, btnRad, btnRad);
+            dc.DrawText(ackFt, new Point(TimerAckRect.X + (TimerAckRect.Width - ackFt.Width) / 2, cy - ackFt.Height / 2));
+
+            dc.DrawRoundedRectangle(BrushOf(tint), null, TimerRestartRect, btnRad, btnRad);
+            dc.DrawText(restartFt, new Point(TimerRestartRect.X + (TimerRestartRect.Width - restartFt.Width) / 2, cy - restartFt.Height / 2));
+
+            double titleAvail = Math.Max(36, ackX - leftX - 6);
+            var doneFt = Trimmed(act.Label, ActivityTitleSize, pal.Text, titleAvail, true, ppd);
+            dc.DrawText(doneFt, new Point(leftX, cy - doneFt.Height / 2));
+            return;
+        }
+
+        // 曲目、译文、输入法/大写锁和通知共用标题与正文布局。
         if (!string.IsNullOrWhiteSpace(act.Subtitle))
         {
             double avail = Math.Max(40, r.Right - ActivityRight - leftX);
@@ -450,12 +495,29 @@ public sealed class IslandCanvas : DpiAwareElement
     public bool HasMeasuredCompact { get; private set; }
     public void ResetCompactMeasure() => HasMeasuredCompact = false;
 
+    /// <summary>倒计时活跃态（Running/Paused/Finished）收起胶囊附加徽章宽度；Idle 严格返回 0（零占位）。</summary>
+    public double MeasureCountdownBadgeWidth()
+    {
+        if (Countdown.State == CountdownState.Idle) return 0;
+        var pal = Palette ?? Palette.Dark;
+        string txt = FormatCountdownCapsuleText(Countdown);
+        var ft = RenderKit.Text(txt, 11.5, pal.Text, true, Ppd, translate: false);
+        return Math.Ceiling(ft.WidthIncludingTrailingWhitespace + 22);
+    }
+
+    private static string FormatCountdownCapsuleText(CountdownSnapshot snap) => snap.State switch
+    {
+        CountdownState.Paused => $"⏸ {snap.FormattedRemaining}",
+        CountdownState.Finished => "⏱ 00:00",
+        _ => $"⏱ {snap.FormattedRemaining}",
+    };
+
     /// <summary>按当前状态直接测算收起视图所需胶囊宽度（DIP），首帧即可精确到位。</summary>
     public double MeasureCompactWidth(string view)
     {
         var pal = Palette ?? Palette.Dark;
         double ppd = Ppd;
-        return view switch
+        double baseW = view switch
         {
             "clock" => LayoutClock(pal, ppd).CapsuleW,
             "combo" => LayoutCombo(pal, ppd).CapsuleW,
@@ -465,11 +527,17 @@ public sealed class IslandCanvas : DpiAwareElement
             "pet" => DecorNotch && Edge == "top" ? 82 : 80,
             _ => HasMeasuredCompact ? CompactContentWidth : 0,
         };
+        double cdW = MeasureCountdownBadgeWidth();
+        return baseW > 0 ? baseW + cdW : baseW;
     }
 
     private void DrawCompact(DrawingContext dc, Palette pal, Rect r, double cy)
     {
-        double cx = r.X + r.Width / 2;
+        double cdW = MeasureCountdownBadgeWidth();
+        Rect contentRect = cdW > 0 && r.Width > cdW + 44
+            ? RenderKit.SafeRect(r.X, r.Y, r.Width - cdW, r.Height)
+            : r;
+        double cx = contentRect.X + contentRect.Width / 2;
         double w;
         switch (CompactView)
         {
@@ -477,46 +545,81 @@ public sealed class IslandCanvas : DpiAwareElement
                 _pet.SurfaceColor = pal.Surface;
                 _pet.AccentColor = pal.Accent;
                 // 按胶囊高度自适应缩放小形象（30–32px 精致迷你胶囊对应 ~0.68–0.72 比例，避免猫耳/天线顶边裁切）
-                double petScale = Math.Clamp(r.Height / 44.0, 0.64, 0.82);
+                double petScale = Math.Clamp(contentRect.Height / 44.0, 0.64, 0.82);
                 double petCy = cy + (DecorNotch && Edge == "top" ? 1.2 : 0.6);
                 _pet.Draw(dc, cx, petCy, petScale, 1, LookPoint, PointerNear);
                 w = DecorNotch && Edge == "top" ? 82 : 80;
                 break;
             case "clock":
-                w = DrawClock(dc, pal, r, cy);
+                w = DrawClock(dc, pal, contentRect, cy);
                 break;
             case "combo":
-                w = DrawCombo(dc, pal, r, cy);
+                w = DrawCombo(dc, pal, contentRect, cy);
                 break;
             case "dash":
-                w = DrawDash(dc, pal, r, cy);
+                w = DrawDash(dc, pal, contentRect, cy);
                 break;
             case "ai":
-                w = DrawAiQuota(dc, pal, r, cy);
+                w = DrawAiQuota(dc, pal, contentRect, cy);
                 break;
             case "media":
-                w = DrawMedia(dc, pal, r, cy);
+                w = DrawMedia(dc, pal, contentRect, cy);
                 break;
             case "monitor":
-                w = DrawMonitor(dc, pal, r, cy, Snapshot);
+                w = DrawMonitor(dc, pal, contentRect, cy, Snapshot);
                 break;
             case "devices":
-                w = DrawDevices(dc, pal, r, cy);
+                w = DrawDevices(dc, pal, contentRect, cy);
                 break;
             case "clipboard":
-                w = DrawClipboardHint(dc, pal, r, cy);
+                w = DrawClipboardHint(dc, pal, contentRect, cy);
                 break;
             case "window":
-                w = DrawActiveWindow(dc, pal, r, cy);
+                w = DrawActiveWindow(dc, pal, contentRect, cy);
                 break;
             default:
                 w = 110;
                 break;
         }
+        if (cdW > 0 && r.Width > cdW + 44)
+        {
+            DrawCountdownBadge(dc, pal, RenderKit.SafeRect(contentRect.Right, r.Y, cdW, r.Height), cy);
+        }
         if (w > 0)
         {
-            CompactContentWidth = Math.Max(110, w);
+            CompactContentWidth = Math.Max(110, w + cdW);
             HasMeasuredCompact = true;
+        }
+    }
+
+    private void DrawCountdownBadge(DrawingContext dc, Palette pal, Rect slot, double cy)
+    {
+        double ppd = Ppd;
+        var snap = Countdown;
+        // 分隔细线
+        dc.DrawLine(PenOf(pal.Track, 0.9, 0.65),
+            new Point(slot.X + 2, cy - Math.Min(9, slot.Height * 0.28)),
+            new Point(slot.X + 2, cy + Math.Min(9, slot.Height * 0.28)));
+
+        Color tint = snap.IsFinished ? pal.Warning
+            : snap.IsPaused ? pal.TextDim
+            : pal.Accent;
+        string txt = FormatCountdownCapsuleText(snap);
+        var ft = RenderKit.Text(txt, 11.2, tint, true, ppd, translate: false);
+        double textX = slot.X + 9;
+        double textY = cy - ft.Height / 2 - 2.0;
+        dc.DrawText(ft, new Point(textX, textY));
+
+        // 细进度条（紧贴倒计时文字下方）
+        double barW = Math.Max(20, slot.Width - 18);
+        double barY = Math.Min(slot.Bottom - 5.5, textY + ft.Height + 1.2);
+        var trackRect = RenderKit.SafeRect(textX, barY, barW, 2.5);
+        dc.DrawRoundedRectangle(Faint(pal.Track, pal.IsDark ? 0.85 : 0.90), null, trackRect, 1.25, 1.25);
+        double fillW = barW * Math.Clamp(snap.Progress, 0.0, 1.0);
+        if (fillW > 0.8)
+        {
+            dc.DrawRoundedRectangle(BrushOf(tint), null,
+                RenderKit.SafeRect(textX, barY, Math.Max(2.5, fillW), 2.5), 1.25, 1.25);
         }
     }
 
@@ -538,6 +641,13 @@ public sealed class IslandCanvas : DpiAwareElement
         return Math.Max(120, Math.Ceiling(w));
     }
 
+    private static Color QuotaSeverityColor(QuotaSeverity sev, Color normal, Palette pal) => sev switch
+    {
+        QuotaSeverity.Critical => pal.Up,
+        QuotaSeverity.Warning => pal.Warning,
+        _ => normal,
+    };
+
     private double DrawAiQuota(DrawingContext dc, Palette pal, Rect r, double cy)
     {
         double ppd = Ppd;
@@ -558,8 +668,9 @@ public sealed class IslandCanvas : DpiAwareElement
             var snap = snaps[i];
             var brand = AiQuotaPage.ParseHexColor(snap.Config.EffectiveColorHex, pal.Accent);
             var primary = snap.PrimaryWindow;
-            double? used = primary?.ComputeUsedPercent(snap.Config.TargetAmount);
-            var txtCol = used is { } u ? RenderKit.LevelColor(u, pal.Text, pal) : pal.TextDim;
+            var txtCol = primary is not null
+                ? QuotaSeverityColor(primary.ComputeSeverity(snap.Config.TargetAmount, AiQuotaWarningPercent, AiQuotaCriticalPercent), pal.Text, pal)
+                : pal.TextDim;
             texts[i] = RenderKit.Text(FormatCompactAiReadout(snap, AiShowRemaining), FontValue, txtCol, true, ppd);
             if (i > 0) contentW += 12;
             contentW += ringD + 5 + texts[i].Width;
@@ -583,8 +694,9 @@ public sealed class IslandCanvas : DpiAwareElement
                 {
                     var w = rings[ri];
                     double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                    double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
-                    var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                    var arcCol = w is not null
+                        ? QuotaSeverityColor(w.ComputeSeverity(snap.Config.TargetAmount, AiQuotaWarningPercent, AiQuotaCriticalPercent), brand, pal)
+                        : brand;
                     RenderKit.Ring(dc, center, dias[ri], thicks[ri], dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
                 }
             }
@@ -592,8 +704,9 @@ public sealed class IslandCanvas : DpiAwareElement
             {
                 var w = rings.Count > 0 ? rings[0] : null;
                 double? dp = w?.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                double? up = w?.ComputeUsedPercent(snap.Config.TargetAmount);
-                var arcCol = up is { } u ? RenderKit.LevelColor(u, brand, pal) : brand;
+                var arcCol = w is not null
+                    ? QuotaSeverityColor(w.ComputeSeverity(snap.Config.TargetAmount, AiQuotaWarningPercent, AiQuotaCriticalPercent), brand, pal)
+                    : brand;
                 RenderKit.Ring(dc, center, ringD, 2.4, dp.HasValue ? dp.Value / 100.0 : 0, pal.Track, arcCol);
             }
 
@@ -1880,11 +1993,12 @@ public sealed class IslandCanvas : DpiAwareElement
     }
 }
 
-/// <summary>收起态灵动瞬态通知（音量调节 / 切歌 / 高温 / 外设低电 / AI 额度告警）。</summary>
+/// <summary>收起态灵动瞬态通知（音量调节 / 切歌 / 高温 / 外设低电 / AI 额度告警 / 输入法与大写锁 / 倒计时到期）。</summary>
 public sealed record ActivityView
 {
     public string Kind { get; init; } = "volume";
     public string Label { get; init; } = "音量";
+    public string? BadgeGlyph { get; init; }
     public string? Subtitle { get; init; }
     public string? RightText { get; init; }
     public Color? CustomTint { get; init; }

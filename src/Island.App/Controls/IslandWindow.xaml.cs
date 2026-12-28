@@ -30,6 +30,9 @@ public partial class IslandWindow : Window
     private readonly Services.WinSecretStore _aiSecrets = new();
     private readonly Services.SqliteReadOnlyRunner _aiSqlite = new();
     private readonly AiQuotaEngine _aiQuota;
+    private readonly CountdownTimerEngine _countdown;
+    private readonly DispatcherTimer _countdownTimer;
+    private readonly Services.ImeWatcherService _imeWatcher;
     private int _lastAiQuotaWanted = -1;
     private readonly double[] _audioBars = new double[16];
     public AiQuotaEngine AiQuota => _aiQuota;
@@ -128,6 +131,11 @@ public partial class IslandWindow : Window
         _monitor = new SystemMonitor(settings.MonitorIntervalMs);
         _monitor.PreferredNicId = settings.PreferredNetwork;   // 恢复手动网卡选择
         _aiQuota = new AiQuotaEngine(_aiSecrets, _aiSqlite);
+        _countdown = new CountdownTimerEngine(defaultPreset: TimeSpan.FromMinutes(_settings.LastTimerMinutes));
+        _countdownTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+        _countdownTimer.Tick += OnCountdownTick;
+        _imeWatcher = new Services.ImeWatcherService(Dispatcher);
+        _imeWatcher.Changed += OnImeOrCapsChanged;
 
         InitializeComponent();
 
@@ -265,13 +273,23 @@ public partial class IslandWindow : Window
         ep.Monitor.ToolTip = "";
         ep.Monitor.ToolTipOpening += OnTempToolTipOpening;
         ep.Monitor.ResetTrafficRequested += () => _monitor.ResetTrafficStats();
+        ep.Monitor.Countdown = _countdown.GetSnapshot();
+        ep.Monitor.CustomTimerMinutes = _settings.LastTimerMinutes;
+        ep.Monitor.CountdownStartRequested += StartCountdownMinutes;
+        ep.Monitor.CountdownTogglePauseRequested += ToggleCountdownPause;
+        ep.Monitor.CountdownResetRequested += ResetCountdown;
+        ep.Monitor.CountdownAcknowledgeRequested += AcknowledgeCountdown;
+        ep.Monitor.CountdownRestartLastRequested += RestartCountdownLast;
         ep.Monitor.Snapshot = _snapshot;
         ep.Monitor.Thermal = _thermal.Current;
         ep.Monitor.CpuHistory = _cpuSeq;
         ep.Monitor.DownHistory = _downSeq;
         ep.Monitor.UpHistory = _upSeq;
         ep.MediaView.Media = islandCanvas.Media;
+        ep.DevicesView.LowBatteryThreshold = _settings.PeripheralLowBatteryPercent;
         ep.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
+        ep.AiQuotaView.WarningPercent = _settings.QuotaWarningPercent;
+        ep.AiQuotaView.CriticalPercent = _settings.QuotaCriticalPercent;
         ep.AiQuotaView.Snapshots = _aiQuota.GetSnapshots();
         if (_panelData is not null)
             ep.DataContext = _panelData;
@@ -522,7 +540,137 @@ public partial class IslandWindow : Window
             () => _settings,
             () => _aiSecrets.Get("translate_api_key"));
         _translator.Translated += OnSelectionTranslated;
+        _imeWatcher.SetEnabled(_settings.ImeToastEnabled);
         UpdateFullscreenHidden();
+    }
+
+    private void OnImeOrCapsChanged(Services.ImeToastEvent ev)
+    {
+        if (!_settings.ImeToastEnabled || _expanded || Visibility != Visibility.Visible || !IsLoaded)
+            return;
+        ShowLiveActivity(new ActivityView
+        {
+            Kind = ev.Kind,
+            BadgeGlyph = ev.BadgeGlyph,
+            Label = ev.Label,
+            Subtitle = ev.Subtitle,
+            CustomTint = ev.Highlight
+                ? (ev.Kind == "caps" ? _palette.Warning : _palette.Accent)
+                : _palette.TextDim,
+            RequiredWidth = islandCanvas.MeasureActivityWidth(ev.Label, ev.Subtitle, 168),
+            Until = DateTime.Now.AddMilliseconds(1500),
+        });
+    }
+
+    // ---------- 倒计时 / 番茄钟（Idle 零定时器、零占位） ----------
+    public CountdownSnapshot CurrentCountdown => _countdown.GetSnapshot();
+
+    public void StartCountdownMinutes(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, CountdownTimerEngine.MinPresetMinutes, CountdownTimerEngine.MaxPresetMinutes);
+        if (!_countdown.StartMinutes(clamped)) return;
+        _settings.LastTimerMinutes = clamped;
+        _settings.RequestSave();
+        if (islandCanvas.Activity?.Kind == "timer_done")
+            islandCanvas.Activity = null;
+        if (!_countdownTimer.IsEnabled) _countdownTimer.Start();
+        SyncCountdownUi(_countdown.GetSnapshot());
+    }
+
+    public void ToggleCountdownPause()
+    {
+        if (!_countdown.TogglePauseResume()) return;
+        var snap = _countdown.GetSnapshot();
+        if (snap.IsRunning)
+        {
+            if (!_countdownTimer.IsEnabled) _countdownTimer.Start();
+        }
+        else
+        {
+            _countdownTimer.Stop();
+        }
+        SyncCountdownUi(snap);
+    }
+
+    public void ResetCountdown()
+    {
+        _countdownTimer.Stop();
+        var snap = _countdown.Reset();
+        if (islandCanvas.Activity?.Kind == "timer_done")
+            islandCanvas.Activity = null;
+        SyncCountdownUi(snap);
+    }
+
+    public void AcknowledgeCountdown()
+    {
+        _countdownTimer.Stop();
+        var snap = _countdown.Acknowledge();
+        if (islandCanvas.Activity?.Kind == "timer_done")
+            islandCanvas.Activity = null;
+        SyncCountdownUi(snap);
+    }
+
+    public void RestartCountdownLast()
+    {
+        var snap = _countdown.RestartLast();
+        if (islandCanvas.Activity?.Kind == "timer_done")
+            islandCanvas.Activity = null;
+        if (!_countdownTimer.IsEnabled) _countdownTimer.Start();
+        SyncCountdownUi(snap);
+    }
+
+    public void OpenCalendarAndTimerView()
+    {
+        var ep = EnsureExpandedPanel();
+        ep.SelectPage(ExpandedPanel.MonitorPageIndex);
+        _selectedPageIndex = ExpandedPanel.MonitorPageIndex;
+        ep.Monitor.EnterCalendarView();
+        SetExpanded(true);
+        _keepOpenUntilHover = true;
+    }
+
+    private void OnCountdownTick(object? sender, EventArgs e)
+    {
+        var snap = _countdown.PollTick();
+        if (!snap.IsRunning)
+            _countdownTimer.Stop();
+        SyncCountdownUi(snap);
+
+        if (snap.JustFinished)
+        {
+            ShowLiveActivity(new ActivityView
+            {
+                Kind = "timer_done",
+                BadgeGlyph = "⏱",
+                Label = I18n.T("计时结束"),
+                Subtitle = $"{I18n.T("知道了")} · {I18n.T("再来一次")}",
+                CustomTint = _palette.Accent,
+                RequiredWidth = 310,
+                Until = DateTime.Now.AddSeconds(12),
+            });
+            islandCanvas.Pet.React("surprise");
+        }
+    }
+
+    private void SyncCountdownUi(CountdownSnapshot snap)
+    {
+        islandCanvas.Countdown = snap;
+        islandCanvas.ResetCompactMeasure();
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.Countdown = snap;
+            ep.Monitor.CustomTimerMinutes = Math.Clamp((int)Math.Round(snap.LastPresetDuration.TotalMinutes),
+                CountdownTimerEngine.MinPresetMinutes, CountdownTimerEngine.MaxPresetMinutes);
+            ep.RefreshClockDisplay();
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
+                ep.Monitor.InvalidateVisual();
+        }
+        if (!_expanded)
+        {
+            _lastAutoW = -1;
+            ApplyAutoCollapsedWidth();
+            islandCanvas.InvalidateVisual();
+        }
     }
 
     public string? NotificationError => _notifications.LastError;
@@ -582,16 +730,24 @@ public partial class IslandWindow : Window
         catch { }
     }
 
-    /// <summary>设置中心修改行为选项（避让按钮、白名单、通知、翻译、任务栏吸附、截图中隐藏）后立即生效。</summary>
+    /// <summary>设置中心修改行为选项（避让按钮、浏览器避让、输入法提示、外设阈值、白名单、通知、翻译、任务栏吸附、截图中隐藏）后立即生效。</summary>
     public void NotifyBehaviorOptionsChanged()
     {
         ApplyScreenshotAffinity();
+        _imeWatcher.SetEnabled(_settings.ImeToastEnabled);
         _notifications.Configure(_settings.NotificationsEnabled, _settings.NotificationsAppFilter);
         if (!_settings.TaskbarDockEnabled && _settings.TaskbarDocked)
         {
             _settings.TaskbarDocked = false;
             _settings.RequestSave();
         }
+        if (_expandedPanel is { } ep)
+        {
+            ep.DevicesView.LowBatteryThreshold = _settings.PeripheralLowBatteryPercent;
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.DevicesPageIndex)
+                ep.DevicesView.InvalidateVisual();
+        }
+        CheckPeripheralAlerts();
         UpdateFullscreenHidden();
         PositionOnEdge();
     }
@@ -610,11 +766,13 @@ public partial class IslandWindow : Window
         }
         if (_winEventHookFg != IntPtr.Zero) { UnhookWinEvent(_winEventHookFg); _winEventHookFg = IntPtr.Zero; }
         if (_winEventHookMove != IntPtr.Zero) { UnhookWinEvent(_winEventHookMove); _winEventHookMove = IntPtr.Zero; }
-        _frame.Stop(); _fullscreenCheck.Stop();
+        _frame.Stop(); _fullscreenCheck.Stop(); _countdownTimer.Stop();
         _cycleTimer.Stop(); _weatherTimer.Stop();
         _islandSwitchTimer.Stop(); _displayFollowTimer.Stop(); _selfTrimTimer.Stop();
         _expandedPanel?.StopTimers();
         _pointerTrack.Stop(); _pointerTrack.Dispose();
+        _imeWatcher.Changed -= OnImeOrCapsChanged;
+        _imeWatcher.Dispose();
         // 服务是长驻的：不解绑的话，它们会一直持有这个已关闭的窗口
         _monitor.Snapshot -= OnMonitorSnapshot;
         _media.Updated -= OnMediaUpdated;
@@ -1113,14 +1271,19 @@ public partial class IslandWindow : Window
 
     private void SyncAiQuotaDisplayPrefs()
     {
+        _aiQuota.SetSeverityThresholds(_settings.QuotaWarningPercent, _settings.QuotaCriticalPercent);
         islandCanvas.AiShowRemaining = _settings.AiQuotaShowRemaining;
         islandCanvas.AiNestedRings = _settings.AiQuotaNestedRings;
         islandCanvas.AiRingLetters = _settings.AiQuotaRingLetters;
+        islandCanvas.AiQuotaWarningPercent = _settings.QuotaWarningPercent;
+        islandCanvas.AiQuotaCriticalPercent = _settings.QuotaCriticalPercent;
         islandCanvas.ResetCompactMeasure();
         islandCanvas.InvalidateVisual();
         if (_expandedPanel is { } ep)
         {
             ep.AiQuotaView.ShowRemaining = _settings.AiQuotaShowRemaining;
+            ep.AiQuotaView.WarningPercent = _settings.QuotaWarningPercent;
+            ep.AiQuotaView.CriticalPercent = _settings.QuotaCriticalPercent;
             ep.AiQuotaView.InvalidateVisual();
         }
     }
@@ -1142,16 +1305,19 @@ public partial class IslandWindow : Window
                 islandCanvas.InvalidateVisual();
             }
 
-            // 首次触及 90% 额度红线时在收起态弹出一次 3.5 秒灵动瞬态提示
+            // 首次触及自定义 AI 额度告警阈值时在收起态弹出一次 3.5 秒灵动瞬态提示
             if (!_expanded)
             {
+                int warnPct = _settings.QuotaWarningPercent;
+                int critPct = _settings.QuotaCriticalPercent;
+                double resetBelow = Math.Max(0.0, critPct - 5.0);
                 foreach (var snap in snaps)
                 {
                     foreach (var w in snap.Windows)
                     {
                         double? used = w.ComputeUsedPercent(snap.Config.TargetAmount);
                         string key = $"{snap.Config.Id}|{w.Key}";
-                        if (used is >= 90.0)
+                        if (used is { } u && w.ComputeSeverity(snap.Config.TargetAmount, warnPct, critPct) == QuotaSeverity.Critical)
                         {
                             if (_alertedQuotaKeys.Add(key))
                             {
@@ -1159,14 +1325,14 @@ public partial class IslandWindow : Window
                                 {
                                     Kind = "quota",
                                     Label = $"{I18n.TryUi(snap.Config.EffectiveName)} {I18n.T(w.Title)}",
-                                    Value = Math.Clamp(used.Value / 100.0, 0.05, 1.0),
-                                    RightText = $"{used.Value:0}%",
+                                    Value = Math.Clamp(u / 100.0, 0.05, 1.0),
+                                    RightText = $"{u:0}%",
                                     RequiredWidth = 264,
                                     Until = DateTime.Now.AddSeconds(3.5),
                                 });
                             }
                         }
-                        else if (used is < 85.0)
+                        else if (used is { } u2 && u2 < resetBelow)
                         {
                             _alertedQuotaKeys.Remove(key);
                         }
@@ -1256,15 +1422,28 @@ public partial class IslandWindow : Window
         };
         rect = KeepOutOfTaskbar(rect, topPad);
 
-        // 顶部收起态自动避让前景窗口右上角控制按钮（关闭/最大化/最小化）
-        if (!_expanded && !_indicatorMode && _settings.Edge == "top" && _settings.AvoidWindowButtons && _lastFgNearTop)
+        // 顶部收起态智能避让：优先避让贴顶浏览器/WPS 标签栏与窗口控制按钮，其次保留通用右上角按钮避让
+        if (!_expanded && !_indicatorMode && _settings.Edge == "top")
         {
             var work = _screenDip?.Work ?? new Rect(ox, oy, sw, sh);
-            var avoid = Island.Core.Monitoring.WindowPolicy.ComputeButtonAvoidOffset(
-                rect.X, rect.Width, rect.Y, rect.Height,
-                work.Left, work.Right, _lastFgRightDip, _lastFgTopDip, true);
-            if (Math.Abs(avoid.OffsetX) > 0.5 || Math.Abs(avoid.OffsetY) > 0.5)
-                rect = RenderKit.SafeRect(rect.X + avoid.OffsetX, rect.Y + avoid.OffsetY, rect.Width, rect.Height);
+            if (_settings.AvoidBrowserTabs && _lastFgBrowserNearTop)
+            {
+                var topAvoid = Island.Core.Monitoring.WindowPolicy.ComputeTopBarAvoidOffset(
+                    _lastFgProcessName,
+                    rect.X, rect.Width, rect.Y, rect.Height,
+                    work.Left, work.Right,
+                    _lastFgLeftDip, _lastFgRightDip, _lastFgTopDip, true);
+                if (topAvoid.Shifted && (Math.Abs(topAvoid.OffsetX) > 0.5 || Math.Abs(topAvoid.OffsetY) > 0.5))
+                    rect = RenderKit.SafeRect(rect.X + topAvoid.OffsetX, rect.Y + topAvoid.OffsetY, rect.Width, rect.Height);
+            }
+            else if (_settings.AvoidWindowButtons && _lastFgNearTop)
+            {
+                var avoid = Island.Core.Monitoring.WindowPolicy.ComputeButtonAvoidOffset(
+                    rect.X, rect.Width, rect.Y, rect.Height,
+                    work.Left, work.Right, _lastFgRightDip, _lastFgTopDip, true);
+                if (Math.Abs(avoid.OffsetX) > 0.5 || Math.Abs(avoid.OffsetY) > 0.5)
+                    rect = RenderKit.SafeRect(rect.X + avoid.OffsetX, rect.Y + avoid.OffsetY, rect.Width, rect.Height);
+            }
         }
         return rect;
     }
@@ -1513,16 +1692,35 @@ public partial class IslandWindow : Window
             _keepOpenUntilHover = false;   // 鼠标已移进岛体：恢复正常的悬停规则
             if (!_expanded && !_lockedClosed)
             {
+                bool timerDoneShowing = islandCanvas.Activity is { Kind: "timer_done" } tdAct && DateTime.Now < tdAct.Until;
+                if (timerDoneShowing)
+                {
+                    var localPt = new Point(cursor.X - _winLeftDip, cursor.Y - _winTopDip);
+                    if (islandCanvas.TimerAckRect.Contains(localPt) || islandCanvas.TimerRestartRect.Contains(localPt))
+                    {
+                        _pointerEnterSince = DateTime.MinValue;
+                        return;
+                    }
+                }
                 if (_pointerEnterSince == DateTime.MinValue)
                     _pointerEnterSince = DateTime.Now;   // 先记录进入时刻，下一轮再比较（修复永不触发 bug）
                 else if ((DateTime.Now - _pointerEnterSince).TotalMilliseconds >= HoverOpenMs)
                 {
-                    var pageId = MotionCoupling.PickExpandedPage(
-                        islandCanvas.CompactView, cursor.X - _bodyRect.X, _bodyRect.Width);
-                    if (islandCanvas.CompactView is "media" or "devices" or "clipboard"
-                        || (islandCanvas.CompactView == "combo" && pageId == "devices"))
+                    if (timerDoneShowing)
                     {
-                        SelectActivePage(PageIndexFromName(pageId));
+                        var ep = EnsureExpandedPanel();
+                        SelectActivePage(ExpandedPanel.MonitorPageIndex);
+                        ep.Monitor.EnterCalendarView();
+                    }
+                    else
+                    {
+                        var pageId = MotionCoupling.PickExpandedPage(
+                            islandCanvas.CompactView, cursor.X - _bodyRect.X, _bodyRect.Width);
+                        if (islandCanvas.CompactView is "media" or "devices" or "clipboard"
+                            || (islandCanvas.CompactView == "combo" && pageId == "devices"))
+                        {
+                            SelectActivePage(PageIndexFromName(pageId));
+                        }
                     }
                     SetExpanded(true);
                 }
@@ -1674,7 +1872,7 @@ public partial class IslandWindow : Window
             if (d.Kind == "battery") continue;
             var level = _peripheralAlerts.Evaluate(
                 d.HistoryKey, d.Percent, d.Charging || d.PluggedIn,
-                threshold: _settings.BatteryAlertThreshold,
+                threshold: _settings.PeripheralLowBatteryPercent,
                 tiered: _settings.BatteryAlertTiered);
             if (level == PeripheralAlertLevel.None) continue;
 
@@ -1923,6 +2121,9 @@ public partial class IslandWindow : Window
     private readonly Services.NotificationListenerService _notifications = new();
     private Services.SelectionTranslateService? _translator;
     private bool _lastFgNearTop;
+    private bool _lastFgBrowserNearTop;
+    private string _lastFgProcessName = "";
+    private double _lastFgLeftDip;
     private double _lastFgRightDip;
     private double _lastFgTopDip;
     private bool _lastAvoidActive;
@@ -2336,9 +2537,11 @@ public partial class IslandWindow : Window
             _translator?.SetEnabled(_settings.TranslateEnabled);
             if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
             if (_indicatorMode) SetIndicator(false);
-            if (_lastFgNearTop || _lastAvoidActive)
+            if (_lastFgNearTop || _lastFgBrowserNearTop || _lastAvoidActive)
             {
                 _lastFgNearTop = false;
+                _lastFgBrowserNearTop = false;
+                _lastFgProcessName = "";
                 _lastAvoidActive = false;
                 PositionOnEdge();
             }
@@ -2364,10 +2567,12 @@ public partial class IslandWindow : Window
         }
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
 
-        // 更新前景贴顶窗口右上角按钮区（排除自身进程、工具窗、跨屏窗口及未贴右缘的普通浮窗，避免居中胶囊漂移）
+        // 更新前景贴顶窗口（通用右上角按钮区 + 浏览器/WPS 顶部标签栏避让），零新增轮询定时器
         bool nearTop = false;
-        double fgRightDip = 0, fgTopDip = 0;
-        if (_settings.Edge == "top" && _settings.AvoidWindowButtons && ctx.Handle != IntPtr.Zero
+        bool browserNearTop = false;
+        string fgProc = "";
+        double fgLeftDip = 0, fgRightDip = 0, fgTopDip = 0;
+        if (_settings.Edge == "top" && (_settings.AvoidWindowButtons || _settings.AvoidBrowserTabs) && ctx.Handle != IntPtr.Zero
             && ctx.Kind is ForegroundKind.Maximized or ForegroundKind.Other)
         {
             GetWindowThreadProcessId(ctx.Handle, out uint fgPid);
@@ -2377,11 +2582,14 @@ public partial class IslandWindow : Window
                 : (myHwnd != IntPtr.Zero ? MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero);
             uint style = (uint)GetWindowLongPtr(ctx.Handle, GWL_STYLE).ToInt64();
             uint exStyle = (uint)GetWindowLongPtr(ctx.Handle, GWL_EXSTYLE).ToInt64();
+            bool notToolWin = (exStyle & WS_EX_TOOLWINDOW) == 0;
             bool hasCaptionButtons = (style & WS_CAPTION) == WS_CAPTION
                 && (style & WS_SYSMENU) != 0
-                && (exStyle & WS_EX_TOOLWINDOW) == 0;
+                && notToolWin;
+            bool isBrowserOrWps = _settings.AvoidBrowserTabs && notToolWin
+                && Island.Core.Monitoring.WindowPolicy.IsBrowserOrWpsProcess(ctx.ProcessName);
             bool sameMonitor = myMon == IntPtr.Zero || MonitorFromWindow(ctx.Handle, MONITOR_DEFAULTTONEAREST) == myMon;
-            if (fgPid != (uint)Environment.ProcessId && hasCaptionButtons && sameMonitor)
+            if (fgPid != (uint)Environment.ProcessId && (hasCaptionButtons || isBrowserOrWps) && sameMonitor)
             {
                 bool gotBounds = DwmGetWindowAttribute(ctx.Handle, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT fr,
                     System.Runtime.InteropServices.Marshal.SizeOf<RECT>()) == 0
@@ -2390,17 +2598,32 @@ public partial class IslandWindow : Window
                 {
                     double scale = Math.Max(0.5, DpiScale);
                     var work = _screenDip?.Work ?? new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+                    fgLeftDip = fr.Left / scale;
                     fgTopDip = fr.Top / scale;
                     fgRightDip = fr.Right / scale;
                     double fgWidthDip = (fr.Right - fr.Left) / scale;
-                    nearTop = Island.Core.Monitoring.WindowPolicy.IsButtonAvoidCandidate(
-                        ctx.Kind == ForegroundKind.Maximized, fgTopDip, fgRightDip, fgWidthDip, work.Top, work.Right);
+                    if (hasCaptionButtons && _settings.AvoidWindowButtons)
+                    {
+                        nearTop = Island.Core.Monitoring.WindowPolicy.IsButtonAvoidCandidate(
+                            ctx.Kind == ForegroundKind.Maximized, fgTopDip, fgRightDip, fgWidthDip, work.Top, work.Right);
+                    }
+                    if (isBrowserOrWps && fgWidthDip > 200 && fgTopDip <= work.Top + 18)
+                    {
+                        browserNearTop = true;
+                        fgProc = ctx.ProcessName;
+                    }
                 }
             }
         }
+        bool anyAvoid = nearTop || browserNearTop;
         bool avoidChanged = nearTop != _lastFgNearTop
-            || (nearTop && (Math.Abs(fgRightDip - _lastFgRightDip) > 4 || Math.Abs(fgTopDip - _lastFgTopDip) > 4));
+            || browserNearTop != _lastFgBrowserNearTop
+            || (browserNearTop && !string.Equals(fgProc, _lastFgProcessName, StringComparison.OrdinalIgnoreCase))
+            || (anyAvoid && (Math.Abs(fgLeftDip - _lastFgLeftDip) > 4 || Math.Abs(fgRightDip - _lastFgRightDip) > 4 || Math.Abs(fgTopDip - _lastFgTopDip) > 4));
         _lastFgNearTop = nearTop;
+        _lastFgBrowserNearTop = browserNearTop;
+        _lastFgProcessName = fgProc;
+        _lastFgLeftDip = fgLeftDip;
         _lastFgRightDip = fgRightDip;
         _lastFgTopDip = fgTopDip;
 
@@ -2416,7 +2639,7 @@ public partial class IslandWindow : Window
         }
         if (((avoidChanged && !_indicatorMode) || taskbarSlotMoved) && !_expanded && !_dockMoving)
         {
-            _lastAvoidActive = nearTop;
+            _lastAvoidActive = anyAvoid;
             PositionOnEdge();
         }
         else if (_lastAvoidActive && !nearTop && !_expanded && !_dockMoving)
@@ -2466,12 +2689,14 @@ public partial class IslandWindow : Window
         var view = islandCanvas.CompactView;
         var fix = CollapsedSize(view);
         double direct = islandCanvas.MeasureCompactWidth(view);
-        double minW = view == "pet" ? 72 : 104;
+        double cdW = islandCanvas.MeasureCountdownBadgeWidth();
+        double maxW = fix.Width + cdW;
+        double minW = (view == "pet" ? 72 : 104) + cdW;
         double w = direct > 0
-            ? Math.Clamp(direct, minW, fix.Width)
+            ? Math.Clamp(direct, minW, maxW)
             : islandCanvas.HasMeasuredCompact
-                ? Math.Clamp(islandCanvas.CompactContentWidth, minW, fix.Width)
-                : fix.Width;
+                ? Math.Clamp(islandCanvas.CompactContentWidth, minW, maxW)
+                : maxW;
         if (islandCanvas.Activity is { } act && DateTime.Now < act.Until)
             return (Math.Max(w, act.RequiredWidth), Math.Max(fix.Height, 38));
         return (w, fix.Height);
@@ -3245,12 +3470,27 @@ public partial class IslandWindow : Window
         if (_dockMoving) CompleteDockMove();
         else if (_dragging || _dockMoveCandidate)
         {
+            bool wasTimerDone = !_expanded && islandCanvas.Activity is { Kind: "timer_done" } tdAct && DateTime.Now < tdAct.Until;
+            var hitPt = wasTimerDone ? e.GetPosition(islandCanvas) : default;
             bool clickOpen = !_expanded && !_expandedDockDrag
                 && _settings.ExpandMode == "never"
                 && (Keyboard.Modifiers & ModifierKeys.Alt) == 0;
             ResetMouseGesture();
             _squash.To(1, 240, 0.6);
             WakeAnimation();
+            if (wasTimerDone)
+            {
+                if (islandCanvas.TimerAckRect.Contains(hitPt))
+                {
+                    AcknowledgeCountdown();
+                    return;
+                }
+                if (islandCanvas.TimerRestartRect.Contains(hitPt))
+                {
+                    RestartCountdownLast();
+                    return;
+                }
+            }
             if (clickOpen)
             {
                 SetExpanded(true);
@@ -3303,7 +3543,7 @@ public partial class IslandWindow : Window
         if (e.Key == Key.Escape)
         {
             if (_expandedPanel is { CurrentPageIndex: ExpandedPanel.MonitorPageIndex } epEsc
-                && epEsc.Monitor.ExitTrafficDetail())
+                && epEsc.Monitor.ExitAnyDetail())
             {
                 e.Handled = true;
                 return;
@@ -3346,7 +3586,7 @@ public partial class IslandWindow : Window
     {
         if (e.ChangedButton == MouseButton.XButton1 && _expanded
             && _expandedPanel is { CurrentPageIndex: ExpandedPanel.MonitorPageIndex } ep
-            && ep.Monitor.ExitTrafficDetail())
+            && ep.Monitor.ExitAnyDetail())
         {
             e.Handled = true;
         }

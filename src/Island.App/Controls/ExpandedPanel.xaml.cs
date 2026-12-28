@@ -170,6 +170,8 @@ public partial class ExpandedPanel : UserControl
 
         _clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _clock.Tick += (_, _) => TickClock();
+        clockText.Cursor = Cursors.Hand;
+        clockText.MouseLeftButtonUp += OnClockTextClick;
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible)
@@ -215,6 +217,8 @@ public partial class ExpandedPanel : UserControl
     public void ApplyLanguage()
     {
         FluentChrome.LocalizeTree(this);
+        clockText.ToolTip = Island.Core.Monitoring.I18n.T("月历与倒计时");
+        TickClock();
         if (DataContext is PanelData pd)
         {
             pd.UpdateClipboard(force: true);
@@ -235,7 +239,31 @@ public partial class ExpandedPanel : UserControl
         }
     }
 
-    private void TickClock() => clockText.Text = DateTime.Now.ToString("HH:mm");
+    private void TickClock()
+    {
+        string nowStr = DateTime.Now.ToString("HH:mm");
+        var cd = monitorPage.Countdown;
+        clockText.Text = cd.IsActive
+            ? $"{nowStr} · ⏱ {cd.FormattedRemaining}"
+            : nowStr;
+    }
+
+    public void RefreshClockDisplay() => TickClock();
+
+    private void OnClockTextClick(object sender, MouseButtonEventArgs e)
+    {
+        if (CurrentPageIndex == MonitorPageIndex && monitorPage.IsCalendarViewOpen)
+        {
+            monitorPage.ExitCalendarView();
+        }
+        else
+        {
+            SelectPage(MonitorPageIndex);
+            PageSelected?.Invoke(MonitorPageIndex);
+            monitorPage.EnterCalendarView();
+        }
+        e.Handled = true;
+    }
 
     public void StopTimers()
     {
@@ -256,7 +284,7 @@ public partial class ExpandedPanel : UserControl
         DependencyObject? cur = e.OriginalSource as DependencyObject;
         while (cur is not null && !ReferenceEquals(cur, sender))
         {
-            if (cur is ButtonBase || ReferenceEquals(cur, tabRailBorder))
+            if (cur is ButtonBase || ReferenceEquals(cur, tabRailBorder) || ReferenceEquals(cur, clockText))
                 return;
             cur = cur is Visual or System.Windows.Media.Media3D.Visual3D
                 ? VisualTreeHelper.GetParent(cur)

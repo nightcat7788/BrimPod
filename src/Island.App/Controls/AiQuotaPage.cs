@@ -25,6 +25,8 @@ public sealed class AiQuotaPage : DpiAwareElement
 
     public Palette? Palette { get; set; }
     public bool ShowRemaining { get; set; }
+    public int WarningPercent { get; set; } = 70;
+    public int CriticalPercent { get; set; } = 90;
     public IReadOnlyList<QuotaColumnSnapshot> Snapshots { get; set; } = Array.Empty<QuotaColumnSnapshot>();
 
     public event Action? RefreshRequested;
@@ -387,8 +389,13 @@ public sealed class AiQuotaPage : DpiAwareElement
             {
                 var w = snap.Windows[i];
                 double? dispPct = w.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-                double? usedPct = w.ComputeUsedPercent(snap.Config.TargetAmount);
-                var rawBarColor = usedPct is { } u ? RenderKit.LevelColor(u, rawBrand, pal) : rawBrand;
+                var sev = w.ComputeSeverity(snap.Config.TargetAmount, WarningPercent, CriticalPercent);
+                var rawBarColor = sev switch
+                {
+                    QuotaSeverity.Critical => pal.Up,
+                    QuotaSeverity.Warning => pal.Warning,
+                    _ => rawBrand,
+                };
                 var barColor = ReadableColor(rawBarColor, pal);
 
                 // 标题（左）+ 主数值/百分比（右）
