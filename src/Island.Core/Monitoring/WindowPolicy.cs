@@ -3,19 +3,42 @@ namespace Island.Core.Monitoring;
 /// <summary>避让窗口右上角控制按钮的计算结果（DIP）。</summary>
 public readonly record struct ButtonAvoidResult(double OffsetX, double OffsetY);
 
+/// <summary>顶部胶囊智能避让浏览器/WPS 标签栏及窗口按钮的命中类别。</summary>
+public enum BrowserTabAvoidKind
+{
+    None = 0,
+    WindowButtons = 1,
+    ChromiumBrowser = 2,
+    FirefoxBrowser = 3,
+    WpsOffice = 4,
+}
+
+/// <summary>顶部胶囊避让浏览器/WPS 标签栏的计算结果（DIP）。</summary>
+public readonly record struct TopBarAvoidResult(
+    double OffsetX,
+    double OffsetY,
+    BrowserTabAvoidKind Kind,
+    bool Shifted)
+{
+    public static TopBarAvoidResult None => default;
+}
+
 /// <summary>任务栏空隙停靠计算结果（DIP）。</summary>
 public readonly record struct TaskbarSlotResult(bool DockedInTaskbar, double Left, double Top, bool FallbackToWorkArea);
 
 /// <summary>
 /// 窗口策略纯函数（Windows / macOS 共用，零 UI 依赖，可直接单测）：
 /// 1. 全屏 / 最大化隐藏应用白名单匹配；
-/// 2. 顶部胶囊避让前景最大化/贴顶窗口右上角控制按钮；
+/// 2. 顶部胶囊避让前景最大化/贴顶窗口右上角控制按钮与浏览器/WPS 标签栏；
 /// 3. 底部任务栏左右空隙停靠与空间不足自动退回工作区。
 /// </summary>
 public static class WindowPolicy
 {
     /// <summary>窗口右上角控制按钮默认保留宽度（最小化 + 最大化 + 关闭 + 边缘留白）。</summary>
     public const double DefaultWindowButtonsWidth = 148.0;
+
+    /// <summary>浏览器/WPS 顶部标签栏默认高度（DIP）。</summary>
+    public const double DefaultTabBarHeight = 44.0;
 
     /// <summary>窗口隐藏和暂停划词翻译共用同一全屏判断，临时告警不改变它。</summary>
     public static bool HideForFullscreen(bool hideFullscreen, bool isDistracting, string? processName, string? whitelist)
@@ -107,6 +130,151 @@ public static class WindowPolicy
         // 左侧空间不足时，下移到标题栏下方并尽量靠右
         double shiftDownY = Math.Max(0, btnBottom + 4.0 - capsuleTop);
         return new ButtonAvoidResult(0, shiftDownY);
+    }
+
+    /// <summary>
+    /// 识别前台进程是否属于需要避让顶部标签栏的浏览器或 WPS 应用（兼容路径、.exe / .app 后缀与大小写）。
+    /// </summary>
+    public static BrowserTabAvoidKind ClassifyTopBarProcess(string? processName)
+    {
+        string token = NormalizeProcessToken(processName);
+        if (token.Length == 0) return BrowserTabAvoidKind.None;
+        if (token.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+            token = token[..^4].Trim();
+        if (token.Length == 0) return BrowserTabAvoidKind.None;
+
+        return token.ToLowerInvariant() switch
+        {
+            "chrome" or "google chrome" or "chromium" or "chrome_beta" or "chrome_canary"
+                or "msedge" or "microsoft edge" or "msedge_beta" or "msedge_dev"
+                or "brave" or "brave browser"
+                or "360se" or "360chrome" or "360chromex" or "360speed"
+                or "vivaldi" or "opera" or "arc" or "centbrowser" or "qqbrowser" or "sogouexplorer" or "quark"
+                => BrowserTabAvoidKind.ChromiumBrowser,
+            "firefox" or "firefox developer edition" or "librewolf" or "zen"
+                => BrowserTabAvoidKind.FirefoxBrowser,
+            "wps" or "et" or "wpp" or "wpsoffice" or "wpspdf"
+                => BrowserTabAvoidKind.WpsOffice,
+            _ => BrowserTabAvoidKind.None,
+        };
+    }
+
+    /// <summary>判断进程名是否属于支持顶部标签栏避让的浏览器或 WPS Office。</summary>
+    public static bool IsBrowserOrWpsProcess(string? processName)
+        => ClassifyTopBarProcess(processName) != BrowserTabAvoidKind.None;
+
+    /// <summary>
+    /// 顶部收起态胶囊智能避让贴顶浏览器（Chrome/Edge/Brave/Firefox/360）或 WPS 顶栏标签区与窗口控制按钮。
+    /// 窗口未贴顶、非命中应用或胶囊未与顶栏重叠时返回 <see cref="TopBarAvoidResult.None"/>（0, 0）。
+    /// 若重叠：优先水平挪到最近的安全空白区间（标签区与右上角按钮之间，或半屏窗口外空白侧）；
+    /// 若横向无足够安全空间，则向下避开标签栏高度。
+    /// <paramref name="tabStripRight"/> 为可选的屏幕 DIP X 坐标（标签区/新建按钮右缘）；
+    /// 未提供时按窗口宽度的保守比例估算默认标签区范围。
+    /// </summary>
+    public static TopBarAvoidResult ComputeTopBarAvoidOffset(
+        string? processName,
+        double capsuleLeft,
+        double capsuleWidth,
+        double capsuleTop,
+        double capsuleHeight,
+        double workLeft,
+        double workRight,
+        double windowLeft,
+        double windowRight,
+        double windowTop,
+        bool windowNearTop,
+        double? tabStripRight = null,
+        double tabBarHeight = DefaultTabBarHeight,
+        double buttonsWidth = DefaultWindowButtonsWidth,
+        double margin = 6.0)
+    {
+        if (!windowNearTop)
+            return TopBarAvoidResult.None;
+        if (!double.IsFinite(capsuleLeft) || !double.IsFinite(capsuleWidth)
+            || !double.IsFinite(capsuleTop) || !double.IsFinite(capsuleHeight)
+            || !double.IsFinite(workLeft) || !double.IsFinite(workRight)
+            || !double.IsFinite(windowLeft) || !double.IsFinite(windowRight)
+            || !double.IsFinite(windowTop) || !double.IsFinite(tabBarHeight)
+            || !double.IsFinite(buttonsWidth) || !double.IsFinite(margin))
+            return TopBarAvoidResult.None;
+
+        double windowWidth = windowRight - windowLeft;
+        if (capsuleWidth <= 0 || capsuleHeight <= 0 || workRight <= workLeft || windowWidth <= 200)
+            return TopBarAvoidResult.None;
+
+        BrowserTabAvoidKind processKind = ClassifyTopBarProcess(processName);
+        if (processKind == BrowserTabAvoidKind.None)
+            return TopBarAvoidResult.None;
+
+        double safeMargin = Math.Max(0.0, margin);
+        double barHeight = Math.Max(28.0, tabBarHeight);
+        double barTop = windowTop;
+        double barBottom = windowTop + barHeight;
+
+        double capRight = capsuleLeft + capsuleWidth;
+        double capBottom = capsuleTop + capsuleHeight;
+
+        // 纵向未与顶栏重叠则无需避让
+        if (capBottom <= barTop || capsuleTop >= barBottom)
+            return TopBarAvoidResult.None;
+
+        double safeBtnWidth = buttonsWidth > 0 ? Math.Max(48.0, buttonsWidth) : 0.0;
+        double btnLeft = Math.Max(windowLeft, windowRight - safeBtnWidth);
+        bool hasButtons = safeBtnWidth > 0 && btnLeft < windowRight;
+
+        double effectiveTabRight;
+        if (tabStripRight.HasValue && double.IsFinite(tabStripRight.Value))
+        {
+            effectiveTabRight = Math.Clamp(tabStripRight.Value, windowLeft, btnLeft);
+        }
+        else
+        {
+            double defaultTabWidth = Math.Min(windowWidth * 0.62, 1120.0);
+            effectiveTabRight = Math.Min(btnLeft, windowLeft + defaultTabWidth);
+        }
+
+        bool hasTabs = effectiveTabRight > windowLeft;
+        bool overlapTabs = hasTabs && capRight > windowLeft - safeMargin && capsuleLeft < effectiveTabRight + safeMargin;
+        bool overlapButtons = hasButtons && capRight > btnLeft - safeMargin && capsuleLeft < windowRight + safeMargin;
+
+        if (!overlapTabs && !overlapButtons)
+            return TopBarAvoidResult.None;
+
+        BrowserTabAvoidKind hitKind = overlapTabs ? processKind : BrowserTabAvoidKind.WindowButtons;
+
+        // 从工作区 [workLeft + margin, workRight - margin] 中扣除标签区与按钮区，得到最多 3 段安全水平候选区间
+        double safeMinX = workLeft + safeMargin;
+        double safeMaxX = workRight - safeMargin;
+
+        double bestShiftX = double.NaN;
+        double bestAbsShift = double.PositiveInfinity;
+
+        ConsiderSafeInterval(safeMinX, Math.Min(safeMaxX, windowLeft - safeMargin));
+        ConsiderSafeInterval(
+            Math.Max(safeMinX, hasTabs ? effectiveTabRight + safeMargin : windowLeft),
+            Math.Min(safeMaxX, hasButtons ? btnLeft - safeMargin : windowRight));
+        ConsiderSafeInterval(Math.Max(safeMinX, windowRight + safeMargin), safeMaxX);
+
+        if (double.IsFinite(bestShiftX))
+            return new TopBarAvoidResult(bestShiftX, 0, hitKind, Shifted: true);
+
+        // 水平无足够安全空白区时，向下避开标签栏高度
+        double shiftDownY = Math.Max(0.0, barBottom + 4.0 - capsuleTop);
+        return new TopBarAvoidResult(0, shiftDownY, hitKind, Shifted: shiftDownY > 0);
+
+        void ConsiderSafeInterval(double segLeft, double segRight)
+        {
+            if (segRight - segLeft < capsuleWidth)
+                return;
+            double targetLeft = Math.Clamp(capsuleLeft, segLeft, segRight - capsuleWidth);
+            double shift = targetLeft - capsuleLeft;
+            double absShift = Math.Abs(shift);
+            if (absShift < bestAbsShift)
+            {
+                bestAbsShift = absShift;
+                bestShiftX = shift;
+            }
+        }
     }
 
     /// <summary>
