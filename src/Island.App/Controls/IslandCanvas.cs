@@ -111,6 +111,38 @@ public sealed class IslandCanvas : DpiAwareElement
     private readonly PetFace _pet = new();
     public PetFace Pet => _pet;
 
+    /// <summary>伙伴互动引擎不可变快照（由宿主同步注入，热路径零分配）。</summary>
+    public PetStateSnapshot PetState { get; set; }
+    /// <summary>是否允许在收起态小形象下方显示 1.5s 轻语情绪气泡。</summary>
+    public bool PetBubbleEnabled { get; set; } = true;
+
+    /// <summary>情绪气泡激活时胶囊下方/上方所需净空高度（空闲严格返回 0）。</summary>
+    public const double PetBubbleClearanceH = 28.0;
+
+    /// <summary>当前是否应显示收起态情绪气泡（严格避让全屏隐藏、非 pet 视图、倒计时完成横幅与 IME/活动浮条）。</summary>
+    public bool ShouldShowPetBubble
+    {
+        get
+        {
+            if (IsExpanded || IsIndicator || !PetBubbleEnabled) return false;
+            if (!string.Equals(CompactView, "pet", StringComparison.Ordinal)) return false;
+            if (Countdown.IsFinished) return false;
+            if (Activity is { } act && DateTime.Now < act.Until) return false;
+            var b = PetState.Bubble;
+            return b.Active && !string.IsNullOrWhiteSpace(b.Text);
+        }
+    }
+
+    /// <summary>测算收起态情绪气泡宽度（不显示时严格返回 0，零占位）。</summary>
+    public double MeasurePetBubbleWidth()
+    {
+        if (!ShouldShowPetBubble) return 0;
+        var pal = Palette ?? Palette.Dark;
+        string txt = I18n.T(PetState.Bubble.Text);
+        var ft = Trimmed(txt, 10.0, pal.Text, 160, true, Ppd);
+        return Math.Clamp(Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 20, 48, 178);
+    }
+
     // ---- 资源色与浅色主题 WCAG 对比度校正（与 macOS 版一致） ----
     private static readonly Color CpuC = Color.FromRgb(0x2E, 0x9B, 0xFF);
     private static readonly Color MemC = Color.FromRgb(0x4F, 0xE3, 0xD7);
@@ -291,9 +323,55 @@ public sealed class IslandCanvas : DpiAwareElement
         TimerAckRect = Rect.Empty;
         TimerRestartRect = Rect.Empty;
         if (Activity is { } act && DateTime.Now < act.Until)
+        {
             DrawActivity(dc, pal, r, contentCy, act);
+        }
         else
+        {
             DrawCompact(dc, pal, r, contentCy);
+            if (ShouldShowPetBubble)
+                DrawCollapsedPetBubble(dc, pal, r);
+        }
+    }
+
+    private void DrawCollapsedPetBubble(DrawingContext dc, Palette pal, Rect bodyRect)
+    {
+        var bubble = PetState.Bubble;
+        if (!bubble.Active || string.IsNullOrWhiteSpace(bubble.Text)) return;
+
+        double alpha = Math.Clamp(bubble.RemainingSeconds / 0.25, 0.0, 1.0);
+        if (alpha <= 0.02) return;
+
+        double ppd = Ppd;
+        string translated = I18n.T(bubble.Text);
+        var txtCol = Color.FromArgb((byte)(255 * alpha), pal.Text.R, pal.Text.G, pal.Text.B);
+        var ft = Trimmed(translated, 10.0, txtCol, 158, true, ppd);
+        double bw = Math.Clamp(Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 18, 46, 176);
+        const double bh = 20.0;
+        const double gap = 5.0;
+
+        double bx = bodyRect.X + (bodyRect.Width - bw) * 0.5;
+        if (ActualWidth > bw + 4)
+            bx = Math.Clamp(bx, 2.0, ActualWidth - bw - 2.0);
+        double by = Edge == "bottom"
+            ? bodyRect.Top - gap - bh
+            : bodyRect.Bottom + gap;
+        if (ActualHeight > bh + 4)
+            by = Math.Clamp(by, 2.0, ActualHeight - bh - 2.0);
+
+        var rect = RenderKit.SafeRect(bx, by, bw, bh);
+        double rad = pal.SquareCorners ? 3 : bh * 0.5;
+
+        if (!pal.SquareCorners)
+        {
+            dc.DrawRoundedRectangle(Faint(Colors.Black, 0.22 * alpha), null,
+                RenderKit.SafeRect(rect.X, rect.Y + 1.2, rect.Width, rect.Height), rad, rad);
+        }
+        dc.DrawRoundedRectangle(Faint(pal.Surface, 0.94 * alpha),
+            PenOf(pal.Accent, 0.85, 0.52 * alpha), rect, rad, rad);
+        dc.DrawText(ft, new Point(
+            rect.X + (rect.Width - ft.WidthIncludingTrailingWhitespace) * 0.5,
+            rect.Y + (rect.Height - ft.Height) * 0.5 - 0.3));
     }
 
     // 贴顶刘海几何缓存：同一 BodyRect/圆角参数下零 StreamGeometry 分配（pet 30fps / combo 1Hz 热路径）
@@ -544,7 +622,12 @@ public sealed class IslandCanvas : DpiAwareElement
             case "pet":
                 _pet.SurfaceColor = pal.Surface;
                 _pet.AccentColor = pal.Accent;
-                // 按胶囊高度自适应缩放小形象（30–32px 精致迷你胶囊对应 ~0.68–0.72 比例，避免猫耳/天线顶边裁切）
+                _pet.CompanionMood = string.IsNullOrEmpty(PetState.EffectiveMood) ? null : PetState.EffectiveMood;
+                _pet.EffectiveAccessory = string.IsNullOrEmpty(PetState.EffectiveAccessory) ? "none" : PetState.EffectiveAccessory;
+                _pet.PurrIntensity = PetState.PurrIntensity;
+                _pet.CelebrateIntensity = PetState.CelebrateIntensity;
+                _pet.PeekIntensity = PetState.PeekIntensity;
+                // 按胶囊高度自适应缩放小形象（30–32px 精致迷你胶囊对应 ~0.68–0.72 比例，避免猫耳/天线/配饰顶边裁切）
                 double petScale = Math.Clamp(contentRect.Height / 44.0, 0.64, 0.82);
                 double petCy = cy + (DecorNotch && Edge == "top" ? 1.2 : 0.6);
                 _pet.Draw(dc, cx, petCy, petScale, 1, LookPoint, PointerNear);

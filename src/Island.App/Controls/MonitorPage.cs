@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using Island.App.Animation;
 using Island.App.Services;
 using Island.App.Themes;
 using Island.Core.Monitoring;
@@ -38,11 +39,64 @@ public sealed class MonitorPage : DpiAwareElement
     public event Action? CountdownAcknowledgeRequested;
     public event Action? CountdownRestartLastRequested;
 
+    /// <summary>宠物伙伴状态与互动事件（与宿主共享 PetCompanionEngine）。</summary>
+    public PetStateSnapshot PetState { get; set; }
+    public string PetStyle { get; set; } = "classic";
+    public string PetColor { get; set; } = "vivid";
+    public string ConfiguredPetAccessory { get; set; } = "auto";
+    public bool PetDetached { get; set; }
+    public event Action<PetActionKind>? PetActionRequested;
+    public event Action<string>? PetAccessorySelected;
+    public event Action<string>? PetStyleSelected;
+    public event Action<string>? PetColorSelected;
+    public event Action<bool>? PetDetachedToggled;
+    public event Action? DetachPetDragRequested;
+
     /// <summary>当前是否处于「网络流量统计」二级子视图。</summary>
     public bool IsTrafficDetailOpen => _showTrafficDetail;
 
     /// <summary>当前是否处于「月历与倒计时」二级子视图。</summary>
     public bool IsCalendarViewOpen => _showCalendarView;
+
+    /// <summary>当前是否处于「宠物伙伴」二级子视图。</summary>
+    public bool IsPetViewOpen => _showPetView;
+
+    /// <summary>宠物伙伴子视图是否处于活跃预览动画中（供宿主驱动平滑渲染）。</summary>
+    public bool IsPetPreviewAnimating => _showPetView
+        && (_hoverPetStage || _previewPet.IsActiveAnimation(_petStageLook, _hoverPetStage) || PetState.Bubble.Active);
+
+    /// <summary>切入「宠物伙伴」二级子视图（复用监控页二级下钻，绝不新增第 7 页签）。</summary>
+    public void EnterPetView()
+    {
+        _showTrafficDetail = false;
+        _showCalendarView = false;
+        _showPetView = true;
+        _hoverPetBtn = null;
+        _hoverPetStage = false;
+        _petStageDragging = false;
+        _petStageDragTriggered = false;
+        _previewPet.Spread = 0;
+        _stageHoverPetDetector.Reset();
+        Cursor = Cursors.Arrow;
+        InvalidateVisual();
+    }
+
+    /// <summary>若当前位于「宠物伙伴」二级子视图则退回监控主视图并返回 true。</summary>
+    public bool ExitPetView()
+    {
+        if (!_showPetView) return false;
+        _showPetView = false;
+        _hoverPetBtn = null;
+        _hoverPetStage = false;
+        _petStageDragging = false;
+        _petStageDragTriggered = false;
+        _previewPet.Spread = 0;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        _stageHoverPetDetector.Reset();
+        Cursor = Cursors.Arrow;
+        InvalidateVisual();
+        return true;
+    }
 
     /// <summary>若当前位于流量统计二级子视图则退回监控主视图并返回 true。</summary>
     public bool ExitTrafficDetail()
@@ -65,6 +119,7 @@ public sealed class MonitorPage : DpiAwareElement
     public void EnterCalendarView()
     {
         _showTrafficDetail = false;
+        _showPetView = false;
         _showCalendarView = true;
         var today = DateTime.Today;
         if (_calYear <= 0 || _calMonth <= 0)
@@ -91,12 +146,13 @@ public sealed class MonitorPage : DpiAwareElement
         return true;
     }
 
-    /// <summary>退回任意当前打开的二级子视图（月历/倒计时或网络流量统计）。</summary>
-    public bool ExitAnyDetail() => ExitCalendarView() || ExitTrafficDetail();
+    /// <summary>退回任意当前打开的二级子视图（宠物伙伴 / 月历倒计时 / 网络流量统计）。</summary>
+    public bool ExitAnyDetail() => ExitPetView() || ExitCalendarView() || ExitTrafficDetail();
 
     // 交互热区与悬停态（主视图）
     private Rect _sortToggleRect;
     private Rect _calendarEntryRect;
+    private Rect _petEntryRect;
     private Rect _taskMgrRect;
     private Rect _procCardRect;
     private Rect _netSpeedEntryRect;
@@ -104,6 +160,7 @@ public sealed class MonitorPage : DpiAwareElement
     private readonly List<Rect> _procRowRects = new(6);
     private bool _hoverSort;
     private bool _hoverCalendarEntry;
+    private bool _hoverPetEntry;
     private bool _hoverTaskMgr;
     private bool _hoverProcCard;
     private bool _hoverNetSpeedEntry;
@@ -112,6 +169,46 @@ public sealed class MonitorPage : DpiAwareElement
     private readonly ProcessOrderFreezer _procFreezer = new();
     private MonitorSnapshot? _pausedSnapshot;
     private ThermalSnapshot? _pausedThermal;
+
+    // 宠物伙伴二级子视图状态与交互热区
+    private bool _showPetView;
+    private readonly PetFace _previewPet = new();
+    private readonly HoverPettingDetector _stageHoverPetDetector = new();
+    private Point _petStageLook;
+    private bool _hoverPetStage;
+    private string? _hoverPetBtn;
+    private Rect _petBackBtnRect;
+    private Rect _petDetachBtnRect;
+    private Rect _petStageRect;
+    private bool _petStageDragging;
+    private bool _petStageDragTriggered;
+    private Point _petStagePressPt;
+    private readonly Rect[] _petActionRects = new Rect[3];
+    private readonly Rect[] _petAccRects = new Rect[8];
+    private Rect _petStylePrevRect;
+    private Rect _petStyleNextRect;
+    private Rect _petColorPrevRect;
+    private Rect _petColorNextRect;
+
+    private static readonly (string Id, string Label)[] PetStyleItems =
+    {
+        ("classic", "经典双眼"), ("mono", "独眼"), ("cat", "猫咪"), ("robot", "机器人"),
+        ("pixel", "像素"), ("alien", "外星人"), ("ghost", "小幽灵"), ("frog", "小青蛙"),
+    };
+    private static readonly (string Id, string Label, Color Swatch)[] PetColorItems =
+    {
+        ("vivid", "多彩默认（款式专属）", Color.FromRgb(0x6E, 0xC8, 0xFF)),
+        ("accent", "跟随主题色", Color.FromRgb(0x0A, 0x84, 0xFF)),
+        ("sakura", "樱花粉", Color.FromRgb(0xFF, 0x7A, 0xB4)),
+        ("ice", "冰晶蓝", Color.FromRgb(0x56, 0xD4, 0xFF)),
+        ("mint", "薄荷绿", Color.FromRgb(0x52, 0xF0, 0xA4)),
+        ("amber", "琥珀金", Color.FromRgb(0xFF, 0xC2, 0x4E)),
+        ("violet", "霓虹紫", Color.FromRgb(0xBC, 0x8A, 0xFF)),
+        ("coral", "珊瑚橙", Color.FromRgb(0xFF, 0x8E, 0x68)),
+        ("white", "极简纯白", Color.FromRgb(0xF0, 0xF4, 0xFF)),
+    };
+    private static readonly string[] PetAccessoryOrder =
+        { "auto", "none", "sprout", "bow", "headphones", "sunglasses", "crown", "halo" };
 
     // 月历与倒计时二级子视图状态与交互热区
     private bool _showCalendarView;
@@ -289,6 +386,8 @@ public sealed class MonitorPage : DpiAwareElement
 
     private void EnterTrafficDetail()
     {
+        _showPetView = false;
+        _showCalendarView = false;
         _showTrafficDetail = true;
         _hoverNetSpeedEntry = false;
         _hoverTrafficBox = false;
@@ -328,10 +427,136 @@ public sealed class MonitorPage : DpiAwareElement
         catch { }
     }
 
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (!_showPetView) return;
+        var pt = e.GetPosition(this);
+        if (_petStageRect.Contains(pt))
+        {
+            _petStageDragging = true;
+            _petStageDragTriggered = false;
+            _petStagePressPt = pt;
+            _previewPet.Spread = 3.2;
+            CaptureMouse();
+            InvalidateVisual();
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (_petStageDragging)
+        {
+            _petStageDragging = false;
+            _previewPet.Spread = 0;
+            InvalidateVisual();
+        }
+    }
+
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
         var pt = e.GetPosition(this);
+        if (_showPetView)
+        {
+            bool wasDragTriggered = _petStageDragTriggered;
+            _petStageDragging = false;
+            _petStageDragTriggered = false;
+            _previewPet.Spread = 0;
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            if (wasDragTriggered)
+            {
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            if (_petBackBtnRect.Contains(pt))
+            {
+                ExitPetView();
+                e.Handled = true;
+                return;
+            }
+            if (_petDetachBtnRect.Contains(pt))
+            {
+                PetDetachedToggled?.Invoke(!PetDetached);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            if (_petStageRect.Contains(pt))
+            {
+                _previewPet.React("surprise");
+                PetActionRequested?.Invoke(PetActionKind.Poke);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            for (int i = 0; i < _petActionRects.Length; i++)
+            {
+                if (_petActionRects[i].Contains(pt))
+                {
+                    var kind = i switch
+                    {
+                        0 => PetActionKind.PetStroke,
+                        1 => PetActionKind.Feed,
+                        _ => PetActionKind.Play,
+                    };
+                    _previewPet.React(i switch { 0 => "purr", 1 => "feed", _ => "play" });
+                    PetActionRequested?.Invoke(kind);
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return;
+                }
+            }
+            int curLevel = Math.Max(1, PetState.Level);
+            for (int i = 0; i < _petAccRects.Length && i < PetAccessoryOrder.Length; i++)
+            {
+                if (_petAccRects[i].Contains(pt))
+                {
+                    string accId = PetAccessoryOrder[i];
+                    if (PetCompanionCatalog.IsAccessoryUnlocked(accId, curLevel))
+                    {
+                        ConfiguredPetAccessory = accId;
+                        _previewPet.React("play");
+                        PetAccessorySelected?.Invoke(accId);
+                        InvalidateVisual();
+                    }
+                    e.Handled = true;
+                    return;
+                }
+            }
+            if (_petStylePrevRect.Contains(pt) || _petStyleNextRect.Contains(pt))
+            {
+                int delta = _petStyleNextRect.Contains(pt) ? 1 : -1;
+                int idx = Array.FindIndex(PetStyleItems, it => string.Equals(it.Id, PetStyle, StringComparison.Ordinal));
+                if (idx < 0) idx = 0;
+                string next = PetStyleItems[(idx + delta + PetStyleItems.Length) % PetStyleItems.Length].Id;
+                PetStyle = next;
+                _previewPet.Style = next;
+                _previewPet.React("surprise");
+                PetStyleSelected?.Invoke(next);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            if (_petColorPrevRect.Contains(pt) || _petColorNextRect.Contains(pt))
+            {
+                int delta = _petColorNextRect.Contains(pt) ? 1 : -1;
+                int idx = Array.FindIndex(PetColorItems, it => string.Equals(it.Id, PetColor, StringComparison.Ordinal));
+                if (idx < 0) idx = 0;
+                string next = PetColorItems[(idx + delta + PetColorItems.Length) % PetColorItems.Length].Id;
+                PetColor = next;
+                _previewPet.ColorTheme = next;
+                _previewPet.React("surprise");
+                PetColorSelected?.Invoke(next);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            return;
+        }
         if (_showCalendarView)
         {
             if (_calBackBtnRect.Contains(pt))
@@ -495,6 +720,12 @@ public sealed class MonitorPage : DpiAwareElement
             e.Handled = true;
             return;
         }
+        if (_petEntryRect.Contains(pt))
+        {
+            EnterPetView();
+            e.Handled = true;
+            return;
+        }
         if (_trafficBoxRect.Contains(pt) || _netSpeedEntryRect.Contains(pt))
         {
             EnterTrafficDetail();
@@ -529,6 +760,96 @@ public sealed class MonitorPage : DpiAwareElement
     {
         base.OnMouseMove(e);
         var pt = e.GetPosition(this);
+        if (_showPetView)
+        {
+            if (_petStageDragging)
+            {
+                if (e.LeftButton != MouseButtonState.Pressed)
+                {
+                    _petStageDragging = false;
+                    _previewPet.Spread = 0;
+                    if (IsMouseCaptured) ReleaseMouseCapture();
+                    InvalidateVisual();
+                }
+                else if (!_petStageDragTriggered)
+                {
+                    double dx = pt.X - _petStagePressPt.X;
+                    double dy = pt.Y - _petStagePressPt.Y;
+                    double dist = Math.Sqrt(dx * dx + dy * dy);
+                    bool outside = !_petStageRect.Contains(pt);
+                    if (!PetDetached && DesktopPetPolicy.ShouldDetachFromSubView(dist, outside))
+                    {
+                        _petStageDragTriggered = true;
+                        _petStageDragging = false;
+                        _previewPet.Spread = 0;
+                        if (IsMouseCaptured) ReleaseMouseCapture();
+                        DetachPetDragRequested?.Invoke();
+                        InvalidateVisual();
+                        return;
+                    }
+                    double scx = _petStageRect.X + _petStageRect.Width * 0.5;
+                    double scy = _petStageRect.Y + _petStageRect.Height * 0.5;
+                    _petStageLook = new Point((pt.X - scx) * 1.15, (pt.Y - scy) * 1.15);
+                    InvalidateVisual();
+                    return;
+                }
+            }
+
+            string? btn = null;
+            bool inStage = _petStageRect.Contains(pt);
+            if (_petBackBtnRect.Contains(pt)) btn = "back";
+            else if (_petDetachBtnRect.Contains(pt)) btn = "detach";
+            else if (_petStylePrevRect.Contains(pt)) btn = "style_prev";
+            else if (_petStyleNextRect.Contains(pt)) btn = "style_next";
+            else if (_petColorPrevRect.Contains(pt)) btn = "color_prev";
+            else if (_petColorNextRect.Contains(pt)) btn = "color_next";
+            else
+            {
+                for (int i = 0; i < _petActionRects.Length; i++)
+                {
+                    if (_petActionRects[i].Contains(pt)) { btn = $"act{i}"; break; }
+                }
+                if (btn is null)
+                {
+                    int curLv = Math.Max(1, PetState.Level);
+                    for (int i = 0; i < _petAccRects.Length && i < PetAccessoryOrder.Length; i++)
+                    {
+                        if (_petAccRects[i].Contains(pt))
+                        {
+                            if (PetCompanionCatalog.IsAccessoryUnlocked(PetAccessoryOrder[i], curLv))
+                                btn = $"acc{i}";
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (inStage)
+            {
+                double cx = _petStageRect.X + _petStageRect.Width * 0.5;
+                double cy = _petStageRect.Y + _petStageRect.Height * 0.5;
+                _petStageLook = new Point((pt.X - cx) * 1.15, (pt.Y - cy) * 1.15);
+                if (_stageHoverPetDetector.RecordMove(pt.X, pt.Y, Environment.TickCount64 / 1000.0))
+                {
+                    _previewPet.React("purr");
+                    PetActionRequested?.Invoke(PetActionKind.PetStroke);
+                }
+            }
+            else if (_hoverPetStage)
+            {
+                _stageHoverPetDetector.Reset();
+                _petStageLook = new Point(0, 0);
+            }
+
+            Cursor = (btn is not null || inStage) ? Cursors.Hand : Cursors.Arrow;
+            if (btn != _hoverPetBtn || inStage != _hoverPetStage || inStage)
+            {
+                _hoverPetBtn = btn;
+                _hoverPetStage = inStage;
+                InvalidateVisual();
+            }
+            return;
+        }
         if (_showCalendarView)
         {
             string? btn = null;
@@ -600,6 +921,7 @@ public sealed class MonitorPage : DpiAwareElement
 
         bool hSort = _sortToggleRect.Contains(pt);
         bool hCal = _calendarEntryRect.Contains(pt);
+        bool hPet = _petEntryRect.Contains(pt);
         bool hTm = _taskMgrRect.Contains(pt);
         bool hCard = _procCardRect.Contains(pt);
         bool hNet = _netSpeedEntryRect.Contains(pt);
@@ -609,12 +931,13 @@ public sealed class MonitorPage : DpiAwareElement
         {
             if (_procRowRects[i].Contains(pt)) { hProc = i; break; }
         }
-        Cursor = (hSort || hCal || hTm || hNet || hTraffic) ? Cursors.Hand : Cursors.Arrow;
-        if (hSort != _hoverSort || hCal != _hoverCalendarEntry || hTm != _hoverTaskMgr || hProc != _hoverProcIdx
+        Cursor = (hSort || hCal || hPet || hTm || hNet || hTraffic) ? Cursors.Hand : Cursors.Arrow;
+        if (hSort != _hoverSort || hCal != _hoverCalendarEntry || hPet != _hoverPetEntry || hTm != _hoverTaskMgr || hProc != _hoverProcIdx
             || hCard != _hoverProcCard || hNet != _hoverNetSpeedEntry || hTraffic != _hoverTrafficBox)
         {
             _hoverSort = hSort;
             _hoverCalendarEntry = hCal;
+            _hoverPetEntry = hPet;
             _hoverTaskMgr = hTm;
             _hoverProcCard = hCard;
             _hoverNetSpeedEntry = hNet;
@@ -627,13 +950,16 @@ public sealed class MonitorPage : DpiAwareElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverSort || _hoverCalendarEntry || _hoverTaskMgr || _hoverProcIdx != -1 || _hoverProcCard
+        _stageHoverPetDetector.Reset();
+        if (_hoverSort || _hoverCalendarEntry || _hoverPetEntry || _hoverTaskMgr || _hoverProcIdx != -1 || _hoverProcCard
             || _hoverNetSpeedEntry || _hoverTrafficBox
             || _hoverDetailBtn is not null || _hoverDayIdx != -1 || _hoverAppIdx != -1 || _hoverAppCard
-            || _hoverCalBtn is not null || _hoverCalCellIdx != -1)
+            || _hoverCalBtn is not null || _hoverCalCellIdx != -1
+            || _hoverPetBtn is not null || _hoverPetStage)
         {
             _hoverSort = false;
             _hoverCalendarEntry = false;
+            _hoverPetEntry = false;
             _hoverTaskMgr = false;
             _hoverProcCard = false;
             _hoverNetSpeedEntry = false;
@@ -645,6 +971,9 @@ public sealed class MonitorPage : DpiAwareElement
             _hoverAppCard = false;
             _hoverCalBtn = null;
             _hoverCalCellIdx = -1;
+            _hoverPetBtn = null;
+            _hoverPetStage = false;
+            _petStageLook = new Point(0, 0);
             Cursor = Cursors.Arrow;
             InvalidateVisual();
         }
@@ -677,10 +1006,25 @@ public sealed class MonitorPage : DpiAwareElement
         }
         double ppd = Ppd;
 
+        if (_showPetView)
+        {
+            _sortToggleRect = Rect.Empty;
+            _calendarEntryRect = Rect.Empty;
+            _petEntryRect = Rect.Empty;
+            _taskMgrRect = Rect.Empty;
+            _procCardRect = Rect.Empty;
+            _netSpeedEntryRect = Rect.Empty;
+            _trafficBoxRect = Rect.Empty;
+            _procRowRects.Clear();
+            DrawPetCompanionView(dc, pal, W, H, ppd);
+            return;
+        }
+
         if (_showCalendarView)
         {
             _sortToggleRect = Rect.Empty;
             _calendarEntryRect = Rect.Empty;
+            _petEntryRect = Rect.Empty;
             _taskMgrRect = Rect.Empty;
             _procCardRect = Rect.Empty;
             _netSpeedEntryRect = Rect.Empty;
@@ -694,6 +1038,7 @@ public sealed class MonitorPage : DpiAwareElement
         {
             _sortToggleRect = Rect.Empty;
             _calendarEntryRect = Rect.Empty;
+            _petEntryRect = Rect.Empty;
             _taskMgrRect = Rect.Empty;
             _procCardRect = Rect.Empty;
             _netSpeedEntryRect = Rect.Empty;
@@ -704,6 +1049,11 @@ public sealed class MonitorPage : DpiAwareElement
             return;
         }
 
+        _petBackBtnRect = _petStageRect = Rect.Empty;
+        _petStylePrevRect = _petStyleNextRect = _petColorPrevRect = _petColorNextRect = Rect.Empty;
+        for (int i = 0; i < _petActionRects.Length; i++) _petActionRects[i] = Rect.Empty;
+        for (int i = 0; i < _petAccRects.Length; i++) _petAccRects[i] = Rect.Empty;
+
         _calBackBtnRect = Rect.Empty;
         _calPrevMonthRect = _calNextMonthRect = _calTodayBtnRect = Rect.Empty;
         _calMinusRect = _calCustomStartRect = _calPlusRect = Rect.Empty;
@@ -711,6 +1061,7 @@ public sealed class MonitorPage : DpiAwareElement
         for (int i = 0; i < _calPresetRects.Length; i++) _calPresetRects[i] = Rect.Empty;
         _calCellRects.Clear();
         _calendarEntryRect = Rect.Empty;
+        _petEntryRect = Rect.Empty;
 
         _backBtnRect = Rect.Empty;
         _rangeBtnRects[0] = _rangeBtnRects[1] = _rangeBtnRects[2] = Rect.Empty;
@@ -1303,32 +1654,6 @@ public sealed class MonitorPage : DpiAwareElement
         const double segW = 70, segH = 20;
         _sortToggleRect = RenderKit.SafeRect(card.Right - padX - segW, y, segW, segH);
 
-        // 标题与排序开关之间的紧凑「月历 / 倒计时」快捷入口胶囊（零顶栏膨胀）
-        double calPillAvail = _sortToggleRect.X - (x0 + 7 + titleFt.WidthIncludingTrailingWhitespace + 6) - 4;
-        if (calPillAvail >= 44)
-        {
-            string calTxt = Countdown.IsActive
-                ? $"⏱ {Countdown.FormattedRemaining}"
-                : (Countdown.IsFinished ? I18n.T("计时结束") : I18n.T("月历与倒计时"));
-            bool activeCd = Countdown.State != CountdownState.Idle;
-            Color calColor = Countdown.IsFinished ? pal.Warning : (activeCd || _hoverCalendarEntry ? pal.Accent : pal.TextDim);
-            var calFt = RenderKit.Trimmed(calTxt, 8.8, calColor, Math.Max(32, calPillAvail - 10), activeCd || _hoverCalendarEntry, ppd);
-            double calW = Math.Min(calPillAvail, calFt.WidthIncludingTrailingWhitespace + 10);
-            double calX = _sortToggleRect.X - 5 - calW;
-            _calendarEntryRect = RenderKit.SafeRect(calX, y + 1, calW, segH - 2);
-            double calRad = pal.SquareCorners ? 3 : 9;
-            dc.DrawRoundedRectangle(
-                RenderKit.Faint(activeCd || _hoverCalendarEntry ? pal.Accent : pal.Track,
-                    activeCd ? (pal.IsDark ? 0.20 : 0.14) : (_hoverCalendarEntry ? 0.16 : 0.55)),
-                activeCd || _hoverCalendarEntry ? RenderKit.PenOf(calColor, 0.75, 0.55) : null,
-                _calendarEntryRect, calRad, calRad);
-            dc.DrawText(calFt, new Point(_calendarEntryRect.X + (_calendarEntryRect.Width - calFt.Width) / 2,
-                _calendarEntryRect.Y + (_calendarEntryRect.Height - calFt.Height) / 2 - 0.2));
-        }
-        else
-        {
-            _calendarEntryRect = Rect.Empty;
-        }
         dc.DrawRoundedRectangle(
             RenderKit.Faint(pal.Track, _hoverSort ? 1.0 : 0.85), null, _sortToggleRect, 10, 10);
         double halfW = segW / 2;
@@ -1341,6 +1666,40 @@ public sealed class MonitorPage : DpiAwareElement
         dc.DrawText(cpuT, new Point(_sortToggleRect.X + halfW / 2 - cpuT.Width / 2, y + (segH - cpuT.Height) / 2 - 0.3));
         dc.DrawText(memT, new Point(_sortToggleRect.X + halfW + halfW / 2 - memT.Width / 2, y + (segH - memT.Height) / 2 - 0.3));
         y += segH + 5;
+
+        // 1.5 紧凑二级子视图快捷入口条：「月历与倒计时」 + 「宠物」（四语言均不重叠）
+        const double quickH = 19, quickGap = 5;
+        double quickRad = pal.SquareCorners ? 3 : 9;
+        double petPillW = Math.Clamp(Math.Floor(iw * 0.40), 56, 86);
+        double calPillW = Math.Max(48, iw - quickGap - petPillW);
+        _calendarEntryRect = RenderKit.SafeRect(x0, y, calPillW, quickH);
+        _petEntryRect = RenderKit.SafeRect(x0 + calPillW + quickGap, y, petPillW, quickH);
+
+        string calTxt = Countdown.IsActive
+            ? $"⏱ {Countdown.FormattedRemaining}"
+            : (Countdown.IsFinished ? I18n.T("计时结束") : I18n.T("月历与倒计时"));
+        bool activeCd = Countdown.State != CountdownState.Idle;
+        Color calColor = Countdown.IsFinished ? pal.Warning : (activeCd || _hoverCalendarEntry ? pal.Accent : pal.TextDim);
+        var calFt = RenderKit.Trimmed(calTxt, 8.8, calColor, Math.Max(28, _calendarEntryRect.Width - 10), activeCd || _hoverCalendarEntry, ppd);
+        dc.DrawRoundedRectangle(
+            RenderKit.Faint(activeCd || _hoverCalendarEntry ? pal.Accent : pal.Track,
+                activeCd ? (pal.IsDark ? 0.20 : 0.14) : (_hoverCalendarEntry ? 0.16 : 0.50)),
+            activeCd || _hoverCalendarEntry ? RenderKit.PenOf(calColor, 0.75, 0.55) : null,
+            _calendarEntryRect, quickRad, quickRad);
+        dc.DrawText(calFt, new Point(_calendarEntryRect.X + (_calendarEntryRect.Width - calFt.WidthIncludingTrailingWhitespace) / 2,
+            _calendarEntryRect.Y + (_calendarEntryRect.Height - calFt.Height) / 2 - 0.2));
+
+        int petLv = Math.Max(1, PetState.Level);
+        string petTxt = $"{I18n.T("宠物")} · Lv.{petLv}";
+        Color petCol = _hoverPetEntry ? pal.Accent : pal.TextDim;
+        var petFt = RenderKit.Trimmed(petTxt, 8.8, petCol, Math.Max(28, _petEntryRect.Width - 10), _hoverPetEntry, ppd);
+        dc.DrawRoundedRectangle(
+            RenderKit.Faint(_hoverPetEntry ? pal.Accent : pal.Track, _hoverPetEntry ? 0.16 : 0.50),
+            _hoverPetEntry ? RenderKit.PenOf(pal.Accent, 0.75, 0.55) : null,
+            _petEntryRect, quickRad, quickRad);
+        dc.DrawText(petFt, new Point(_petEntryRect.X + (_petEntryRect.Width - petFt.WidthIncludingTrailingWhitespace) / 2,
+            _petEntryRect.Y + (_petEntryRect.Height - petFt.Height) / 2 - 0.2));
+        y += quickH + 5;
 
         // 2. 元信息行：进程/线程数（自动截断不重叠） + 一键任务管理器
         _taskMgrRect = Rect.Empty;
@@ -2521,5 +2880,331 @@ public sealed class MonitorPage : DpiAwareElement
                 dc.DrawText(hFt, new Point(hintX, row2Y + (23 - hFt.Height) / 2));
             }
         }
+    }
+
+    // ==================== 二级子视图：宠物伙伴（互动舞台 + 好感进度 + 动作 + 配饰 + 外观配色） ====================
+
+    private void DrawPetCompanionView(DrawingContext dc, Palette pal, double W, double H, double ppd)
+    {
+        var snap = PetState;
+        int level = Math.Max(1, snap.Level);
+        int span = Math.Max(1, snap.LevelSpan);
+        double radBtn = pal.SquareCorners ? 3 : 7;
+        double topY = 1;
+        const double topH = 24;
+
+        // 1. 顶栏：← 返回 ｜ 宠物伙伴 ｜ 右侧放到桌面/收回灵动岛按钮 + 当前心情徽章
+        string backText = $"← {I18n.T("返回")}";
+        var backFt = RenderKit.Text(backText, 9.5, _hoverPetBtn == "back" ? pal.Text : pal.TextDim, _hoverPetBtn == "back", ppd, translate: false);
+        double backW = Math.Clamp(backFt.WidthIncludingTrailingWhitespace + 14, 52, 92);
+        _petBackBtnRect = DrawDetailPillButton(dc, pal, backText, 0, topY, backW, 22, false, _hoverPetBtn == "back", pal.Accent, radBtn, ppd);
+
+        var titleFt = RenderKit.Text("宠物伙伴", 11.2, pal.Text, true, ppd);
+        dc.DrawText(titleFt, new Point(_petBackBtnRect.Right + 9, topY + (22 - titleFt.Height) / 2));
+
+        string detachText = I18n.T(PetDetached ? "收回灵动岛" : "放到桌面");
+        var detachFt = RenderKit.Trimmed(detachText, 9.2, pal.Text, Math.Max(64, W * 0.30), true, ppd);
+        double detachW = Math.Clamp(detachFt.WidthIncludingTrailingWhitespace + 16, 68, Math.Max(68, W * 0.32));
+        _petDetachBtnRect = DrawDetailPillButton(dc, pal, detachText, W - detachW, topY, detachW, 22,
+            PetDetached, _hoverPetBtn == "detach", pal.Accent, radBtn, ppd);
+
+        string moodLabel = I18n.T(PetCompanionCatalog.GetMoodLabel(snap.EffectiveMood));
+        double moodAvail = Math.Max(48, _petDetachBtnRect.X - (_petBackBtnRect.Right + titleFt.WidthIncludingTrailingWhitespace + 22));
+        var moodFt = RenderKit.Trimmed(moodLabel, 9.0, pal.Accent, Math.Min(moodAvail, Math.Max(48, W * 0.28)), true, ppd);
+        double moodW = moodFt.WidthIncludingTrailingWhitespace + 14;
+        if (moodW <= moodAvail + 12)
+        {
+            var moodRect = RenderKit.SafeRect(_petDetachBtnRect.X - 6 - moodW, topY + 1, moodW, 20);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.18 : 0.12),
+                RenderKit.PenOf(pal.Accent, 0.75, 0.45), moodRect, radBtn, radBtn);
+            dc.DrawText(moodFt, new Point(moodRect.X + 7, moodRect.Y + (moodRect.Height - moodFt.Height) / 2 - 0.2));
+        }
+
+        // 2. 双栏主体：左栏互动舞台 + 好感统计，右栏互动动作 / 配饰网格 / 外观配色
+        const double colGap = 8;
+        const double cardGap = 7;
+        double bodyY = topY + topH + 5;
+        double bodyH = Math.Max(180, H - bodyY - 2);
+        double leftW = Math.Floor(W * 0.44);
+        double rightX = leftW + colGap;
+        double rightW = Math.Max(140, W - rightX);
+
+        var leftCard = RenderKit.SafeRect(0, bodyY, leftW, bodyH);
+        DrawCard(dc, leftCard, pal);
+        DrawPetStageCard(dc, pal, snap, level, span, leftCard, radBtn, ppd);
+
+        double actH = 66;
+        double styleH = 74;
+        double accH = Math.Max(90, bodyH - actH - styleH - cardGap * 2);
+        var actCard = RenderKit.SafeRect(rightX, bodyY, rightW, actH);
+        var accCard = RenderKit.SafeRect(rightX, actCard.Bottom + cardGap, rightW, accH);
+        var styleCard = RenderKit.SafeRect(rightX, accCard.Bottom + cardGap, rightW, Math.Max(58, bodyY + bodyH - (accCard.Bottom + cardGap)));
+
+        DrawCard(dc, actCard, pal);
+        DrawCard(dc, accCard, pal);
+        DrawCard(dc, styleCard, pal);
+
+        DrawPetActionsCard(dc, pal, actCard, radBtn, ppd);
+        DrawPetAccessoriesCard(dc, pal, level, accCard, radBtn, ppd);
+        DrawPetAppearanceCard(dc, pal, styleCard, radBtn, ppd);
+    }
+
+    private void DrawPetStageCard(DrawingContext dc, Palette pal, PetStateSnapshot snap, int level, int span,
+        Rect card, double radBtn, double ppd)
+    {
+        const double pad = 10;
+        double x0 = card.X + pad;
+        double iw = Math.Max(60, card.Width - pad * 2);
+        double y = card.Y + 9;
+
+        // 顶部等级胶囊 + 今日陪伴时长
+        string lvStr = $"Lv.{level}";
+        var lvFt = RenderKit.Text(lvStr, 9.5, pal.Accent, true, ppd, translate: false);
+        double lvW = lvFt.WidthIncludingTrailingWhitespace + 12;
+        var lvRect = RenderKit.SafeRect(x0, y, lvW, 18);
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.22 : 0.14),
+            RenderKit.PenOf(pal.Accent, 0.8, 0.5), lvRect, radBtn, radBtn);
+        dc.DrawText(lvFt, new Point(lvRect.X + 6, lvRect.Y + (18 - lvFt.Height) / 2 - 0.2));
+
+        string todayMinStr = I18n.T($"已陪伴 {snap.TodayCompanionMinutes} 分钟");
+        var minFt = RenderKit.Trimmed(todayMinStr, 8.8, pal.TextDim, Math.Max(30, card.Right - pad - (lvRect.Right + 6)), false, ppd);
+        dc.DrawText(minFt, new Point(card.Right - pad - minFt.WidthIncludingTrailingWhitespace, y + (18 - minFt.Height) / 2));
+
+        // 底部预留亲密度进度条与互动计数区
+        const double footerH = 44;
+        double stageTop = y + 23;
+        double stageBottom = card.Bottom - footerH - 8;
+        double stageH = Math.Max(74, stageBottom - stageTop);
+        _petStageRect = RenderKit.SafeRect(x0, stageTop, iw, stageH);
+
+        double stageRad = pal.SquareCorners ? 3 : 10;
+        dc.DrawRoundedRectangle(
+            RenderKit.Faint(pal.Surface, pal.IsDark ? 0.68 : 0.78),
+            RenderKit.PenOf(_hoverPetStage ? pal.Accent : pal.Track, _hoverPetStage ? 0.95 : 0.75, _hoverPetStage ? 0.6 : 0.55),
+            _petStageRect, stageRad, stageRad);
+
+        // 柔和舞台中心底晕
+        double petCx = _petStageRect.X + _petStageRect.Width * 0.5;
+        double petCy = _petStageRect.Y + _petStageRect.Height * 0.52;
+        dc.DrawEllipse(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.10 : 0.08), null,
+            new Point(petCx, petCy), Math.Min(iw * 0.34, 54), Math.Min(stageH * 0.32, 38));
+
+        // 瞬态轻语气泡 或 已在桌面悬浮状态徽章（舞台上方居中）
+        if (snap.Bubble.Active && !string.IsNullOrWhiteSpace(snap.Bubble.Text))
+        {
+            double bAlpha = Math.Clamp(snap.Bubble.RemainingSeconds / 0.25, 0.0, 1.0);
+            var bCol = Color.FromArgb((byte)(255 * bAlpha), pal.Text.R, pal.Text.G, pal.Text.B);
+            var bFt = RenderKit.Trimmed(I18n.T(snap.Bubble.Text), 9.0, bCol, Math.Max(40, iw - 24), true, ppd);
+            double bw = Math.Min(iw - 12, bFt.WidthIncludingTrailingWhitespace + 14);
+            var bRect = RenderKit.SafeRect(petCx - bw * 0.5, _petStageRect.Y + 6, bw, 18);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.SurfaceAlt, 0.94 * bAlpha),
+                RenderKit.PenOf(pal.Accent, 0.8, 0.5 * bAlpha), bRect, pal.SquareCorners ? 3 : 9, pal.SquareCorners ? 3 : 9);
+            dc.DrawText(bFt, new Point(bRect.X + (bRect.Width - bFt.WidthIncludingTrailingWhitespace) * 0.5,
+                bRect.Y + (bRect.Height - bFt.Height) * 0.5 - 0.2));
+        }
+        else if (PetDetached)
+        {
+            var badgeFt = RenderKit.Trimmed(I18n.T("已在桌面悬浮"), 8.8, pal.Accent, Math.Max(40, iw - 24), true, ppd);
+            double bw = Math.Min(iw - 12, badgeFt.WidthIncludingTrailingWhitespace + 14);
+            var bRect = RenderKit.SafeRect(petCx - bw * 0.5, _petStageRect.Y + 6, bw, 18);
+            dc.DrawRoundedRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.20 : 0.13),
+                RenderKit.PenOf(pal.Accent, 0.8, 0.55), bRect, pal.SquareCorners ? 3 : 9, pal.SquareCorners ? 3 : 9);
+            dc.DrawText(badgeFt, new Point(bRect.X + (bRect.Width - badgeFt.WidthIncludingTrailingWhitespace) * 0.5,
+                bRect.Y + (bRect.Height - badgeFt.Height) * 0.5 - 0.2));
+        }
+
+        // 大号实时可互动宠物预览
+        _previewPet.Style = PetStyle;
+        _previewPet.ColorTheme = PetColor;
+        _previewPet.SurfaceColor = pal.Surface;
+        _previewPet.AccentColor = pal.Accent;
+        _previewPet.CompanionMood = string.IsNullOrEmpty(snap.EffectiveMood) ? null : snap.EffectiveMood;
+        _previewPet.EffectiveAccessory = string.IsNullOrEmpty(snap.EffectiveAccessory) ? "none" : snap.EffectiveAccessory;
+        _previewPet.PurrIntensity = snap.PurrIntensity;
+        _previewPet.CelebrateIntensity = snap.CelebrateIntensity;
+        _previewPet.PeekIntensity = snap.PeekIntensity;
+        double previewScale = Math.Clamp(Math.Min(iw, stageH) / 68.0, 1.25, 1.85);
+        _previewPet.Draw(dc, petCx, petCy, previewScale, PetDetached ? 0.65 : 1.0, _petStageLook, _hoverPetStage);
+
+        // 舞台底部提示语
+        string stageHint = PetDetached ? I18n.T("已在桌面悬浮") : I18n.T("拖出宠物或点击放到桌面");
+        var hintFt = RenderKit.Trimmed(stageHint, 8.3, pal.TextTertiary, Math.Max(40, iw - 12), false, ppd);
+        dc.DrawText(hintFt, new Point(petCx - hintFt.WidthIncludingTrailingWhitespace * 0.5, _petStageRect.Bottom - hintFt.Height - 5));
+
+        // 底部亲密度进度条与今日互动统计
+        double fy = _petStageRect.Bottom + 8;
+        var affLbl = RenderKit.Text("亲密度", 9.5, pal.TextDim, true, ppd);
+        dc.DrawText(affLbl, new Point(x0, fy));
+
+        string progText = snap.IsMaxLevel ? I18n.T("已满级") : $"{snap.LevelProgress}/{span}";
+        var progFt = RenderKit.Text(progText, 9.2, snap.IsMaxLevel ? DownTint(pal) : pal.Accent, true, ppd, translate: false);
+        dc.DrawText(progFt, new Point(card.Right - pad - progFt.WidthIncludingTrailingWhitespace, fy));
+
+        double barY = fy + 15;
+        double barRad = pal.SquareCorners ? 1.5 : 3.0;
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Track, 0.72), null, RenderKit.SafeRect(x0, barY, iw, 5.5), barRad, barRad);
+        double pct = snap.IsMaxLevel ? 1.0 : Math.Clamp(snap.LevelProgress / (double)span, 0.0, 1.0);
+        if (pct > 0.005)
+        {
+            dc.DrawRoundedRectangle(RenderKit.BrushOf(snap.IsMaxLevel ? DownTint(pal) : pal.Accent), null,
+                RenderKit.SafeRect(x0, barY, Math.Max(5.5, iw * pct), 5.5), barRad, barRad);
+        }
+
+        string statStr = $"{I18n.T($"{snap.TodayInteractions} 次互动")} · {I18n.T("累计轻抚")} {snap.TotalPets}";
+        var statFt = RenderKit.Trimmed(statStr, 8.6, pal.TextTertiary, iw, false, ppd);
+        dc.DrawText(statFt, new Point(x0, barY + 9));
+    }
+
+    private void DrawPetActionsCard(DrawingContext dc, Palette pal, Rect card, double radBtn, double ppd)
+    {
+        const double pad = 10;
+        double x0 = card.X + pad;
+        double iw = Math.Max(60, card.Width - pad * 2);
+        double y = card.Y + 8;
+
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Accent), null, RenderKit.SafeRect(x0, y + 2, 3, 10), 1.5, 1.5);
+        var hdr = RenderKit.Text("今日互动", 10.2, pal.Text, true, ppd);
+        dc.DrawText(hdr, new Point(x0 + 7, y));
+
+        double btnY = y + 21;
+        const double gap = 6;
+        double btnW = Math.Max(36, (iw - gap * 2) / 3.0);
+        double btnH = Math.Clamp(card.Bottom - btnY - 9, 24, 30);
+
+        (string Key, string Label, Color Tint)[] actions =
+        {
+            ("act0", $"♥ {I18n.T("摸摸头")}", GpuTint(pal)),
+            ("act1", $"✦ {I18n.T("投喂零食")}", PowerTint(pal)),
+            ("act2", $"♪ {I18n.T("逗一逗")}", pal.Accent),
+        };
+        for (int i = 0; i < 3; i++)
+        {
+            double bx = x0 + i * (btnW + gap);
+            bool hov = _hoverPetBtn == actions[i].Key;
+            var rect = RenderKit.SafeRect(bx, btnY, btnW, btnH);
+            _petActionRects[i] = rect;
+            dc.DrawRoundedRectangle(
+                RenderKit.Faint(actions[i].Tint, hov ? (pal.IsDark ? 0.28 : 0.20) : (pal.IsDark ? 0.14 : 0.10)),
+                RenderKit.PenOf(actions[i].Tint, hov ? 1.0 : 0.8, hov ? 0.82 : 0.45),
+                rect, radBtn, radBtn);
+            var ft = RenderKit.Trimmed(actions[i].Label, 9.5, hov ? pal.Text : actions[i].Tint, Math.Max(20, btnW - 8), true, ppd);
+            dc.DrawText(ft, new Point(rect.X + (rect.Width - ft.WidthIncludingTrailingWhitespace) * 0.5,
+                rect.Y + (rect.Height - ft.Height) * 0.5 - 0.2));
+        }
+    }
+
+    private void DrawPetAccessoriesCard(DrawingContext dc, Palette pal, int level, Rect card, double radBtn, double ppd)
+    {
+        const double pad = 10;
+        double x0 = card.X + pad;
+        double iw = Math.Max(60, card.Width - pad * 2);
+        double y = card.Y + 8;
+
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Accent), null, RenderKit.SafeRect(x0, y + 2, 3, 10), 1.5, 1.5);
+        var hdr = RenderKit.Text("配饰", 10.2, pal.Text, true, ppd);
+        dc.DrawText(hdr, new Point(x0 + 7, y));
+
+        if (PetCompanionCatalog.TryGetAccessory(ConfiguredPetAccessory, out var cfgInfo))
+        {
+            var curFt = RenderKit.Trimmed(I18n.T(cfgInfo.Label), 8.8, pal.Accent, Math.Max(40, iw * 0.55), true, ppd);
+            dc.DrawText(curFt, new Point(card.Right - pad - curFt.WidthIncludingTrailingWhitespace, y + 1));
+        }
+
+        double gridY = y + 20;
+        double gridH = Math.Max(56, card.Bottom - gridY - 9);
+        const int cols = 4, rows = 2;
+        const double gapX = 5, gapY = 5;
+        double cellW = Math.Max(28, (iw - gapX * (cols - 1)) / cols);
+        double cellH = Math.Max(24, (gridH - gapY * (rows - 1)) / rows);
+
+        for (int i = 0; i < PetAccessoryOrder.Length && i < _petAccRects.Length; i++)
+        {
+            string id = PetAccessoryOrder[i];
+            PetCompanionCatalog.TryGetAccessory(id, out var info);
+            bool unlocked = level >= info.UnlockLevel;
+            bool selected = string.Equals(ConfiguredPetAccessory, id, StringComparison.OrdinalIgnoreCase);
+            bool hov = _hoverPetBtn == $"acc{i}";
+
+            int r = i / cols, c = i % cols;
+            var rect = RenderKit.SafeRect(x0 + c * (cellW + gapX), gridY + r * (cellH + gapY), cellW, cellH);
+            _petAccRects[i] = rect;
+
+            if (!unlocked)
+            {
+                dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.35 : 0.48),
+                    RenderKit.PenOf(pal.Track, 0.7, 0.35), rect, radBtn, radBtn);
+                var nameFt = RenderKit.Trimmed(I18n.T(info.Label), 8.8, pal.TextTertiary, Math.Max(18, cellW - 6), false, ppd);
+                var lockFt = RenderKit.Trimmed(I18n.T($"Lv.{info.UnlockLevel} 解锁"), 7.8, pal.TextTertiary, Math.Max(18, cellW - 6), false, ppd);
+                double stackH = nameFt.Height + lockFt.Height + 1;
+                double sy = rect.Y + (rect.Height - stackH) * 0.5;
+                dc.DrawText(nameFt, new Point(rect.X + (rect.Width - nameFt.WidthIncludingTrailingWhitespace) * 0.5, sy));
+                dc.DrawText(lockFt, new Point(rect.X + (rect.Width - lockFt.WidthIncludingTrailingWhitespace) * 0.5, sy + nameFt.Height + 1));
+            }
+            else
+            {
+                var bg = selected
+                    ? RenderKit.Faint(pal.Accent, pal.IsDark ? 0.28 : 0.18)
+                    : (hov ? RenderKit.Faint(pal.Text, pal.IsDark ? 0.12 : 0.08) : RenderKit.Faint(pal.Surface, pal.IsDark ? 0.62 : 0.75));
+                var border = selected
+                    ? RenderKit.PenOf(pal.Accent, 1.0, 0.85)
+                    : (hov ? RenderKit.PenOf(pal.Accent, 0.85, 0.55) : RenderKit.PenOf(pal.Track, 0.75, 0.55));
+                dc.DrawRoundedRectangle(bg, border, rect, radBtn, radBtn);
+                var nameFt = RenderKit.Trimmed(I18n.T(info.Label), 9.0, selected || hov ? pal.Text : pal.TextDim, Math.Max(18, cellW - 6), selected || hov, ppd);
+                dc.DrawText(nameFt, new Point(rect.X + (rect.Width - nameFt.WidthIncludingTrailingWhitespace) * 0.5,
+                    rect.Y + (rect.Height - nameFt.Height) * 0.5 - 0.2));
+            }
+        }
+    }
+
+    private void DrawPetAppearanceCard(DrawingContext dc, Palette pal, Rect card, double radBtn, double ppd)
+    {
+        const double pad = 10;
+        double x0 = card.X + pad;
+        double iw = Math.Max(60, card.Width - pad * 2);
+        double y = card.Y + 7;
+
+        dc.DrawRoundedRectangle(RenderKit.BrushOf(pal.Accent), null, RenderKit.SafeRect(x0, y + 2, 3, 10), 1.5, 1.5);
+        var hdr = RenderKit.Text("外观与配色", 10.0, pal.Text, true, ppd);
+        dc.DrawText(hdr, new Point(x0 + 7, y));
+
+        double rowY = y + 18;
+        double rowH = 21;
+        double cyclerW = Math.Clamp(iw * 0.56, 118, 172);
+        double cyclerX = card.Right - pad - cyclerW;
+        double lblMaxW = Math.Max(40, cyclerX - x0 - 6);
+
+        // 行 1：款式切换
+        var styleLbl = RenderKit.Trimmed(I18n.T("小形象款式"), 9.2, pal.TextDim, lblMaxW, false, ppd);
+        dc.DrawText(styleLbl, new Point(x0, rowY + (rowH - styleLbl.Height) * 0.5));
+        _petStylePrevRect = DrawDetailPillButton(dc, pal, "‹", cyclerX, rowY, 22, rowH, false, _hoverPetBtn == "style_prev", pal.Accent, radBtn, ppd);
+        _petStyleNextRect = DrawDetailPillButton(dc, pal, "›", card.Right - pad - 22, rowY, 22, rowH, false, _hoverPetBtn == "style_next", pal.Accent, radBtn, ppd);
+
+        int sIdx = Array.FindIndex(PetStyleItems, it => string.Equals(it.Id, PetStyle, StringComparison.Ordinal));
+        string styleName = I18n.T(sIdx >= 0 ? PetStyleItems[sIdx].Label : "经典双眼");
+        double valBoxX = _petStylePrevRect.Right + 4;
+        double valBoxW = Math.Max(28, _petStyleNextRect.X - 4 - valBoxX);
+        var valRect1 = RenderKit.SafeRect(valBoxX, rowY, valBoxW, rowH);
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.62 : 0.78), RenderKit.PenOf(pal.Track, 0.7, 0.5), valRect1, radBtn, radBtn);
+        var svFt = RenderKit.Trimmed(styleName, 9.0, pal.Text, Math.Max(20, valBoxW - 10), true, ppd);
+        dc.DrawText(svFt, new Point(valRect1.X + (valRect1.Width - svFt.WidthIncludingTrailingWhitespace) * 0.5,
+            valRect1.Y + (valRect1.Height - svFt.Height) * 0.5 - 0.2));
+
+        // 行 2：配色切换
+        double row2Y = rowY + rowH + 5;
+        var colorLbl = RenderKit.Trimmed(I18n.T("小形象配色"), 9.2, pal.TextDim, lblMaxW, false, ppd);
+        dc.DrawText(colorLbl, new Point(x0, row2Y + (rowH - colorLbl.Height) * 0.5));
+        _petColorPrevRect = DrawDetailPillButton(dc, pal, "‹", cyclerX, row2Y, 22, rowH, false, _hoverPetBtn == "color_prev", pal.Accent, radBtn, ppd);
+        _petColorNextRect = DrawDetailPillButton(dc, pal, "›", card.Right - pad - 22, row2Y, 22, rowH, false, _hoverPetBtn == "color_next", pal.Accent, radBtn, ppd);
+
+        int cIdx = Array.FindIndex(PetColorItems, it => string.Equals(it.Id, PetColor, StringComparison.Ordinal));
+        var cItem = cIdx >= 0 ? PetColorItems[cIdx] : PetColorItems[0];
+        var valRect2 = RenderKit.SafeRect(valBoxX, row2Y, valBoxW, rowH);
+        dc.DrawRoundedRectangle(RenderKit.Faint(pal.Surface, pal.IsDark ? 0.62 : 0.78), RenderKit.PenOf(pal.Track, 0.7, 0.5), valRect2, radBtn, radBtn);
+        Color swatch = cItem.Id == "accent" ? pal.Accent : cItem.Swatch;
+        var cvFt = RenderKit.Trimmed(I18n.T(cItem.Label), 9.0, pal.Text, Math.Max(20, valBoxW - 22), true, ppd);
+        double contentW = 8 + 5 + cvFt.WidthIncludingTrailingWhitespace;
+        double startX = valRect2.X + Math.Max(5, (valRect2.Width - contentW) * 0.5);
+        dc.DrawEllipse(RenderKit.BrushOf(swatch), RenderKit.PenOf(pal.Rim, 0.6, 0.6), new Point(startX + 4, valRect2.Y + rowH * 0.5), 3.6, 3.6);
+        dc.DrawText(cvFt, new Point(startX + 12, valRect2.Y + (valRect2.Height - cvFt.Height) * 0.5 - 0.2));
     }
 }

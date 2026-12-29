@@ -82,24 +82,80 @@ public sealed partial class IslandCanvas : Control
         set { _airPodsReadings = value; Dirty = true; }
     }
 
-    /// <summary>收起态是否存在下挂浮条（告警 / 输入法轻提示 / 倒计时到期横幅）。</summary>
-    public bool HasCollapsedOverlay => !_isExpanded && (_alert is not null || _transientToast is not null || _countdown.IsFinished);
+    /// <summary>宠物伙伴引擎最新不可变状态快照（零堆分配同步到 PetFaceAv 与子视图）。</summary>
+    private PetStateSnapshot _petState;
+    public PetStateSnapshot PetState
+    {
+        get => _petState;
+        set
+        {
+            if (_petState == value) return;
+            _petState = value;
+            Pet.CompanionMood = value.EffectiveMood;
+            Pet.EffectiveAccessory = value.EffectiveAccessory;
+            Pet.PurrIntensity = value.PurrIntensity;
+            Pet.CelebrateIntensity = value.CelebrateIntensity;
+            Pet.PeekIntensity = value.PeekIntensity;
+            Dirty = true;
+        }
+    }
+
+    /// <summary>当前用户配置的宠物配饰 ID（用于子视图高亮选中胶囊）。</summary>
+    public string ConfiguredPetAccessory { get; set; } = "auto";
+
+    /// <summary>宠物当前是否已拖出到桌面独立悬浮（用于宠物伙伴子视图按钮/徽标联动）。</summary>
+    private bool _petDetached;
+    public bool PetDetached
+    {
+        get => _petDetached;
+        set { if (_petDetached != value) { _petDetached = value; Dirty = true; } }
+    }
+
+    /// <summary>宿主全屏隐藏或遮挡时为 true，严格抑制收起态情绪气泡。</summary>
+    public bool PetBubbleSuppressed { get; set; }
+
+    /// <summary>收起态情绪气泡是否允许显示（严格避让全屏隐藏、非 pet 视图、倒计时完成横幅、IME 轻提示与告警徽标）。</summary>
+    public bool ShouldShowCollapsedPetBubble =>
+        !_isExpanded
+        && View == "pet"
+        && !PetBubbleSuppressed
+        && _petState.Bubble.Active
+        && !string.IsNullOrWhiteSpace(_petState.Bubble.Text)
+        && !_countdown.IsFinished
+        && _transientToast is null
+        && _alert is null;
+
+    /// <summary>收起态是否存在下挂浮条（告警 / 输入法轻提示 / 倒计时到期横幅 / 宠物情绪气泡）。</summary>
+    public bool HasCollapsedOverlay => !_isExpanded
+        && (_alert is not null || _transientToast is not null || _countdown.IsFinished || ShouldShowCollapsedPetBubble);
 
     /// <summary>收起态下挂浮条额外所需画布高度（无浮条时严格为 0）。</summary>
     public double CollapsedOverlayExtraHeight => _isExpanded
         ? 0
-        : (_countdown.IsFinished ? 46 : 0) + (_transientToast is not null ? 32 : 0) + (_alert is not null ? 30 : 0);
+        : (_countdown.IsFinished ? 46 : 0)
+          + (_transientToast is not null ? 32 : 0)
+          + (_alert is not null ? 30 : 0)
+          + (ShouldShowCollapsedPetBubble ? 30 : 0);
 
-    /// <summary>收起态下挂浮条所需的最小画布宽度（防止 pet 等窄胶囊裁掉横幅按钮）。</summary>
+    /// <summary>收起态下挂浮条所需的最小画布宽度（防止 pet 等窄胶囊裁掉横幅按钮或情绪气泡）。</summary>
     public double CollapsedOverlayMinWidth => _isExpanded
         ? 0
-        : (_countdown.IsFinished ? 340 : (_transientToast is not null ? 240 : 0));
+        : (_countdown.IsFinished ? 340 : (_transientToast is not null ? 240 : (ShouldShowCollapsedPetBubble ? 210 : 0)));
 
     public event Action<int>? CountdownStartMinutesRequested;
     public event Action? CountdownTogglePauseRequested;
     public event Action? CountdownResetRequested;
     public event Action? CountdownAcknowledgeRequested;
     public event Action? CountdownRestartRequested;
+    public event Action<PetActionKind>? PetActionRequested;
+    public event Action<string>? PetAccessorySelected;
+    public event Action<string>? PetStyleSelected;
+    public event Action<string>? PetColorSelected;
+    public event Action? PetSubViewChanged;
+    /// <summary>点击监控宠物伙伴子视图的「放到桌面 / 收回灵动岛」按钮（true=放到桌面，false=收回灵动岛）。</summary>
+    public event Action<bool>? PetDetachToggleRequested;
+    /// <summary>在宠物伙伴互动舞台拖出宠物达到分离阈值时触发（参数为当前画布坐标）。</summary>
+    public event Action<Point>? DetachPetDragRequested;
 
     /// <summary>
     /// 历史曲线缓冲（对齐 BrimDeck 监控页的曲线）。纯 UI 侧：每来一个快照追加一个点，
@@ -184,13 +240,14 @@ public sealed partial class IslandCanvas : Control
     /// <summary>应用图标缓存（PNG 字节 → 位图）。</summary>
     public AppIconCache? AppIcons { get; set; }
 
-    // ---- 监控页二级下钻：统一子视图模式（主视图 / 网络流量统计 / 月历与倒计时）----
-    public enum MonitorSubView { Main = 0, Traffic = 1, Calendar = 2 }
+    // ---- 监控页二级下钻：统一子视图模式（主视图 / 网络流量统计 / 月历与倒计时 / 宠物伙伴）----
+    public enum MonitorSubView { Main = 0, Traffic = 1, Calendar = 2, Pet = 3 }
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
     private static readonly Dictionary<(uint From, uint To), ImmutableLinearGradientBrush> _trafficGradients = new();
     private MonitorSubView _monitorSubView = MonitorSubView.Main;
     public bool IsTrafficDetailOpen => _monitorSubView == MonitorSubView.Traffic;
     public bool IsCalendarSubViewOpen => _monitorSubView == MonitorSubView.Calendar;
+    public bool IsPetSubViewOpen => _monitorSubView == MonitorSubView.Pet;
     private int _trafficRange; // 0=今日, 1=7日, 2=30日
     private bool _trafficAppCumulative; // false=实时, true=累计
     private readonly AppTrafficOrderFreezer _appTrafficFreezer = new();
@@ -227,8 +284,44 @@ public sealed partial class IslandCanvas : Control
     // ---- 收起态倒计时片段与下挂横幅热区 ----
     private Rect _collapsedCountdownRect;
     private Rect _collapsedBannerRect;
+    private Rect _collapsedPetRect;
     private Rect _bannerAckBtn;
     private Rect _bannerRestartBtn;
+
+    // ---- 宠物伙伴子视图状态与热区 ----
+    private static readonly string[] PetAccessoryOrder =
+        { "auto", "none", "sprout", "bow", "headphones", "sunglasses", "crown", "halo" };
+    private readonly HoverPettingDetector _petStageDetector = new();
+    private Rect _petEntryPillRect;
+    private bool _hoverPetEntry;
+    private Rect _petBackBtn;
+    private Rect _petDetachBtn;
+    private Rect _petStageRect;
+    private Point _petStageCenter;
+    private Point _petStageLook = new(999, 999);
+    private bool _petStageHover;
+    private bool _petStagePressing;
+    private bool _petStageDragDetached;
+    private Point _petStagePressPos;
+    private readonly Rect[] _petActionBtns = new Rect[3];
+    private readonly Rect[] _petAccBtns = new Rect[8];
+    private Rect _petStylePrevBtn, _petStyleNextBtn, _petColorPrevBtn, _petColorNextBtn;
+    private string? _hoverPetBtn;
+
+    public Rect CollapsedPetRect => !_isExpanded && View == "pet" ? _collapsedPetRect : default;
+    public Point PetSubViewLookPoint => _petStageLook;
+    public bool PetStageHover => _petStageHover;
+    public bool IsPetStagePressing => _petStagePressing;
+
+    /// <summary>取消监控宠物舞台的在途按压态并复位弹性挤压。</summary>
+    public void CancelPetStagePress()
+    {
+        if (!_petStagePressing && !_petStageDragDetached && Pet.Spread <= 0.01) return;
+        _petStagePressing = false;
+        _petStageDragDetached = false;
+        Pet.Spread = 0;
+        MarkDirty();
+    }
 
     /// <summary>每屏"允许重试写入"按钮（写入未确认被暂停后出现）。对齐参考版 allowRetry。</summary>
     public Dictionary<uint, Rect> ScreenRetryButtons { get; } = new();
@@ -437,6 +530,7 @@ public sealed partial class IslandCanvas : Control
     /// <summary>打开监控页二级「月历与倒计时」子视图（不新增第 7 个顶栏页签）。</summary>
     public void OpenCalendarSubView()
     {
+        bool wasPet = _monitorSubView == MonitorSubView.Pet;
         var today = DateTime.Today;
         if (_calYear <= 0 || _calMonth is < 1 or > 12)
         {
@@ -446,21 +540,53 @@ public sealed partial class IslandCanvas : Control
         _monitorSubView = MonitorSubView.Calendar;
         _hoverCalEntry = false;
         _hoverTrafficEntry = false;
+        _hoverPetEntry = false;
         HoverProcessCard = false;
         _hoverCalBtn = null;
+        _hoverPetBtn = null;
+        _petStageHover = false;
+        _petStageDetector.Reset();
+        CancelPetStagePress();
         Cursor = null;
         MarkDirty();
+        if (wasPet) PetSubViewChanged?.Invoke();
     }
 
-    /// <summary>若当前处于监控页二级子视图（流量统计或月历倒计时）则优先退回监控主视图并返回 true。</summary>
+    /// <summary>打开监控页二级「宠物伙伴」子视图（不新增第 7 个顶栏页签）。</summary>
+    public void OpenPetSubView()
+    {
+        bool changed = _monitorSubView != MonitorSubView.Pet;
+        _monitorSubView = MonitorSubView.Pet;
+        _hoverCalEntry = false;
+        _hoverTrafficEntry = false;
+        _hoverPetEntry = false;
+        HoverProcessCard = false;
+        _hoverCalBtn = null;
+        _hoverPetBtn = null;
+        _petStageHover = false;
+        _petStageLook = new Point(0, 0);
+        _petStageDetector.Reset();
+        CancelPetStagePress();
+        Cursor = null;
+        MarkDirty();
+        if (changed) PetSubViewChanged?.Invoke();
+    }
+
+    /// <summary>若当前处于监控页二级子视图（流量统计、月历倒计时或宠物伙伴）则优先退回监控主视图并返回 true。</summary>
     public bool ExitMonitorSubView()
     {
         if (_monitorSubView == MonitorSubView.Main) return false;
         if (_monitorSubView == MonitorSubView.Traffic) return ExitTrafficDetail();
+        bool wasPet = _monitorSubView == MonitorSubView.Pet;
         _monitorSubView = MonitorSubView.Main;
         _hoverCalBtn = null;
+        _hoverPetBtn = null;
+        _petStageHover = false;
+        _petStageDetector.Reset();
+        CancelPetStagePress();
         Cursor = null;
         MarkDirty();
+        if (wasPet) PetSubViewChanged?.Invoke();
         return true;
     }
 
@@ -520,27 +646,83 @@ public sealed partial class IslandCanvas : Control
     /// <summary>清理监控页主视图及二级子视图悬停态与手型光标。</summary>
     public void ClearMonitorHover()
     {
-        bool changed = HoverProcessCard || _hoverTrafficEntry || _hoverCalEntry
+        bool changed = HoverProcessCard || _hoverTrafficEntry || _hoverCalEntry || _hoverPetEntry
             || _hoverTrafficBtn is not null || _hoverTrafficDayIdx != -1
-            || _hoverTrafficAppIdx != -1 || _hoverTrafficAppCard || _hoverCalBtn is not null;
+            || _hoverTrafficAppIdx != -1 || _hoverTrafficAppCard || _hoverCalBtn is not null
+            || _hoverPetBtn is not null || _petStageHover;
         HoverProcessCard = false;
         _hoverTrafficEntry = false;
         _hoverCalEntry = false;
+        _hoverPetEntry = false;
         _hoverTrafficBtn = null;
         _hoverTrafficDayIdx = -1;
         _hoverTrafficAppIdx = -1;
         _hoverTrafficAppCard = false;
         _hoverCalBtn = null;
+        _hoverPetBtn = null;
+        _petStageHover = false;
+        _petStageDetector.Reset();
         if (Cursor is not null) Cursor = null;
         if (changed) MarkDirty();
     }
 
-    /// <summary>监控页指针悬停检测：处理主视图热区高亮/进程榜冻结及流量/月历子视图悬停态。</summary>
+    /// <summary>监控页指针悬停检测：处理主视图热区高亮/进程榜冻结及流量/月历/宠物子视图悬停态。</summary>
     public void HandleMonitorHover(Point pos)
     {
         if (!IsExpanded || Page != "monitor")
         {
             ClearMonitorHover();
+            return;
+        }
+        if (_monitorSubView == MonitorSubView.Pet)
+        {
+            string? pbtn = null;
+            bool stageHov = HitRect(_petStageRect, pos);
+            if (_petStageRect.Width > 1)
+                _petStageLook = new Point(pos.X - _petStageCenter.X, pos.Y - _petStageCenter.Y);
+            if (stageHov)
+            {
+                if (_petStageDetector.RecordMove(pos.X, pos.Y, Environment.TickCount64 / 1000.0))
+                    PetActionRequested?.Invoke(PetActionKind.PetStroke);
+            }
+            else
+            {
+                _petStageDetector.Reset();
+            }
+
+            int level = Math.Max(1, _petState.Level);
+            if (HitRect(_petBackBtn, pos)) pbtn = "back";
+            else if (HitRect(_petDetachBtn, pos)) pbtn = "detach";
+            else if (HitRect(_petStylePrevBtn, pos)) pbtn = "style-prev";
+            else if (HitRect(_petStyleNextBtn, pos)) pbtn = "style-next";
+            else if (HitRect(_petColorPrevBtn, pos)) pbtn = "color-prev";
+            else if (HitRect(_petColorNextBtn, pos)) pbtn = "color-next";
+            else
+            {
+                for (int i = 0; i < _petActionBtns.Length; i++)
+                {
+                    if (HitRect(_petActionBtns[i], pos)) { pbtn = $"act{i}"; break; }
+                }
+                if (pbtn is null)
+                {
+                    for (int i = 0; i < _petAccBtns.Length && i < PetAccessoryOrder.Length; i++)
+                    {
+                        if (HitRect(_petAccBtns[i], pos))
+                        {
+                            if (PetCompanionCatalog.IsAccessoryUnlocked(PetAccessoryOrder[i], level))
+                                pbtn = $"acc{i}";
+                            break;
+                        }
+                    }
+                }
+            }
+            Cursor = (pbtn is not null || stageHov) ? HandCursor : null;
+            if (pbtn != _hoverPetBtn || stageHov != _petStageHover)
+            {
+                _hoverPetBtn = pbtn;
+                _petStageHover = stageHov;
+                MarkDirty();
+            }
             return;
         }
         if (_monitorSubView == MonitorSubView.Calendar)
@@ -610,12 +792,14 @@ public sealed partial class IslandCanvas : Control
         bool hSort = ProcessSortButton.Contains(pos);
         bool hEntry = _trafficEntryPillRect.Contains(pos) || _trafficFooterRect.Contains(pos);
         bool hCal = HitRect(_calEntryPillRect, pos) || HitRect(_headerClockRect, pos);
-        Cursor = (hSort || hEntry || hCal) ? HandCursor : null;
-        if (hProc != HoverProcessCard || hEntry != _hoverTrafficEntry || hCal != _hoverCalEntry)
+        bool hPet = HitRect(_petEntryPillRect, pos);
+        Cursor = (hSort || hEntry || hCal || hPet) ? HandCursor : null;
+        if (hProc != HoverProcessCard || hEntry != _hoverTrafficEntry || hCal != _hoverCalEntry || hPet != _hoverPetEntry)
         {
             HoverProcessCard = hProc;
             _hoverTrafficEntry = hEntry;
             _hoverCalEntry = hCal;
+            _hoverPetEntry = hPet;
             MarkDirty();
         }
     }
@@ -642,10 +826,108 @@ public sealed partial class IslandCanvas : Control
         _trafficResetTimer.Start();
     }
 
-    /// <summary>监控页：按下。处理流量统计、月历倒计时下钻入口、子视图交互及「CPU / 内存」分段按钮。</summary>
+    /// <summary>监控宠物伙伴舞台拖出检测（按住舞台拖动超过阈值或拖出卡片时分离到桌面）。</summary>
+    public bool HandleMonitorMove(Point pos, bool leftButtonPressed)
+    {
+        if (!IsExpanded || Page != "monitor" || _monitorSubView != MonitorSubView.Pet)
+        {
+            if (_petStagePressing) CancelPetStagePress();
+            return false;
+        }
+        if (!_petStagePressing) return false;
+        if (!leftButtonPressed)
+        {
+            CancelPetStagePress();
+            return false;
+        }
+        if (_petDetached || _petStageDragDetached) return false;
+
+        double dx = pos.X - _petStagePressPos.X;
+        double dy = pos.Y - _petStagePressPos.Y;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        bool outside = !HitRect(_petStageRect, pos);
+        if (DesktopPetPolicy.ShouldDetachFromSubView(dist, outside))
+        {
+            _petStageDragDetached = true;
+            _petStagePressing = false;
+            Pet.Spread = 0;
+            MarkDirty();
+            DetachPetDragRequested?.Invoke(pos);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>监控宠物伙伴舞台松手：未触发拖出分离且仍命中舞台时计一次戳戳互动。</summary>
+    public bool HandleMonitorRelease(Point pos)
+    {
+        if (!_petStagePressing) return false;
+        bool wasDetached = _petStageDragDetached;
+        _petStagePressing = false;
+        _petStageDragDetached = false;
+        Pet.Spread = 0;
+        MarkDirty();
+        if (!wasDetached && IsExpanded && Page == "monitor" && _monitorSubView == MonitorSubView.Pet && HitRect(_petStageRect, pos))
+            PetActionRequested?.Invoke(PetActionKind.Poke);
+        return true;
+    }
+
+    /// <summary>监控页：按下。处理流量统计、月历倒计时、宠物伙伴下钻入口、子视图交互及「CPU / 内存」分段按钮。</summary>
     public bool HandleMonitorPress(Point pos)
     {
         if (!IsExpanded || Page != "monitor") return false;
+        if (_monitorSubView == MonitorSubView.Pet)
+        {
+            if (HitRect(_petBackBtn, pos)) { ExitMonitorSubView(); return true; }
+            if (HitRect(_petDetachBtn, pos))
+            {
+                PetDetachToggleRequested?.Invoke(!_petDetached);
+                return true;
+            }
+            if (HitRect(_petStageRect, pos))
+            {
+                // 按下只给可逆弹性挤压；拖出超过阈值触发桌面分离，松手未拖出才计一次戳戳
+                _petStagePressing = true;
+                _petStageDragDetached = false;
+                _petStagePressPos = pos;
+                Pet.Spread = 3.2;
+                MarkDirty();
+                return true;
+            }
+            if (HitRect(_petActionBtns[0], pos)) { PetActionRequested?.Invoke(PetActionKind.PetStroke); return true; }
+            if (HitRect(_petActionBtns[1], pos)) { PetActionRequested?.Invoke(PetActionKind.Feed); return true; }
+            if (HitRect(_petActionBtns[2], pos)) { PetActionRequested?.Invoke(PetActionKind.Play); return true; }
+            int level = Math.Max(1, _petState.Level);
+            for (int i = 0; i < _petAccBtns.Length && i < PetAccessoryOrder.Length; i++)
+            {
+                if (HitRect(_petAccBtns[i], pos))
+                {
+                    string accId = PetAccessoryOrder[i];
+                    if (PetCompanionCatalog.IsAccessoryUnlocked(accId, level))
+                        PetAccessorySelected?.Invoke(accId);
+                    return true;
+                }
+            }
+            if (HitRect(_petStylePrevBtn, pos) || HitRect(_petStyleNextBtn, pos))
+            {
+                int delta = HitRect(_petStylePrevBtn, pos) ? -1 : 1;
+                int idx = Array.FindIndex(PetFaceAv.Styles, s => s.Id == Pet.Style);
+                if (idx < 0) idx = 0;
+                int next = (idx + delta + PetFaceAv.Styles.Length) % PetFaceAv.Styles.Length;
+                PetStyleSelected?.Invoke(PetFaceAv.Styles[next].Id);
+                return true;
+            }
+            if (HitRect(_petColorPrevBtn, pos) || HitRect(_petColorNextBtn, pos))
+            {
+                int delta = HitRect(_petColorPrevBtn, pos) ? -1 : 1;
+                int idx = Array.FindIndex(PetFaceAv.ColorThemes, c => c.Id == Pet.ColorTheme);
+                if (idx < 0) idx = 0;
+                int next = (idx + delta + PetFaceAv.ColorThemes.Length) % PetFaceAv.ColorThemes.Length;
+                PetColorSelected?.Invoke(PetFaceAv.ColorThemes[next].Id);
+                return true;
+            }
+            return false;
+        }
         if (_monitorSubView == MonitorSubView.Calendar)
         {
             if (HitRect(_calBackBtn, pos)) { ExitMonitorSubView(); return true; }
@@ -754,6 +1036,11 @@ public sealed partial class IslandCanvas : Control
             return false;
         }
 
+        if (HitRect(_petEntryPillRect, pos))
+        {
+            OpenPetSubView();
+            return true;
+        }
         if (HitRect(_calEntryPillRect, pos))
         {
             OpenCalendarSubView();
@@ -1054,6 +1341,7 @@ public sealed partial class IslandCanvas : Control
 
         if (View == "pet")
         {
+            _collapsedPetRect = viewRect;
             Pet.CpuTemp = Snapshot?.CpuTemp;                  // 情境（高温流汗）
             // macOS 下 DiskUsagePercent 是卷空间占用百分比而非磁盘实时 I/O 繁忙度，不能传给晕眩动画
             Pet.DiskActive = OperatingSystem.IsMacOS() ? 0 : (Snapshot?.DiskUsagePercent ?? 0);
@@ -1062,11 +1350,15 @@ public sealed partial class IslandCanvas : Control
             double petScale = Math.Clamp(viewRect.Height / 44.0, 0.64, 0.82);
             Pet.Draw(dc, viewRect.X + viewRect.Width / 2, cy + 0.8, petScale, 1, LookPoint, PointerNear);
         }
-        else if (View == "clock") DrawClock(dc, pal, viewRect, cy);
-        else if (View == "combo") DrawCombo(dc, pal, viewRect, cy);
-        else if (View == "ai") DrawAiQuotaCompact(dc, pal, viewRect, cy);
-        else if (View == "media") DrawMedia(dc, pal, viewRect, cy);
-        else DrawDash(dc, pal, viewRect, cy);
+        else
+        {
+            _collapsedPetRect = default;
+            if (View == "clock") DrawClock(dc, pal, viewRect, cy);
+            else if (View == "combo") DrawCombo(dc, pal, viewRect, cy);
+            else if (View == "ai") DrawAiQuotaCompact(dc, pal, viewRect, cy);
+            else if (View == "media") DrawMedia(dc, pal, viewRect, cy);
+            else DrawDash(dc, pal, viewRect, cy);
+        }
 
         if (cdSegW > 0 && viewRect.Width < r.Width)
         {
@@ -1077,7 +1369,7 @@ public sealed partial class IslandCanvas : Control
             _collapsedCountdownRect = default;
         }
 
-        // 收起态下挂浮层（倒计时到期横幅 / 1.5s 输入法轻提示 / 告警徽标）：无激活项时零绘制零占位
+        // 收起态下挂浮层（倒计时到期横幅 / 1.5s 输入法轻提示 / 告警徽标 / 1.5s 宠物情绪气泡）：无激活项时零绘制零占位
         _collapsedBannerRect = default;
         _bannerAckBtn = default;
         _bannerRestartBtn = default;
@@ -1093,6 +1385,10 @@ public sealed partial class IslandCanvas : Control
         if (_alert is not null)
         {
             DrawAlertBadge(dc, pal, r, overlayY);
+        }
+        else if (ShouldShowCollapsedPetBubble)
+        {
+            DrawCollapsedPetBubble(dc, pal, r, overlayY, _petState.Bubble);
         }
     }
 
@@ -1218,6 +1514,34 @@ public sealed partial class IslandCanvas : Control
         // 高温与低电都用 pal.Up（现有语义：红 = 过高 / 低电量告警）
         dc.DrawRectangle(RenderKit.BrushOf(pal.Up), RenderKit.PenOf(pal.Surface, 1, 0.6), bg);
         dc.DrawText(ft, new Point(x + (w - ft.Width) / 2, y + (h - ft.Height) / 2));
+    }
+
+    /// <summary>1.5s 收起态小形象轻语情绪气泡（空闲或存在告警/IME轻提示/倒计时到期横幅时零占位零绘制）。</summary>
+    private static void DrawCollapsedPetBubble(DrawingContext dc, Palette pal, Rect r, double y, PetBubbleSnapshot bubble)
+    {
+        string text = I18n.T(bubble.Text);
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        double fade = Math.Clamp(bubble.RemainingSeconds / 0.28, 0.0, 1.0);
+        if (fade <= 0.02) return;
+
+        var ft = RenderKit.Trimmed(text, 10.2, pal.Text, 176, true);
+        const double h = 23, padX = 10;
+        double w = Math.Max(44, ft.WidthIncludingTrailingWhitespace + padX * 2);
+        double x = r.X + (r.Width - w) / 2;
+        var box = SafeRect(x, y, w, h);
+        double rad = pal.SquareCorners ? 4 : h / 2;
+
+        using (dc.PushOpacity(fade))
+        {
+            dc.DrawRectangle(
+                RenderKit.Faint(pal.Surface, 0.96),
+                RenderKit.PenOf(pal.Accent, 0.95, 0.72),
+                new RoundedRect(box, rad));
+            dc.DrawText(ft, new Point(
+                box.X + (box.Width - ft.WidthIncludingTrailingWhitespace) / 2,
+                box.Y + (box.Height - ft.Height) / 2 - 0.3));
+        }
     }
 
     // ============ 收起态装饰（参考 Vibe Island 刘海岛）============
@@ -3069,6 +3393,18 @@ public sealed partial class IslandCanvas : Control
     // ==================== 展开态：四组卡片（占用 / 温度 / 上下速度 / 电池） ====================
     private void DrawMonitorPage(DrawingContext dc, Palette pal, Rect r, double y0)
     {
+        if (_monitorSubView == MonitorSubView.Pet)
+        {
+            ProcessSortButton = default;
+            ProcessCardRect = default;
+            _trafficEntryPillRect = default;
+            _trafficFooterRect = default;
+            _calEntryPillRect = default;
+            _petEntryPillRect = default;
+            DrawPetCompanionSubView(dc, pal, r, y0);
+            return;
+        }
+
         if (_monitorSubView == MonitorSubView.Calendar)
         {
             ProcessSortButton = default;
@@ -3076,6 +3412,7 @@ public sealed partial class IslandCanvas : Control
             _trafficEntryPillRect = default;
             _trafficFooterRect = default;
             _calEntryPillRect = default;
+            _petEntryPillRect = default;
             DrawCalendarSubView(dc, pal, r, y0);
             return;
         }
@@ -3087,6 +3424,7 @@ public sealed partial class IslandCanvas : Control
             _trafficEntryPillRect = default;
             _trafficFooterRect = default;
             _calEntryPillRect = default;
+            _petEntryPillRect = default;
             DrawTrafficDetailPage(dc, pal, r, y0);
             if (MonitorPaused)
             {
@@ -3100,6 +3438,9 @@ public sealed partial class IslandCanvas : Control
             return;
         }
 
+        _petBackBtn = _petStageRect = _petStylePrevBtn = _petStyleNextBtn = _petColorPrevBtn = _petColorNextBtn = default;
+        for (int i = 0; i < _petActionBtns.Length; i++) _petActionBtns[i] = default;
+        for (int i = 0; i < _petAccBtns.Length; i++) _petAccBtns[i] = default;
         _calBackBtn = _calPrevBtn = _calTodayBtn = _calNextBtn = default;
         _timerPrimaryBtn = _timerResetBtn = _timerAckBtn = _timerRestartBtn = default;
         for (int i = 0; i < _timerPresetBtns.Length; i++) _timerPresetBtns[i] = default;
@@ -3322,13 +3663,13 @@ public sealed partial class IslandCanvas : Control
             dc.DrawText(none, new Point(x2 + 16, cy + 8));
         }
 
-        // ⑤ 底部：左侧读数健康状态 + 右侧「月历与倒计时」二级下钻快捷徽标（绝不增第 7 个顶栏页签）
+        // ⑤ 底部：左侧读数健康状态 + 右侧「宠物」「月历与倒计时」二级下钻快捷徽标（绝不增第 7 个顶栏页签）
         double statusY = Math.Min(r.Bottom - 20, y2 + botH + 9);
         string calPillLabel = _countdown.IsActive
             ? $"⏱ {_countdown.FormattedRemaining} · {I18n.T("月历与倒计时")} ›"
             : $"{DateTime.Today:MM/dd} · {I18n.T("月历与倒计时")} ›";
-        var calPillFt = RenderKit.Text(calPillLabel, 9.5, pal.Accent, true);
-        double calPillW = Math.Min(r.Width * 0.48, calPillFt.WidthIncludingTrailingWhitespace + 14);
+        var calPillFt = RenderKit.Trimmed(calPillLabel, 9.5, pal.Accent, Math.Max(110, r.Width * 0.36), true);
+        double calPillW = Math.Clamp(calPillFt.WidthIncludingTrailingWhitespace + 14, 72, r.Width * 0.40);
         _calEntryPillRect = SafeRect(r.Right - pad - calPillW, statusY - 3, calPillW, 18);
         dc.DrawRectangle(
             RenderKit.Faint(pal.Accent, _hoverCalEntry ? (pal.IsDark ? 0.28 : 0.22) : (pal.IsDark ? 0.14 : 0.10)),
@@ -3338,7 +3679,20 @@ public sealed partial class IslandCanvas : Control
             _calEntryPillRect.X + (_calEntryPillRect.Width - calPillFt.WidthIncludingTrailingWhitespace) / 2,
             _calEntryPillRect.Y + (_calEntryPillRect.Height - calPillFt.Height) / 2 - 0.3));
 
-        double statusMaxW = Math.Max(80, _calEntryPillRect.X - (r.X + pad) - 10);
+        int petLv = Math.Max(1, _petState.Level);
+        string petPillLabel = $"♥ {I18n.T("宠物")} · Lv.{petLv} ›";
+        var petPillFt = RenderKit.Trimmed(petPillLabel, 9.5, pal.Accent, Math.Max(74, r.Width * 0.24), true);
+        double petPillW = Math.Clamp(petPillFt.WidthIncludingTrailingWhitespace + 14, 66, r.Width * 0.26);
+        _petEntryPillRect = SafeRect(_calEntryPillRect.X - 6 - petPillW, statusY - 3, petPillW, 18);
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Accent, _hoverPetEntry ? (pal.IsDark ? 0.28 : 0.22) : (pal.IsDark ? 0.14 : 0.10)),
+            _hoverPetEntry ? RenderKit.PenOf(pal.Accent, 0.85, 0.65) : null,
+            new RoundedRect(_petEntryPillRect, pal.SquareCorners ? 3 : 9));
+        dc.DrawText(petPillFt, new Point(
+            _petEntryPillRect.X + (_petEntryPillRect.Width - petPillFt.WidthIncludingTrailingWhitespace) / 2,
+            _petEntryPillRect.Y + (_petEntryPillRect.Height - petPillFt.Height) / 2 - 0.3));
+
+        double statusMaxW = Math.Max(70, _petEntryPillRect.X - (r.X + pad) - 10);
         if (s is not null)
         {
             var problems = new List<string>();
@@ -3372,6 +3726,286 @@ public sealed partial class IslandCanvas : Control
                 new RoundedRect(pr, pal.SquareCorners ? 3 : 8));
             dc.DrawText(pt, new Point(pr.X + 6, pr.Y + 2));
         }
+    }
+
+    // ==================== 监控页二级下钻：宠物伙伴子视图 ====================
+
+    private void DrawPetCompanionSubView(DrawingContext dc, Palette pal, Rect r, double y0)
+    {
+        _petBackBtn = _petDetachBtn = _petStageRect = _petStylePrevBtn = _petStyleNextBtn = _petColorPrevBtn = _petColorNextBtn = default;
+        for (int i = 0; i < _petActionBtns.Length; i++) _petActionBtns[i] = default;
+        for (int i = 0; i < _petAccBtns.Length; i++) _petAccBtns[i] = default;
+
+        const double pad = 16;
+        double left = r.X + pad;
+        double W = Math.Max(220, r.Width - pad * 2);
+        double cardRad = pal.SquareCorners ? 3 : 11;
+        double btnRad = pal.SquareCorners ? 3 : 7;
+
+        var st = _petState;
+        int level = Math.Max(1, st.Level);
+        int span = Math.Max(1, st.LevelSpan);
+        double frac = st.IsMaxLevel ? 1.0 : Math.Clamp((double)st.LevelProgress / span, 0.0, 1.0);
+        string moodLabel = I18n.T(PetCompanionCatalog.GetMoodLabel(st.EffectiveMood));
+
+        Rect PillBtn(string key, string text, double x, double y, double w, double h, bool primary = false, bool disabled = false)
+        {
+            bool hov = !disabled && _hoverPetBtn == key;
+            var rect = SafeRect(x, y, w, h);
+            IBrush bg = disabled
+                ? RenderKit.Faint(pal.Track, 0.42)
+                : primary
+                    ? RenderKit.Faint(pal.Accent, hov ? 1.0 : 0.88)
+                    : RenderKit.Faint(pal.Elevated, hov ? 0.98 : 0.84);
+            IPen? pen = primary
+                ? null
+                : RenderKit.PenOf(hov ? pal.Accent : pal.Rim, 0.85, disabled ? 0.30 : (hov ? 0.78 : 0.52));
+            dc.DrawRectangle(bg, pen, new RoundedRect(rect, btnRad));
+            Color fg = disabled ? pal.TextTertiary : (primary ? pal.Surface : (hov ? pal.Text : pal.TextDim));
+            var ft = RenderKit.Trimmed(I18n.T(text), 9.8, fg, Math.Max(24, rect.Width - 10), primary || hov);
+            dc.DrawText(ft, new Point(
+                rect.X + (rect.Width - ft.WidthIncludingTrailingWhitespace) / 2,
+                rect.Y + (rect.Height - ft.Height) / 2 - 0.3));
+            return rect;
+        }
+
+        // ① 顶部控制栏：← 返回 | 宠物伙伴 | 放到桌面/收回灵动岛 | 当前心情胶囊
+        var backFt = RenderKit.Text("← 返回", 9.8, pal.TextDim);
+        double backW = Math.Clamp(backFt.WidthIncludingTrailingWhitespace + 16, 56, 92);
+        _petBackBtn = PillBtn("back", "← 返回", left, y0, backW, 22);
+
+        var moodBadgeFt = RenderKit.Trimmed(moodLabel, 9.6, pal.Accent, 136, true);
+        double moodBadgeW = Math.Clamp(moodBadgeFt.WidthIncludingTrailingWhitespace + 16, 54, 148);
+        var moodBadgeRect = SafeRect(left + W - moodBadgeW, y0 + 1, moodBadgeW, 20);
+        dc.DrawRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.18 : 0.12),
+            RenderKit.PenOf(pal.Accent, 0.75, 0.50), new RoundedRect(moodBadgeRect, pal.SquareCorners ? 3 : 10));
+        dc.DrawText(moodBadgeFt, new Point(
+            moodBadgeRect.X + (moodBadgeRect.Width - moodBadgeFt.WidthIncludingTrailingWhitespace) / 2,
+            moodBadgeRect.Y + (moodBadgeRect.Height - moodBadgeFt.Height) / 2 - 0.3));
+
+        string detachLabel = _petDetached ? "收回灵动岛" : "放到桌面";
+        var detachFt = RenderKit.Trimmed(I18n.T(detachLabel), 9.6, pal.Text, 136, true);
+        double detachW = Math.Clamp(detachFt.WidthIncludingTrailingWhitespace + 18, 72, 144);
+        _petDetachBtn = PillBtn("detach", detachLabel, moodBadgeRect.X - detachW - 6, y0, detachW, 22, primary: _petDetached);
+
+        double titleAvail = Math.Max(48, _petDetachBtn.X - (_petBackBtn.Right + 10) - 6);
+        var titleFt = RenderKit.Trimmed(I18n.T("宠物伙伴"), 12.5, pal.Text, titleAvail, true);
+        dc.DrawText(titleFt, new Point(_petBackBtn.Right + 10, y0 + (22 - titleFt.Height) / 2));
+
+        // ② 主视觉区：左大号互动舞台 + 右好感进度/今日统计/3 轻互动按钮
+        double heroY = y0 + 28;
+        const double heroH = 148;
+        const double colGap = 10;
+        double stageW = Math.Clamp(W * 0.40, 180, 220);
+        double infoW = Math.Max(180, W - stageW - colGap);
+
+        _petStageRect = SafeRect(left, heroY, stageW, heroH);
+        bool stageGlow = _petStageHover || st.PurrIntensity > 0.05 || st.CelebrateIntensity > 0.05;
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.90 : 0.96),
+            RenderKit.PenOf(stageGlow ? pal.Accent : pal.Rim, stageGlow ? 1.1 : 0.8, stageGlow ? 0.78 : 0.52),
+            new RoundedRect(_petStageRect, cardRad));
+
+        // 实时 2x 宠物矢量预览（跟随光标、点击戳戳、悬停轻抚触发呼噜；拖出至桌面时轻度柔化并显示悬浮徽标）
+        _petStageCenter = new Point(_petStageRect.X + _petStageRect.Width * 0.5, _petStageRect.Y + _petStageRect.Height * 0.44);
+        Pet.CpuTemp = Snapshot?.CpuTemp;
+        Pet.DiskActive = OperatingSystem.IsMacOS() ? 0 : (Snapshot?.DiskUsagePercent ?? 0);
+        Pet.SurfaceColor = pal.Elevated;
+        Pet.AccentColor = pal.Accent;
+        Pet.Draw(dc, _petStageCenter.X, _petStageCenter.Y, 1.58, _petDetached ? 0.46 : 1.0, _petStageLook, _petStageHover);
+
+        // 已在桌面悬浮徽标（舞台左上角）
+        if (_petDetached)
+        {
+            var floatFt = RenderKit.Trimmed(I18n.T("已在桌面悬浮"), 8.8, pal.Accent, stageW * 0.62, true);
+            double fw = Math.Clamp(floatFt.WidthIncludingTrailingWhitespace + 12, 52, stageW - 16);
+            var fRect = SafeRect(_petStageRect.X + 8, _petStageRect.Y + 8, fw, 18);
+            dc.DrawRectangle(RenderKit.Faint(pal.Accent, pal.IsDark ? 0.22 : 0.14),
+                RenderKit.PenOf(pal.Accent, 0.8, 0.65), new RoundedRect(fRect, pal.SquareCorners ? 3 : 9));
+            dc.DrawText(floatFt, new Point(
+                fRect.X + (fRect.Width - floatFt.WidthIncludingTrailingWhitespace) / 2,
+                fRect.Y + (fRect.Height - floatFt.Height) / 2 - 0.3));
+        }
+
+        // 舞台右上角：瞬态互动情绪气泡芯片
+        if (st.Bubble.Active && !string.IsNullOrWhiteSpace(st.Bubble.Text))
+        {
+            double fade = Math.Clamp(st.Bubble.RemainingSeconds / 0.25, 0.0, 1.0);
+            var bFt = RenderKit.Trimmed(I18n.T(st.Bubble.Text), 9.4, pal.Text, stageW * 0.62, true);
+            double bw = Math.Clamp(bFt.WidthIncludingTrailingWhitespace + 14, 38, stageW - 16);
+            var bRect = SafeRect(_petStageRect.Right - bw - 8, _petStageRect.Y + 8, bw, 20);
+            using (dc.PushOpacity(fade))
+            {
+                dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.95), RenderKit.PenOf(pal.Accent, 0.85, 0.7),
+                    new RoundedRect(bRect, pal.SquareCorners ? 3 : 10));
+                dc.DrawText(bFt, new Point(
+                    bRect.X + (bRect.Width - bFt.WidthIncludingTrailingWhitespace) / 2,
+                    bRect.Y + (bRect.Height - bFt.Height) / 2 - 0.3));
+            }
+        }
+
+        // 舞台底部提示语
+        string stageTip = _petDetached ? "悬停轻抚小形象可触发呼噜互动" : "拖出宠物或点击放到桌面";
+        var tipFt = RenderKit.Trimmed(I18n.T(stageTip), 8.8, pal.TextTertiary, stageW - 16, false);
+        dc.DrawText(tipFt, new Point(
+            _petStageRect.X + (_petStageRect.Width - tipFt.WidthIncludingTrailingWhitespace) / 2,
+            _petStageRect.Bottom - tipFt.Height - 8));
+
+        // 右卡：等级、亲密度进度条、今日统计、3 个轻互动按钮
+        var infoCard = SafeRect(_petStageRect.Right + colGap, heroY, infoW, heroH);
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.88 : 0.95),
+            RenderKit.PenOf(pal.Rim, 0.8, 0.52),
+            new RoundedRect(infoCard, cardRad));
+
+        double ix = infoCard.X + 12;
+        double iw = Math.Max(120, infoCard.Width - 24);
+        double iy = infoCard.Y + 11;
+
+        var lvBadgeFt = RenderKit.Text($"Lv.{level}", 10.5, pal.Surface, true);
+        double lvBadgeW = Math.Max(36, lvBadgeFt.WidthIncludingTrailingWhitespace + 12);
+        var lvBadgeRect = SafeRect(ix, iy, lvBadgeW, 20);
+        dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(lvBadgeRect, pal.SquareCorners ? 3 : 10));
+        dc.DrawText(lvBadgeFt, new Point(
+            lvBadgeRect.X + (lvBadgeRect.Width - lvBadgeFt.WidthIncludingTrailingWhitespace) / 2,
+            lvBadgeRect.Y + (lvBadgeRect.Height - lvBadgeFt.Height) / 2 - 0.3));
+
+        string progressLabel = st.IsMaxLevel ? I18n.T("已满级") : $"{st.LevelProgress}/{span}";
+        var progFt = RenderKit.Text(progressLabel, 10, st.IsMaxLevel ? pal.Accent : pal.TextDim, true);
+        dc.DrawText(progFt, new Point(ix + iw - progFt.WidthIncludingTrailingWhitespace, iy + 3));
+
+        double affAvail = Math.Max(48, (ix + iw - progFt.WidthIncludingTrailingWhitespace) - (lvBadgeRect.Right + 8) - 6);
+        var affFt = RenderKit.Trimmed(I18n.T("亲密度"), 11, pal.Text, affAvail, true);
+        dc.DrawText(affFt, new Point(lvBadgeRect.Right + 8, iy + 2.5));
+
+        // 亲密进度条
+        double barY = iy + 27;
+        dc.DrawRectangle(RenderKit.BrushOf(pal.Track), null, new RoundedRect(SafeRect(ix, barY, iw, 6), 3));
+        if (frac > 0.005)
+            dc.DrawRectangle(RenderKit.BrushOf(pal.Accent), null, new RoundedRect(SafeRect(ix, barY, Math.Max(6, iw * frac), 6), 3));
+
+        // 今日陪伴与互动统计
+        double statY = barY + 13;
+        string compStr = I18n.T($"已陪伴 {st.TodayCompanionMinutes} 分钟");
+        string interStr = I18n.T($"{st.TodayInteractions} 次互动");
+        var statFt = RenderKit.Trimmed($"{compStr} · {interStr}", 9.6, pal.TextDim, iw, false);
+        dc.DrawText(statFt, new Point(ix, statY));
+
+        string moodRowText = $"{I18n.T("当前心情")}: {moodLabel}";
+        var moodRowFt = RenderKit.Trimmed(moodRowText, 9.4, pal.TextTertiary, iw, false);
+        dc.DrawText(moodRowFt, new Point(ix, statY + 17));
+
+        // 3 个轻互动按钮：摸摸头 / 投喂零食 / 逗一逗
+        double actY = infoCard.Bottom - 40;
+        const double actGap = 6, actH = 29;
+        double actW = Math.Max(50, (iw - actGap * 2) / 3.0);
+        _petActionBtns[0] = PillBtn("act0", "摸摸头", ix, actY, actW, actH, primary: true);
+        _petActionBtns[1] = PillBtn("act1", "投喂零食", ix + actW + actGap, actY, actW, actH);
+        _petActionBtns[2] = PillBtn("act2", "逗一逗", ix + (actW + actGap) * 2, actY, actW, actH);
+
+        // ③ 配饰选择器卡片（2 行 × 4 列，解锁可点、未解锁灰显 Lv.X 解锁）
+        double accCardY = heroY + heroH + 10;
+        const double accCardH = 98;
+        var accCard = SafeRect(left, accCardY, W, accCardH);
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.88 : 0.95),
+            RenderKit.PenOf(pal.Rim, 0.8, 0.52),
+            new RoundedRect(accCard, cardRad));
+
+        double ax0 = accCard.X + 12;
+        double aw = Math.Max(180, accCard.Width - 24);
+        var accTitleFt = RenderKit.Text("配饰", 10.8, pal.Text, true);
+        dc.DrawText(accTitleFt, new Point(ax0, accCard.Y + 8));
+
+        string effAccLabel = PetCompanionCatalog.TryGetAccessory(st.EffectiveAccessory, out var effInfo)
+            ? I18n.T(effInfo.Label) : I18n.T("无配饰");
+        var effAccFt = RenderKit.Trimmed(effAccLabel, 9.4, pal.TextTertiary, aw * 0.5, false);
+        dc.DrawText(effAccFt, new Point(ax0 + aw - effAccFt.WidthIncludingTrailingWhitespace, accCard.Y + 9));
+
+        const double cellGapX = 6, cellGapY = 6, cellH = 28;
+        double cellW = Math.Max(46, (aw - cellGapX * 3) / 4.0);
+        double gridTop = accCard.Y + 29;
+        for (int i = 0; i < PetAccessoryOrder.Length && i < _petAccBtns.Length; i++)
+        {
+            string accId = PetAccessoryOrder[i];
+            if (!PetCompanionCatalog.TryGetAccessory(accId, out var info)) continue;
+            bool unlocked = level >= info.UnlockLevel;
+            bool selected = string.Equals(ConfiguredPetAccessory, accId, StringComparison.OrdinalIgnoreCase);
+            bool hov = unlocked && _hoverPetBtn == $"acc{i}";
+            int row = i / 4;
+            int col = i % 4;
+            var cell = SafeRect(ax0 + col * (cellW + cellGapX), gridTop + row * (cellH + cellGapY), cellW, cellH);
+            _petAccBtns[i] = cell;
+
+            IBrush bg = !unlocked
+                ? RenderKit.Faint(pal.Track, 0.36)
+                : selected
+                    ? RenderKit.Faint(pal.Accent, pal.IsDark ? 0.24 : 0.16)
+                    : RenderKit.Faint(pal.Surface, hov ? 0.92 : 0.66);
+            IPen pen = !unlocked
+                ? RenderKit.PenOf(pal.Rim, 0.7, 0.28)
+                : RenderKit.PenOf(selected || hov ? pal.Accent : pal.Rim, selected ? 1.05 : 0.8, selected ? 0.85 : (hov ? 0.7 : 0.45));
+            dc.DrawRectangle(bg, pen, new RoundedRect(cell, btnRad));
+
+            if (unlocked)
+            {
+                var lblFt = RenderKit.Trimmed(I18n.T(info.Label), 9.6, selected ? pal.Accent : pal.Text, cell.Width - 10, selected || hov);
+                dc.DrawText(lblFt, new Point(
+                    cell.X + (cell.Width - lblFt.WidthIncludingTrailingWhitespace) / 2,
+                    cell.Y + (cell.Height - lblFt.Height) / 2 - 0.3));
+            }
+            else
+            {
+                var lblFt = RenderKit.Trimmed(I18n.T(info.Label), 8.6, pal.TextTertiary, cell.Width - 8, false);
+                var lockFt = RenderKit.Trimmed(I18n.T($"Lv.{info.UnlockLevel} 解锁"), 8.0, pal.TextTertiary, cell.Width - 8, false);
+                dc.DrawText(lblFt, new Point(
+                    cell.X + (cell.Width - lblFt.WidthIncludingTrailingWhitespace) / 2,
+                    cell.Y + 2));
+                dc.DrawText(lockFt, new Point(
+                    cell.X + (cell.Width - lockFt.WidthIncludingTrailingWhitespace) / 2,
+                    cell.Y + cell.Height - lockFt.Height - 2));
+            }
+        }
+
+        // ④ 外观与配色快捷切换栏（款式 & 配色双循环器）
+        double lookY = accCardY + accCardH + 10;
+        double lookH = Math.Clamp(r.Bottom - lookY - 12, 48, 58);
+        var lookCard = SafeRect(left, lookY, W, lookH);
+        dc.DrawRectangle(
+            RenderKit.Faint(pal.Elevated, pal.IsDark ? 0.88 : 0.95),
+            RenderKit.PenOf(pal.Rim, 0.8, 0.52),
+            new RoundedRect(lookCard, cardRad));
+
+        double lx0 = lookCard.X + 12;
+        double lw = Math.Max(180, lookCard.Width - 24);
+        var lookTitleFt = RenderKit.Text("外观与配色", 10.2, pal.TextDim, true);
+        dc.DrawText(lookTitleFt, new Point(lx0, lookCard.Y + 6));
+
+        double cycY = lookCard.Y + 24;
+        const double cycH = 24, arrowW = 24;
+        double halfW = Math.Max(90, (lw - 10) / 2.0);
+
+        string curStyleLabel = Pet.Style;
+        foreach (var (id, lbl) in PetFaceAv.Styles)
+            if (id == Pet.Style) { curStyleLabel = I18n.T(lbl); break; }
+        string curColorLabel = Pet.ColorTheme;
+        foreach (var (id, lbl) in PetFaceAv.ColorThemes)
+            if (id == Pet.ColorTheme) { curColorLabel = I18n.T(lbl); break; }
+
+        void DrawCycler(string prevKey, string nextKey, string valueText, double x, out Rect prevR, out Rect nextR)
+        {
+            prevR = PillBtn(prevKey, "‹", x, cycY, arrowW, cycH);
+            nextR = PillBtn(nextKey, "›", x + halfW - arrowW, cycY, arrowW, cycH);
+            var mid = SafeRect(prevR.Right + 4, cycY, Math.Max(20, halfW - arrowW * 2 - 8), cycH);
+            dc.DrawRectangle(RenderKit.Faint(pal.Surface, 0.65), RenderKit.PenOf(pal.Rim, 0.7, 0.4), new RoundedRect(mid, btnRad));
+            var vFt = RenderKit.Trimmed(valueText, 9.6, pal.Text, mid.Width - 10, true);
+            dc.DrawText(vFt, new Point(
+                mid.X + (mid.Width - vFt.WidthIncludingTrailingWhitespace) / 2,
+                mid.Y + (mid.Height - vFt.Height) / 2 - 0.3));
+        }
+
+        DrawCycler("style-prev", "style-next", curStyleLabel, lx0, out _petStylePrevBtn, out _petStyleNextBtn);
+        DrawCycler("color-prev", "color-next", curColorLabel, lx0 + halfW + 10, out _petColorPrevBtn, out _petColorNextBtn);
     }
 
     // ==================== 监控页二级下钻：月历 / 农历 + 倒计时 / 番茄钟子视图 ====================

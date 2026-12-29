@@ -325,6 +325,27 @@ public static class I18n
             result = ForLang(lang, $"Translation API error ({rs})", $"翻訳 API エラー ({rs})", $"翻譯介面錯誤 ({rs})");
             return true;
         }
+        var mPetUnlock = Regex.Match(s, @"^Lv\.(\d+)\s*解锁$");
+        if (mPetUnlock.Success)
+        {
+            string lv = mPetUnlock.Groups[1].Value;
+            result = ForLang(lang, $"Unlock at Lv.{lv}", $"Lv.{lv}で解放", $"Lv.{lv} 解鎖");
+            return true;
+        }
+        var mPetTogether = Regex.Match(s, @"^已陪伴\s*(\d+)\s*分钟$");
+        if (mPetTogether.Success)
+        {
+            string mins = mPetTogether.Groups[1].Value;
+            result = ForLang(lang, $"{mins}m together", $"{mins}分一緒", $"已陪伴 {mins} 分鐘");
+            return true;
+        }
+        var mPetInteract = Regex.Match(s, @"^(\d+)\s*次互动$");
+        if (mPetInteract.Success)
+        {
+            string cnt = mPetInteract.Groups[1].Value;
+            result = ForLang(lang, $"{cnt} interactions", $"{cnt}回ふれあい", $"{cnt} 次互動");
+            return true;
+        }
 
         // 2. 监控页动态指标
         if (s.StartsWith("显存 ", StringComparison.Ordinal))
@@ -2234,6 +2255,94 @@ public static class I18n
         ["端午节"] = ("Dragon Boat Festival", "端午節", "端午節"),
         ["中秋节"] = ("Mid-Autumn Festival", "中秋節", "中秋節"),
         ["国庆节"] = ("National Day", "国慶節", "國慶節"),
+
+        // 虚拟宠物陪伴升级：子视图、互动按钮、配饰、设置项、心情标签与轻语气泡
+        ["宠物伙伴"] = ("Pet Companion", "ペット相棒", "寵物夥伴"),
+        ["宠物"] = ("Pet", "ペット", "寵物"),
+        ["好感度"] = ("Affinity", "なかよし度", "好感度"),
+        ["亲密度"] = ("Affinity", "親密度", "親密度"),
+        ["已满级"] = ("Max Level", "最大レベル", "已滿級"),
+        ["今日陪伴"] = ("Today Together", "今日の相棒時間", "今日陪伴"),
+        ["今日互动"] = ("Today Interactions", "今日のふれあい", "今日互動"),
+        ["累计轻抚"] = ("Total Pets", "累計なでなで", "累計輕撫"),
+        ["当前心情"] = ("Mood", "いまの気分", "目前心情"),
+        ["配饰"] = ("Accessory", "アクセサリー", "配飾"),
+        ["外观与配色"] = ("Style & Color", "スタイル・カラー", "外觀與配色"),
+        ["悬停轻抚小形象可触发呼噜互动"] = ("Move pointer back and forth over the pet to pet it", "ペットの上でカーソルを左右に動かしてなでなで", "懸停輕撫小形象可觸發呼嚕互動"),
+
+        ["摸摸头"] = ("Pet", "なでなで", "摸摸頭"),
+        ["投喂零食"] = ("Feed", "おやつ", "投餵零食"),
+        ["逗一逗"] = ("Play", "あそぶ", "逗一逗"),
+
+        ["无配饰"] = ("None", "なし", "無配飾"),
+        ["情境自动"] = ("Auto (Context)", "自動（状況連動）", "情境自動"),
+        ["小芽"] = ("Sprout", "ふたば", "小芽"),
+        ["蝴蝶结"] = ("Ribbon Bow", "リボン", "蝴蝶結"),
+        ["墨镜"] = ("Sunglasses", "サングラス", "墨鏡"),
+        ["皇冠"] = ("Crown", "王冠", "皇冠"),
+        ["光环"] = ("Halo", "ヘイロー", "光環"),
+        ["未解锁"] = ("Locked", "未解放", "未解鎖"),
+
+        ["小形象配饰"] = ("Pet Accessory", "ペットアクセサリー", "小形象配飾"),
+        ["小形象情绪气泡"] = ("Pet Mood Bubble", "ペット感情吹き出し", "小形象情緒氣泡"),
+        ["互动或情境变化时弹出 1.5 秒轻语气泡"] = ("Show a brief 1.5s mood bubble on interactions or context changes", "ふれあいや状況変化時に1.5秒の吹き出しを表示", "互動或情境變化時彈出 1.5 秒輕語氣泡"),
+        ["小形象情境联动"] = ("Pet Context Reactions", "ペット状況連動", "小形象情境聯動"),
+        ["跟随听歌、倒计时、电量与负载变化自动切换表情"] = ("React automatically to music, timers, battery, and system load", "音楽・タイマー・バッテリー・負荷に合わせて表情が変化", "跟隨聽歌、倒數計時、電量與負載變化自動切換表情"),
+
+        ["悠闲发呆"] = ("Relaxed", "のんびり", "悠閒發呆"),
+        ["呼噜开心"] = ("Purring", "ごろごろ", "呼嚕開心"),
+        ["元气满满"] = ("Happy", "ごきげん", "元氣滿滿"),
+        ["闪闪发光"] = ("Playful", "きらきら", "閃閃發光"),
+        ["庆祝时刻"] = ("Celebrating", "お祝い中", "慶祝時刻"),
+        ["呀! 吓一跳"] = ("Surprised", "びっくり", "呀! 嚇一跳"),
+        ["哈哈大笑"] = ("Laughing", "にこにこ", "哈哈大笑"),
+        ["满心欢喜"] = ("Loving", "メロメロ", "滿心歡喜"),
+        ["有点害羞"] = ("Shy", "てれてれ", "有點害羞"),
+        ["好热流汗"] = ("Overheated", "あつい", "好熱流汗"),
+        ["有点晕眩"] = ("Dizzy", "くらくら", "有點暈眩"),
+        ["电量虚弱"] = ("Low Battery", "電池ピンチ", "電量虛弱"),
+        ["充电充能"] = ("Charging Up", "充電パワー", "充電充能"),
+        ["好奇探头"] = ("Curious Peek", "ちらっ", "好奇探頭"),
+        ["专注陪伴"] = ("Focused", "集中モード", "專注陪伴"),
+        ["听歌律动"] = ("Grooving", "音楽ノリノリ", "聽歌律動"),
+        ["深夜困倦"] = ("Sleepy", "ねむい", "深夜困倦"),
+
+        ["摸摸头 ♥"] = ("Purr ♥", "なでなで ♥", "摸摸頭 ♥"),
+        ["真好吃"] = ("Yum!", "おいしい!", "真好吃"),
+        ["好开心"] = ("Yay!", "たのしい!", "好開心"),
+        ["完成!"] = ("Done!", "完了!", "完成!"),
+        ["复制啦"] = ("Copied!", "コピーした!", "複製啦"),
+        ["充电中 ⚡"] = ("Charging ⚡", "充電中 ⚡", "充電中 ⚡"),
+        ["专注中"] = ("Focusing", "集中中", "專注中"),
+        ["好烫!"] = ("So hot!", "あつい!", "好燙!"),
+        ["电量告急"] = ("Low batt!", "電池ピンチ!", "電量告急"),
+        ["有点晕"] = ("Dizzy...", "くらくら…", "有點暈"),
+        ["晚安 zZ"] = ("Sleepy zZ", "おやすみ zZ", "晚安 zZ"),
+
+        // 桌面独立悬浮宠物（双端菜单、设置中心、吸附提示与尺寸档位；注意 "大小" 与输入法徽标 "中" 已在上文定义）
+        ["放到桌面"] = ("Float on Desktop", "デスクトップに出す", "放到桌面"),
+        ["收回灵动岛"] = ("Dock to Island", "アイランドに戻す", "收回靈動島"),
+        ["松手收回灵动岛"] = ("Release to Dock", "離してアイランドに戻す", "放開收回靈動島"),
+        ["已在桌面悬浮"] = ("Floating on Desktop", "デスクトップに表示中", "已在桌面懸浮"),
+        ["桌面独立小宠"] = ("Floating Desktop Pet", "デスクトップ独立ペット", "桌面獨立小寵"),
+        ["可拖出宠物到桌面悬浮（支持 Alt 拖出与拖回吸附）"] = ("Detach the pet to float on your desktop (Alt+drag out & drag back to dock)", "ペットをデスクトップに独立表示できます（Alt ドラッグで取り出し・戻して吸着）", "可拖出寵物到桌面懸浮（支援 Alt 拖出與拖回吸附）"),
+        ["桌面宠大小"] = ("Desktop Pet Size", "デスクトップペットのサイズ", "桌面寵大小"),
+        ["桌面宠偶尔散步"] = ("Occasional Stroll", "ときどきお散歩", "桌面寵偶爾散步"),
+        ["开启后在桌面空闲时偶发小步溜达，默认原地安静陪伴"] = ("Occasionally take short strolls when idle on the desktop; stays still by default", "オンにするとデスクトップ待機時にときどきお散歩します（既定は静かに待機）", "開啟後在桌面閒置時偶發小步溜達，預設原地安靜陪伴"),
+        ["桌面宠始终置顶"] = ("Desktop Pet Always on Top", "デスクトップペットを常に最前面", "桌面寵始終置頂"),
+        ["桌面宠位置已重置"] = ("Desktop pet position reset", "デスクトップペットの位置をリセットしました", "桌面寵位置已重設"),
+        ["小"] = ("Small", "小", "小"),
+        ["中等"] = ("Medium", "中", "中等"),
+        ["大"] = ("Large", "大", "大"),
+        ["小号"] = ("Small", "小", "小號"),
+        ["中号"] = ("Medium", "中", "中號"),
+        ["大号"] = ("Large", "大", "大號"),
+        ["偶尔散步"] = ("Occasional Stroll", "ときどきお散歩", "偶爾散步"),
+        ["始终置顶"] = ("Always on Top", "常に最前面", "始終置頂"),
+        ["打开宠物伙伴"] = ("Open Pet Companion", "ペット相棒を開く", "開啟寵物夥伴"),
+        ["欢迎回来 ♥"] = ("Welcome back ♥", "おかえり ♥", "歡迎回來 ♥"),
+        ["按住 Alt 拖出到桌面，或点击按钮释放"] = ("Hold Alt and drag onto the desktop, or click the button to float", "Alt キーを押しながらドラッグ、またはボタンでデスクトップに出す", "按住 Alt 拖出到桌面，或點擊按鈕釋放"),
+        ["拖出宠物或点击放到桌面"] = ("Drag the pet out or click Float on Desktop", "ペットを外へドラッグ、または「デスクトップに出す」をクリック", "拖出寵物或點擊放到桌面"),
     };
 
     // ==================== 繁體中文术语优先替换 + 简繁字表兜底 ====================

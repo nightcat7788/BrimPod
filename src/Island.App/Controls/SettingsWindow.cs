@@ -34,6 +34,13 @@ public sealed class SettingsWindow : Window
         public Action<string> SetCompactView = _ => { };
         public Action<string> SetPetStyle = _ => { };
         public Action<string> SetPetColor = _ => { };
+        public Action<string> SetPetAccessory = _ => { };
+        public Action<bool> SetPetBubbleEnabled = _ => { };
+        public Action<bool> SetPetContextReactEnabled = _ => { };
+        public Action<bool> SetPetDetached = _ => { };
+        public Action<string> SetDesktopPetSize = _ => { };
+        public Action<bool> SetDesktopPetStroll = _ => { };
+        public Action<bool> SetDesktopPetAlwaysOnTop = _ => { };
         public Action<bool> SetPetAutoCycle = _ => { };
         public Action<bool> SetPetHoverOnly = _ => { };
         public Action<int> SetPetPhaseSeconds = _ => { };
@@ -72,6 +79,13 @@ public sealed class SettingsWindow : Window
     private ToggleSwitch? _notificationToggle;
     private TextBlock? _notificationError;
     private ComboBox? _edgeCombo;
+    private ComboBox? _petAccessoryCombo;
+    private ToggleSwitch? _petBubbleToggle;
+    private ToggleSwitch? _petContextReactToggle;
+    private ToggleSwitch? _petDetachedToggle;
+    private ComboBox? _desktopPetSizeCombo;
+    private ToggleSwitch? _desktopPetStrollToggle;
+    private ToggleSwitch? _desktopPetAlwaysOnTopToggle;
     private Action? _refreshAutostartText;
     private Action? _refreshPawnIoText;
     private Action? _refreshAiColumnsUi;
@@ -134,6 +148,15 @@ public sealed class SettingsWindow : Window
         ("vivid", "多彩默认（款式专属）"), ("accent", "跟随主题色"), ("sakura", "樱花粉"),
         ("ice", "冰晶蓝"), ("mint", "薄荷绿"), ("amber", "琥珀金"),
         ("violet", "霓虹紫"), ("coral", "珊瑚橙"), ("white", "极简纯白"),
+    };
+    private static readonly (string Id, string Label)[] PetAccessories =
+    {
+        ("auto", "情境自动"), ("none", "无配饰"), ("sprout", "小芽"), ("bow", "蝴蝶结"),
+        ("headphones", "耳机"), ("sunglasses", "墨镜"), ("crown", "皇冠"), ("halo", "光环"),
+    };
+    private static readonly (string Id, string Label)[] DesktopPetSizes =
+    {
+        ("small", "小号"), ("medium", "中号"), ("large", "大号"),
     };
     private static readonly (string Id, string Label)[] GlassReflections =
     {
@@ -561,6 +584,16 @@ public sealed class SettingsWindow : Window
         _settings.CompactView = "combo";
         _settings.PetStyle = "classic";
         _settings.PetColor = "vivid";
+        _settings.PetAccessory = "auto";
+        _settings.PetBubbleEnabled = true;
+        _settings.PetContextReactEnabled = true;
+        _settings.PetDetached = false;
+        _settings.DesktopPetPosX = DesktopPetPolicy.DefaultPosX;
+        _settings.DesktopPetPosY = DesktopPetPolicy.DefaultPosY;
+        _settings.DesktopPetScreenBounds = "";
+        _settings.DesktopPetSize = "medium";
+        _settings.DesktopPetStroll = false;
+        _settings.DesktopPetAlwaysOnTop = true;
         _settings.City = "";
         _settings.ClickThrough = false;
         _settings.IndicatorOnMaximize = true;
@@ -635,7 +668,21 @@ public sealed class SettingsWindow : Window
         _host.SetCompactView("combo");
         _host.SetPetStyle("classic");
         _host.SetPetColor("vivid");
+        _host.SetPetAccessory("auto");
+        _host.SetPetBubbleEnabled(true);
+        _host.SetPetContextReactEnabled(true);
+        _host.SetPetDetached(false);
+        _host.SetDesktopPetSize("medium");
+        _host.SetDesktopPetStroll(false);
+        _host.SetDesktopPetAlwaysOnTop(true);
         _host.SetPetAutoCycle(true);
+        SyncComboSelection(_petAccessoryCombo, "auto");
+        if (_petBubbleToggle is not null) _petBubbleToggle.IsChecked = true;
+        if (_petContextReactToggle is not null) _petContextReactToggle.IsChecked = true;
+        if (_petDetachedToggle is not null) _petDetachedToggle.IsChecked = false;
+        SyncComboSelection(_desktopPetSizeCombo, "medium");
+        if (_desktopPetStrollToggle is not null) _desktopPetStrollToggle.IsChecked = false;
+        if (_desktopPetAlwaysOnTopToggle is not null) _desktopPetAlwaysOnTopToggle.IsChecked = true;
         _host.SetPetHoverOnly(false);
         _host.SetPetPhaseSeconds(10);
         _host.SetInfoPhaseSeconds(30);
@@ -666,6 +713,7 @@ public sealed class SettingsWindow : Window
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -719,6 +767,9 @@ public sealed class SettingsWindow : Window
                 if (_lastStatusRaw is not null) ShowStatus(_lastStatusRaw);
             });
         Cell(2, 1, "界面语言", langCb);
+        _petAccessoryCombo = Combo(PetAccessories, _settings.PetAccessory,
+            v => { _settings.PetAccessory = v; _settings.RequestSave(); _host.SetPetAccessory(v); });
+        Cell(3, 0, "小形象配饰", _petAccessoryCombo);
 
         var card = Card("外观设置");
         card.Add(grid);
@@ -825,6 +876,24 @@ public sealed class SettingsWindow : Window
             new[] { ("10", "10 秒"), ("15", "15 秒"), ("20", "20 秒"), ("30", "30 秒（默认）"), ("45", "45 秒"), ("60", "60 秒"), ("120", "120 秒") },
             _settings.InfoPhaseSeconds.ToString(),
             v => { int sec = int.Parse(v); _settings.InfoPhaseSeconds = sec; _settings.RequestSave(); _host.SetInfoPhaseSeconds(sec); })));
+        _petBubbleToggle = new ToggleSwitch(_p, _settings.PetBubbleEnabled, "小形象情绪气泡");
+        _petBubbleToggle.Changed += v => { _settings.PetBubbleEnabled = v; _settings.RequestSave(); _host.SetPetBubbleEnabled(v); };
+        behavior.Add(RowWithSubtitle("小形象情绪气泡", "互动或情境变化时弹出 1.5 秒轻语气泡", _petBubbleToggle));
+        _petContextReactToggle = new ToggleSwitch(_p, _settings.PetContextReactEnabled, "小形象情境联动");
+        _petContextReactToggle.Changed += v => { _settings.PetContextReactEnabled = v; _settings.RequestSave(); _host.SetPetContextReactEnabled(v); };
+        behavior.Add(RowWithSubtitle("小形象情境联动", "跟随听歌、倒计时、电量与负载变化自动切换表情", _petContextReactToggle));
+        _petDetachedToggle = new ToggleSwitch(_p, _settings.PetDetached, "桌面独立小宠");
+        _petDetachedToggle.Changed += v => { _settings.PetDetached = v; _settings.RequestSave(); _host.SetPetDetached(v); };
+        behavior.Add(RowWithSubtitle("桌面独立小宠", "可拖出宠物到桌面悬浮（支持 Alt 拖出与拖回吸附）", _petDetachedToggle));
+        _desktopPetSizeCombo = Combo(DesktopPetSizes, DesktopPetPolicy.NormalizeSize(_settings.DesktopPetSize),
+            v => { _settings.DesktopPetSize = v; _settings.RequestSave(); _host.SetDesktopPetSize(v); });
+        behavior.Add(Row("桌面宠大小", _desktopPetSizeCombo));
+        _desktopPetStrollToggle = new ToggleSwitch(_p, _settings.DesktopPetStroll, "桌面宠偶尔散步");
+        _desktopPetStrollToggle.Changed += v => { _settings.DesktopPetStroll = v; _settings.RequestSave(); _host.SetDesktopPetStroll(v); };
+        behavior.Add(RowWithSubtitle("桌面宠偶尔散步", "开启后在桌面空闲时偶发小步溜达，默认原地安静陪伴", _desktopPetStrollToggle));
+        _desktopPetAlwaysOnTopToggle = new ToggleSwitch(_p, _settings.DesktopPetAlwaysOnTop, "桌面宠始终置顶");
+        _desktopPetAlwaysOnTopToggle.Changed += v => { _settings.DesktopPetAlwaysOnTop = v; _settings.RequestSave(); _host.SetDesktopPetAlwaysOnTop(v); };
+        behavior.Add(Row("桌面宠始终置顶", _desktopPetAlwaysOnTopToggle));
         behavior.Add(ToggleRow("鼠标穿透（只显示不拦截，游戏适用）", _settings.ClickThrough,
             v => { _settings.ClickThrough = v; _settings.RequestSave(); _host.SetClickThrough(v); }));
         // 渲染模式在创建窗口之前就定了，所以只写设置、重启后才生效

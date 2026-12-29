@@ -71,6 +71,8 @@ RunSuite(nameof(FeatureSuiteTests), () => FeatureSuiteTests.Run(Check));
 RunSuite(nameof(AssistantTests), () => AssistantTests.Run(Check));
 RunSuite(nameof(NetworkTrafficTests), () => NetworkTrafficTests.Run(Check));
 RunSuite(nameof(EnhancementsCoreTests), () => EnhancementsCoreTests.Run(Check));
+RunSuite(nameof(PetCompanionTests), () => PetCompanionTests.Run(Check));
+RunSuite(nameof(DesktopPetTests), () => DesktopPetTests.Run(Check));
 
 if (failures.Count > 0)
 {

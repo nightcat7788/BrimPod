@@ -454,6 +454,10 @@ public partial class App : Application
         timerMenu.Items.Add(new System.Windows.Controls.Separator());
         timerMenu.Items.Add(MenuItem("月历与倒计时", (_, _) => _island?.OpenCalendarAndTimerView()));
         menu.Items.Add(timerMenu);
+        menu.Items.Add(MenuItem("宠物伙伴", (_, _) => _island?.OpenPetCompanionView()));
+        var detachPetItem = new System.Windows.Controls.MenuItem { Header = "放到桌面" };
+        detachPetItem.Click += (_, _) => _island?.SetPetDetached(!_settings.PetDetached, showWelcomeFeedback: _settings.PetDetached);
+        menu.Items.Add(detachPetItem);
 
         // 界面语言快捷切换
         var langMenu = new System.Windows.Controls.MenuItem { Header = "界面语言" };
@@ -493,6 +497,8 @@ public partial class App : Application
             timerResetItem.IsEnabled = cdSnap.IsActive;
             timerAckItem.Visibility = cdSnap.IsFinished ? Visibility.Visible : Visibility.Collapsed;
             timerRestartItem.IsEnabled = cdSnap.State != Island.Core.Monitoring.CountdownState.Idle || _settings.LastTimerMinutes > 0;
+            detachPetItem.Header = Island.Core.Monitoring.I18n.T(_settings.PetDetached ? "收回灵动岛" : "放到桌面");
+            detachPetItem.IsChecked = _settings.PetDetached;
             string curLang = Island.Core.Monitoring.I18n.NormalizeSettingCode(_settings.Language);
             foreach (var (code, li) in langEntries)
             {
@@ -519,6 +525,13 @@ public partial class App : Application
             SetCompactView = v => _island?.SetCompactView(v),
             SetPetStyle = s => _island?.SetPetStyle(s),
             SetPetColor = c => _island?.SetPetColor(c),
+            SetPetAccessory = a => _island?.SetPetAccessory(a),
+            SetPetBubbleEnabled = on => _island?.SetPetBubbleEnabled(on),
+            SetPetContextReactEnabled = on => _island?.SetPetContextReactEnabled(on),
+            SetPetDetached = on => _island?.SetPetDetached(on, showWelcomeFeedback: !on),
+            SetDesktopPetSize = sz => _island?.SetDesktopPetSize(sz),
+            SetDesktopPetStroll = on => _island?.SetDesktopPetStroll(on),
+            SetDesktopPetAlwaysOnTop = on => _island?.SetDesktopPetAlwaysOnTop(on),
             SetPetAutoCycle = on => _island?.SetPetAutoCycle(on),
             SetPetHoverOnly = on => _island?.SetPetHoverOnly(on),
             SetPetPhaseSeconds = sec => _island?.SetPetPhaseSeconds(sec),

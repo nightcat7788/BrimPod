@@ -33,6 +33,15 @@ public partial class IslandWindow : Window
     private readonly CountdownTimerEngine _countdown;
     private readonly DispatcherTimer _countdownTimer;
     private readonly Services.ImeWatcherService _imeWatcher;
+    private readonly PetCompanionEngine _petEngine = new();
+    private readonly PetCompanionStore _petStore = new();
+    private readonly HoverPettingDetector _petHoverDetector = new();
+    private DesktopPetWindow? _desktopPetWindow;
+    private bool _petAltDetachCandidate;
+    private bool _lastHiddenForFullscreen;
+    private string _lastNonPetCompactView = "combo";
+    private long _petSaveGeneration;
+    private bool _lastPetBubbleVisible;
     private int _lastAiQuotaWanted = -1;
     private readonly double[] _audioBars = new double[16];
     public AiQuotaEngine AiQuota => _aiQuota;
@@ -136,6 +145,8 @@ public partial class IslandWindow : Window
         _countdownTimer.Tick += OnCountdownTick;
         _imeWatcher = new Services.ImeWatcherService(Dispatcher);
         _imeWatcher.Changed += OnImeOrCapsChanged;
+        _petStore.LoadInto(_petEngine);
+        _petEngine.StateChanged += OnPetEngineStateChanged;
 
         InitializeComponent();
 
@@ -159,7 +170,11 @@ public partial class IslandWindow : Window
 
         // 果冻物理：悬停微拉伸，按压缩扁回弹（仅收起态；展开面板不动）
         MouseEnter += (_, _) => { if (!_expanded) { _squash.To(1.07, 240, 0.55); WakeAnimation(); } };
-        MouseLeave += (_, _) => { if (!_expanded) { _squash.To(1, 240, 0.6); WakeAnimation(); } };
+        MouseLeave += (_, _) =>
+        {
+            _petHoverDetector.Reset();
+            if (!_expanded) { _squash.To(1, 240, 0.6); WakeAnimation(); }
+        };
         PreviewMouseLeftButtonDown += (_, _) =>
         {
             if (_expanded) return;
@@ -250,6 +265,8 @@ public partial class IslandWindow : Window
         ep.HeaderDragStarted += OnExpandedHeaderDragStarted;
         ep.PageSelected += idx =>
         {
+            if (idx == ExpandedPanel.MonitorPageIndex && _selectedPageIndex == ExpandedPanel.MonitorPageIndex)
+                ep.Monitor.ExitAnyDetail();
             _selectedPageIndex = idx;
             _settings.LastPage = PageNameFromIndex(idx);
             _settings.RequestSave();
@@ -280,6 +297,17 @@ public partial class IslandWindow : Window
         ep.Monitor.CountdownResetRequested += ResetCountdown;
         ep.Monitor.CountdownAcknowledgeRequested += AcknowledgeCountdown;
         ep.Monitor.CountdownRestartLastRequested += RestartCountdownLast;
+        ep.Monitor.PetStyle = _settings.PetStyle;
+        ep.Monitor.PetColor = _settings.PetColor;
+        ep.Monitor.ConfiguredPetAccessory = _settings.PetAccessory;
+        ep.Monitor.PetDetached = _settings.PetDetached;
+        ep.Monitor.PetState = _petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory);
+        ep.Monitor.PetActionRequested += TriggerPetAction;
+        ep.Monitor.PetAccessorySelected += SetPetAccessory;
+        ep.Monitor.PetStyleSelected += SetPetStyle;
+        ep.Monitor.PetColorSelected += SetPetColor;
+        ep.Monitor.PetDetachedToggled += OnMonitorPetDetachedToggled;
+        ep.Monitor.DetachPetDragRequested += DetachPetWithDrag;
         ep.Monitor.Snapshot = _snapshot;
         ep.Monitor.Thermal = _thermal.Current;
         ep.Monitor.CpuHistory = _cpuSeq;
@@ -375,13 +403,17 @@ public partial class IslandWindow : Window
         // 首帧映射前直接一步定位：常驻展开用展开尺寸，默认收起态直接定位到紧凑胶囊表面，彻底消除首帧 600×440 分层位图分配
         islandCanvas.Pet.Style = _settings.PetStyle;
         islandCanvas.Pet.ColorTheme = _settings.PetColor;
+        islandCanvas.PetBubbleEnabled = _settings.PetBubbleEnabled;
+        SyncPetCompanionUi(_petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory), invalidate: false);
         islandCanvas.DecorNotch = _settings.DecorNotch;
         islandCanvas.DecorLetters = _settings.DecorLetters;
         islandCanvas.ComboNumericHero = _settings.ComboNumericHero;
         islandCanvas.GlassReflection = _settings.GlassReflection;
         islandCanvas.Edge = _settings.Edge;
         _userCompactView = _settings.CompactView;
-        islandCanvas.CompactView = _settings.PetHoverOnly ? "pet" : _userCompactView;
+        if (!string.Equals(_userCompactView, "pet", StringComparison.OrdinalIgnoreCase))
+            _lastNonPetCompactView = _userCompactView;
+        islandCanvas.CompactView = ResolveEffectiveCompactView(_settings.PetHoverOnly ? "pet" : _userCompactView);
         islandCanvas.ComboItems = ParseComboItems(_settings.ComboItems);
         ApplyDashItems();
         islandCanvas.Palette = _palette;
@@ -430,7 +462,13 @@ public partial class IslandWindow : Window
                 if (_focusFade) { _focusFade = false; Opacity = 1.0; }
                 string[] coreViews = { "clock", "combo", "dash", "ai", "media", "pet" };
                 int cur = Array.IndexOf(coreViews, _userCompactView);
-                SetCompactView(coreViews[(cur + 1) % coreViews.Length]);
+                if (cur < 0) cur = 0;
+                for (int step = 0; step < coreViews.Length; step++)
+                {
+                    cur = (cur + 1) % coreViews.Length;
+                    if (!_settings.PetDetached || coreViews[cur] != "pet") break;
+                }
+                SetCompactView(coreViews[cur]);
                 handled = true;
             }
             else if (id == HotkeyPageId)
@@ -472,7 +510,9 @@ public partial class IslandWindow : Window
         islandCanvas.GlassReflection = _settings.GlassReflection;
         islandCanvas.Edge = _settings.Edge;
         _userCompactView = _settings.CompactView;
-        islandCanvas.CompactView = _settings.PetHoverOnly ? "pet" : _userCompactView;
+        if (!string.Equals(_userCompactView, "pet", StringComparison.OrdinalIgnoreCase))
+            _lastNonPetCompactView = _userCompactView;
+        islandCanvas.CompactView = ResolveEffectiveCompactView(_settings.PetHoverOnly ? "pet" : _userCompactView);
         ApplyItemFilters();                          // dash/combo/监控页 显示项注入
         SelectActivePage(PageIndexFromName(_settings.LastPage));
         ApplyPalette(_palette);                      // 冻结画刷并同步配色与页签高亮（不再重复调 SelectPage）
@@ -528,6 +568,8 @@ public partial class IslandWindow : Window
         SyncPointerTrackState();
         _fullscreenCheck.Start();
         InitOptionalAssistantServices();
+        if (_settings.PetDetached)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (IsLoaded && _settings.PetDetached) SetPetDetached(true); }));
     }
 
     private void InitOptionalAssistantServices()
@@ -546,6 +588,11 @@ public partial class IslandWindow : Window
 
     private void OnImeOrCapsChanged(Services.ImeToastEvent ev)
     {
+        if (IsLoaded && _settings.PetContextReactEnabled)
+        {
+            _petEngine.TriggerAction(PetActionKind.ImeSwitch);
+            SyncPetCompanionUi(_petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory), invalidate: !_expanded && islandCanvas.CompactView == "pet");
+        }
         if (!_settings.ImeToastEnabled || _expanded || Visibility != Visibility.Visible || !IsLoaded)
             return;
         ShowLiveActivity(new ActivityView
@@ -629,6 +676,16 @@ public partial class IslandWindow : Window
         _keepOpenUntilHover = true;
     }
 
+    public void OpenPetCompanionView()
+    {
+        var ep = EnsureExpandedPanel();
+        ep.SelectPage(ExpandedPanel.MonitorPageIndex);
+        _selectedPageIndex = ExpandedPanel.MonitorPageIndex;
+        ep.Monitor.EnterPetView();
+        SetExpanded(true);
+        _keepOpenUntilHover = true;
+    }
+
     private void OnCountdownTick(object? sender, EventArgs e)
     {
         var snap = _countdown.PollTick();
@@ -648,7 +705,7 @@ public partial class IslandWindow : Window
                 RequiredWidth = 310,
                 Until = DateTime.Now.AddSeconds(12),
             });
-            islandCanvas.Pet.React("surprise");
+            TriggerPetAction(PetActionKind.CountdownDone);
         }
     }
 
@@ -665,6 +722,7 @@ public partial class IslandWindow : Window
             if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex)
                 ep.Monitor.InvalidateVisual();
         }
+        UpdatePetCompanionContext();
         if (!_expanded)
         {
             _lastAutoW = -1;
@@ -722,12 +780,15 @@ public partial class IslandWindow : Window
     public void ApplyScreenshotAffinity()
     {
         IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        try
+        if (hwnd != IntPtr.Zero)
         {
-            SetWindowDisplayAffinity(hwnd, _settings.HideInScreenshots ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+            try
+            {
+                SetWindowDisplayAffinity(hwnd, _settings.HideInScreenshots ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+            }
+            catch { }
         }
-        catch { }
+        _desktopPetWindow?.UpdateHideInScreenshots(_settings.HideInScreenshots);
     }
 
     /// <summary>设置中心修改行为选项（避让按钮、浏览器避让、输入法提示、外设阈值、白名单、通知、翻译、任务栏吸附、截图中隐藏）后立即生效。</summary>
@@ -773,6 +834,9 @@ public partial class IslandWindow : Window
         _pointerTrack.Stop(); _pointerTrack.Dispose();
         _imeWatcher.Changed -= OnImeOrCapsChanged;
         _imeWatcher.Dispose();
+        _petEngine.StateChanged -= OnPetEngineStateChanged;
+        try { _petStore.FlushAndSave(_petEngine); } catch { }
+        _petStore.Dispose();
         // 服务是长驻的：不解绑的话，它们会一直持有这个已关闭的窗口
         _monitor.Snapshot -= OnMonitorSnapshot;
         _media.Updated -= OnMediaUpdated;
@@ -790,8 +854,15 @@ public partial class IslandWindow : Window
         if (_expandedPanel is not null)
         {
             _expandedPanel.Monitor.ToolTipOpening -= OnTempToolTipOpening;
+            _expandedPanel.Monitor.PetActionRequested -= TriggerPetAction;
+            _expandedPanel.Monitor.PetAccessorySelected -= SetPetAccessory;
+            _expandedPanel.Monitor.PetStyleSelected -= SetPetStyle;
+            _expandedPanel.Monitor.PetColorSelected -= SetPetColor;
+            _expandedPanel.Monitor.PetDetachedToggled -= OnMonitorPetDetachedToggled;
+            _expandedPanel.Monitor.DetachPetDragRequested -= DetachPetWithDrag;
             _expandedPanel.HeaderDragStarted -= OnExpandedHeaderDragStarted;
         }
+        CloseDesktopPetWindow();
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionRendering;
@@ -903,12 +974,15 @@ public partial class IslandWindow : Window
         }
         string compactView = islandCanvas.CompactView;
         bool petFrames = !_expanded && compactView == "pet";
+        bool petViewOpen = _expanded && ActivePageIndex == ExpandedPanel.MonitorPageIndex
+                        && _expandedPanel?.Monitor.IsPetViewOpen == true;
         bool wantMedia = (_expanded && ActivePageIndex == ExpandedPanel.MediaPageIndex)
                       || (!_expanded && compactView == "media");
-        if (_lastMediaWanted != (wantMedia ? 1 : 0))
+        bool wantMediaSession = wantMedia || ((petFrames || petViewOpen) && _settings.PetContextReactEnabled);
+        if (_lastMediaWanted != (wantMediaSession ? 1 : 0))
         {
-            _lastMediaWanted = wantMedia ? 1 : 0;
-            _media.SetWanted(wantMedia);
+            _lastMediaWanted = wantMediaSession ? 1 : 0;
+            _media.SetWanted(wantMediaSession);
         }
         if (_lastSpectrumWanted != (wantMedia ? 1 : 0))
         {
@@ -1021,12 +1095,34 @@ public partial class IslandWindow : Window
             ApplyHoverGrow(false);
         }
 
+        bool petBubbleNow = false;
+        if (petFrames || petViewOpen || _lastPetBubbleVisible)
+        {
+            var petSnap = _petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory);
+            islandCanvas.PetState = petSnap;
+            if (_expandedPanel is { } petSyncEp)
+                petSyncEp.Monitor.PetState = petSnap;
+            petBubbleNow = Visibility == Visibility.Visible && islandCanvas.ShouldShowPetBubble;
+            if (petBubbleNow != _lastPetBubbleVisible)
+            {
+                _lastPetBubbleVisible = petBubbleNow;
+                if (!_expanded && !_dockMoving) SyncCompactWindowBounds();
+                islandCanvas.InvalidateVisual();
+            }
+        }
+
+        bool petActiveAnim = (petFrames && (islandCanvas.Pet.IsActiveAnimation(islandCanvas.LookPoint, islandCanvas.PointerNear) || petBubbleNow))
+                          || (petViewOpen && _expandedPanel?.Monitor.IsPetPreviewAnimating == true);
+
         var nextFrameInterval = TimeSpan.FromMilliseconds(IslandScheduling.FrameIntervalMs(
-            busy, mediaFrames, petFrames,
-            petFrames && islandCanvas.Pet.IsActiveAnimation(islandCanvas.LookPoint, islandCanvas.PointerNear),
+            busy, mediaFrames, petFrames || petViewOpen,
+            petActiveAnim,
             _expanded, compactView));
         if (_frame.Interval != nextFrameInterval)
             _frame.Interval = nextFrameInterval;
+
+        if (petViewOpen && _expandedPanel is { } petViewEp)
+            petViewEp.Monitor.InvalidateVisual();
 
         // 小形象情境（拓麻歌子式：温度/磁盘状态直接读现有快照，零新增采集）
         if (petFrames)
@@ -1766,6 +1862,8 @@ public partial class IslandWindow : Window
 
         if (expanded)
         {
+            _petHoverDetector.Reset();
+            islandCanvas.Pet.Spread = 0;
             EnsureExpandedPanel();
             _hoverGrow = false;
             // 指示条态下展开：先退出指示条。否则下一次前台检查（≤2.5s）调 SetIndicator(false) 时会把岛体
@@ -1780,10 +1878,15 @@ public partial class IslandWindow : Window
         else
         {
             if (_expandedPanel is not null) _expandedPanel.IsHitTestVisible = false;
-            if (_settings.PetHoverOnly && islandCanvas.CompactView != "pet")
+            if (_settings.PetHoverOnly && !_settings.PetDetached && islandCanvas.CompactView != "pet")
             {
                 islandCanvas.ResetCompactMeasure();
                 islandCanvas.CompactView = "pet";
+            }
+            else if (_settings.PetDetached && islandCanvas.CompactView == "pet")
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = ResolveEffectiveCompactView("pet");
             }
             _open.To(0);
             AnimateToCollapsedSize();
@@ -1831,6 +1934,7 @@ public partial class IslandWindow : Window
             {
                 _lastActivityTrackKey = "";
             }
+            UpdatePetCompanionContext();
         }));
     }
 
@@ -1898,6 +2002,11 @@ public partial class IslandWindow : Window
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
+            if (_settings.PetContextReactEnabled)
+            {
+                _petEngine.TriggerAction(PetActionKind.ClipboardCopy);
+                SyncPetCompanionUi(_petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory), invalidate: !_expanded && islandCanvas.CompactView == "pet");
+            }
             if (_expanded && _expandedPanel?.DataContext is PanelData pd)
                 pd.UpdateClipboard(force: true);
             if (!_expanded && islandCanvas.CompactView is "dash" or "clipboard")
@@ -2006,6 +2115,7 @@ public partial class IslandWindow : Window
             }
 
             CheckAlerts();
+            UpdatePetCompanionContext();
 
             if (_expanded && _expandedPanel is { } expEp)
             {
@@ -2112,6 +2222,7 @@ public partial class IslandWindow : Window
         _lastAutoW = -1;
         _expandedPanel?.ApplyLanguage();
         islandCanvas.InvalidateVisual();
+        _desktopPetWindow?.UpdatePalette(_palette);
     }
 
     // ---------- 高温与低电量告警（BrimDeck compact-alert 同款思路：超阈值在收起态弹 4 秒浮条） ----------
@@ -2278,6 +2389,7 @@ public partial class IslandWindow : Window
                 ApplyAutoCollapsedWidth();
                 islandCanvas.InvalidateVisual();
             }
+            UpdatePetCompanionContext();
         }));
     }
 
@@ -2478,7 +2590,7 @@ public partial class IslandWindow : Window
     private void StartPetCycle()
     {
         _cycleTimer.Stop();
-        if (_settings.PetHoverOnly || !_settings.PetAutoCycle) return;
+        if (_settings.PetDetached || _settings.PetHoverOnly || !_settings.PetAutoCycle) return;
         if (islandCanvas.CompactView is not ("pet" or "combo")) return;
         int sec = islandCanvas.CompactView == "pet"
             ? Math.Clamp(_settings.PetPhaseSeconds, 3, 300)
@@ -2490,7 +2602,7 @@ public partial class IslandWindow : Window
     private void CycleCompact()
     {
         if (_expanded) { StartPetCycle(); return; }   // 展开中不切，收起后重新计时
-        if (_settings.PetHoverOnly || !_settings.PetAutoCycle) { _cycleTimer.Stop(); return; }
+        if (_settings.PetDetached || _settings.PetHoverOnly || !_settings.PetAutoCycle) { _cycleTimer.Stop(); return; }
         if (islandCanvas.CompactView is not ("pet" or "combo")) { _cycleTimer.Stop(); return; }
         islandCanvas.CompactView = islandCanvas.CompactView == "pet" ? "combo" : "pet";
         if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
@@ -2534,6 +2646,8 @@ public partial class IslandWindow : Window
         // 长期显示：全屏/最大化都不隐藏不缩条；仅在 window 收起视图时才需探测前台窗口（避免每秒空跑 6 次 Win32 调用与强制重绘）
         if (_settings.AlwaysVisible)
         {
+            _lastHiddenForFullscreen = false;
+            _desktopPetWindow?.SetHiddenByFullscreen(false);
             _translator?.SetEnabled(_settings.TranslateEnabled);
             if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
             if (_indicatorMode) SetIndicator(false);
@@ -2557,6 +2671,8 @@ public partial class IslandWindow : Window
         bool criticalActivity = activityShowing && islandCanvas.Activity?.Kind is "battery" or "temp";
 
         // 严重告警临时穿透全屏时，仍不弹出划词按钮。
+        _lastHiddenForFullscreen = hideForFullscreen;
+        _desktopPetWindow?.SetHiddenByFullscreen(hideForFullscreen);
         _translator?.SetEnabled(_settings.TranslateEnabled && !hideForFullscreen);
         if (hideForFullscreen && !criticalActivity)
         {
@@ -2771,6 +2887,7 @@ public partial class IslandWindow : Window
         }
         if (_expandedPanel is { } ep)
             ApplyPaletteToPanel(ep);
+        _desktopPetWindow?.UpdatePalette(pal);
     }
 
     private void ApplyPaletteToPanel(ExpandedPanel ep)
@@ -2997,14 +3114,24 @@ public partial class IslandWindow : Window
             extraY += 6;
         }
 
-        double w = Math.Min(maxW, Math.Ceiling(box.Width) + extraX * 2);
-        double h = Math.Min(maxH, Math.Ceiling(box.Height) + extraY * 2);
-        double newLeft = box.X + box.Width / 2 - w / 2;
-        double newTop = box.Y + box.Height / 2 - h / 2;
+        // 收起态宠物情绪气泡仅在激活时临时扩展净空，空闲严格 0 占位
+        bool showBubble = Visibility == Visibility.Visible && islandCanvas.ShouldShowPetBubble;
+        double bubbleW = showBubble ? islandCanvas.MeasurePetBubbleWidth() + 16 : 0;
+        double bubbleTopExtra = showBubble && _settings.Edge == "bottom" ? IslandCanvas.PetBubbleClearanceH : 0;
+        double bubbleBotExtra = showBubble && _settings.Edge != "bottom" ? IslandCanvas.PetBubbleClearanceH : 0;
 
-        if (!_windowExpandedBounds && !includeTargetOvershoot
+        double w = Math.Min(maxW, Math.Max(Math.Ceiling(box.Width) + extraX * 2, Math.Ceiling(bubbleW)));
+        double h = Math.Min(maxH, Math.Ceiling(box.Height) + extraY * 2 + bubbleTopExtra + bubbleBotExtra);
+        double newLeft = box.X + box.Width / 2 - w / 2;
+        double newTop = box.Y - extraY - bubbleTopExtra;
+
+        if (!_windowExpandedBounds && !includeTargetOvershoot && !showBubble
             && Math.Abs(w - _winWidthDip) <= 16 && Math.Abs(h - _winHeightDip) <= 16
             && Math.Abs(newLeft - _winLeftDip) <= 12 && Math.Abs(newTop - _winTopDip) <= 12)
+            return;
+        if (!_windowExpandedBounds && !includeTargetOvershoot && showBubble
+            && Math.Abs(w - _winWidthDip) <= 4 && Math.Abs(h - _winHeightDip) <= 4
+            && Math.Abs(newLeft - _winLeftDip) <= 4 && Math.Abs(newTop - _winTopDip) <= 4)
             return;
 
         SetWindowBoundsDip(newLeft, newTop, w, h);
@@ -3115,11 +3242,17 @@ public partial class IslandWindow : Window
             return;
         }
         GetCursorPos(out _dragStartPhys);
+        bool altHeld = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        _petAltDetachCandidate = altHeld && islandCanvas.CompactView == "pet" && !_settings.PetDetached;
         // 未锁定位置时，收起态左键直拖（移动 >= 4 DIP 进入整条拖动，按下期间自动抑制悬停展开）
-        _dockMoveCandidate = !_settings.PositionLocked;
+        // 按住 Alt 拖出宠物时不触发整条胶囊拖动，避免手势冲突
+        _dockMoveCandidate = !_settings.PositionLocked && !_petAltDetachCandidate;
         _dockMoving = false;
         _expandedDockDrag = false;
         _rightClickMenuPending = false;
+        _petHoverDetector.Reset();
+        if (islandCanvas.CompactView == "pet")
+            islandCanvas.Pet.Spread = 3.2;
         _squash.To(_dockMoveCandidate ? 1.0 : 0.82, 300, 0.6);
         WakeAnimation();
         // 捕获必须落在绑定 MouseMove/MouseUp 的 islandCanvas 上：若绑在父 Window 上，
@@ -3335,6 +3468,7 @@ public partial class IslandWindow : Window
         _dockMoveCandidate = false;
         _dockMoving = false;
         _expandedDockDrag = false;
+        _petAltDetachCandidate = false;
         _rightClickMenuPending = false;
         _dockGrabOffset = default;
         _dockWinGrabOffset = default;
@@ -3458,6 +3592,7 @@ public partial class IslandWindow : Window
     /// </summary>
     private void OnLostMouseCapture(object? sender, MouseEventArgs e)
     {
+        islandCanvas.Pet.Spread = 0;
         if (_dockMoving) { CancelDockMove(); return; }
         if (!_dragging && !_dockMoveCandidate) return;
         ResetMouseGesture();
@@ -3467,12 +3602,22 @@ public partial class IslandWindow : Window
 
     private void OnMouseLeftUp(object sender, MouseButtonEventArgs e)
     {
-        if (_dockMoving) CompleteDockMove();
-        else if (_dragging || _dockMoveCandidate)
+        islandCanvas.Pet.Spread = 0;
+        if (_dockMoving) { CompleteDockMove(); return; }
+        var releasePt = e.GetPosition(islandCanvas);
+        double dragDistDip = 0;
+        if (GetCursorPos(out var upPhys))
+        {
+            double scale = Math.Max(0.1, DpiScale);
+            dragDistDip = DockDragPolicy.Distance(
+                _dragStartPhys.X / scale, _dragStartPhys.Y / scale,
+                upPhys.X / scale, upPhys.Y / scale);
+        }
+        bool validClick = dragDistDip < 4.0 && islandCanvas.BodyRect.Contains(releasePt);
+        if (_dragging || _dockMoveCandidate)
         {
             bool wasTimerDone = !_expanded && islandCanvas.Activity is { Kind: "timer_done" } tdAct && DateTime.Now < tdAct.Until;
-            var hitPt = wasTimerDone ? e.GetPosition(islandCanvas) : default;
-            bool clickOpen = !_expanded && !_expandedDockDrag
+            bool clickOpen = !_expanded && !_expandedDockDrag && validClick
                 && _settings.ExpandMode == "never"
                 && (Keyboard.Modifiers & ModifierKeys.Alt) == 0;
             ResetMouseGesture();
@@ -3480,12 +3625,12 @@ public partial class IslandWindow : Window
             WakeAnimation();
             if (wasTimerDone)
             {
-                if (islandCanvas.TimerAckRect.Contains(hitPt))
+                if (islandCanvas.TimerAckRect.Contains(releasePt))
                 {
                     AcknowledgeCountdown();
                     return;
                 }
-                if (islandCanvas.TimerRestartRect.Contains(hitPt))
+                if (islandCanvas.TimerRestartRect.Contains(releasePt))
                 {
                     RestartCountdownLast();
                     return;
@@ -3493,21 +3638,66 @@ public partial class IslandWindow : Window
             }
             if (clickOpen)
             {
+                if (islandCanvas.CompactView == "pet")
+                    TriggerPetAction(PetActionKind.Poke);
                 SetExpanded(true);
                 _keepOpenUntilHover = true;
                 return;
             }
         }
-        if (!_expanded) islandCanvas.Pet.React("surprise");
+        if (!_expanded && validClick)
+        {
+            if (islandCanvas.CompactView == "pet")
+                TriggerPetAction(PetActionKind.Poke);
+            else
+                islandCanvas.Pet.React("surprise");
+        }
     }
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
+        // 收起态小形象悬停轻抚（不占左键、零冲突拖拽与单击展开）
+        if (!_dragging && !_dockMoving && !_dockMoveCandidate && !_expanded && !_indicatorMode
+            && islandCanvas.CompactView == "pet"
+            && !(islandCanvas.Activity is { } actMv && DateTime.Now < actMv.Until))
+        {
+            var pt = e.GetPosition(islandCanvas);
+            if (islandCanvas.BodyRect.Contains(pt))
+            {
+                if (_petHoverDetector.RecordMove(pt.X, pt.Y, _frameClock.Elapsed.TotalSeconds))
+                    TriggerPetAction(PetActionKind.PetStroke);
+            }
+            else
+            {
+                _petHoverDetector.Reset();
+            }
+            return;
+        }
         if (!_dragging) return;
         if (_expandedDockDrag && e.LeftButton != MouseButtonState.Pressed)
         {
             if (_dockMoving) CompleteDockMove();
             else ResetMouseGesture();
+            return;
+        }
+        if (_petAltDetachCandidate)
+        {
+            if (GetCursorPos(out var altCurPhys))
+            {
+                double altScale = Math.Max(0.1, DpiScale);
+                double altDist = DockDragPolicy.Distance(
+                    _dragStartPhys.X / altScale, _dragStartPhys.Y / altScale,
+                    altCurPhys.X / altScale, altCurPhys.Y / altScale);
+                bool altNow = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+                if (DesktopPetPolicy.ShouldDetachFromCollapsed(altNow, islandCanvas.CompactView == "pet", altDist))
+                {
+                    ResetMouseGesture();
+                    islandCanvas.Pet.Spread = 0;
+                    _squash.To(1, 240, 0.6);
+                    _neckStretch.To(0);
+                    DetachPetWithDrag();
+                }
+            }
             return;
         }
         if (TryStartDockMove())
@@ -3533,8 +3723,9 @@ public partial class IslandWindow : Window
     {
         if (e.Key is Key.LeftCtrl or Key.RightCtrl && _expanded && _expandedPanel is { CurrentPageIndex: ExpandedPanel.MonitorPageIndex } epDown)
             epDown.Monitor.InvalidateVisual();
-        if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate))
+        if (e.Key == Key.Escape && (_dockMoving || _dockMoveCandidate || _petAltDetachCandidate))
         {
+            islandCanvas.Pet.Spread = 0;
             CancelDockMove();
             e.Handled = true;
             return;
@@ -3567,7 +3758,10 @@ public partial class IslandWindow : Window
             };
             if (idx >= 0)
             {
-                EnsureExpandedPanel().SelectPage(idx);
+                var epKey = EnsureExpandedPanel();
+                if (idx == ExpandedPanel.MonitorPageIndex && _selectedPageIndex == ExpandedPanel.MonitorPageIndex)
+                    epKey.Monitor.ExitAnyDetail();
+                epKey.SelectPage(idx);
                 _selectedPageIndex = idx;
                 _settings.LastPage = PageNameFromIndex(idx);
                 _settings.RequestSave();
@@ -3621,8 +3815,14 @@ public partial class IslandWindow : Window
         string[] views = { "combo", "clock", "media", "dash", "ai", "pet", "monitor", "devices", "clipboard", "window" };
         int i = Array.IndexOf(views, islandCanvas.CompactView);
         if (i < 0) i = 0;
-        i = (i + delta + views.Length) % views.Length;
+        for (int step = 0; step < views.Length; step++)
+        {
+            i = (i + delta + views.Length) % views.Length;
+            if (!_settings.PetDetached || views[i] != "pet") break;
+        }
         _userCompactView = views[i];
+        if (!string.Equals(_userCompactView, "pet", StringComparison.OrdinalIgnoreCase))
+            _lastNonPetCompactView = _userCompactView;
         if (_userCompactView != "pet" && _settings.PetHoverOnly)
         {
             _settings.PetHoverOnly = false;
@@ -3632,7 +3832,7 @@ public partial class IslandWindow : Window
         _settings.CompactViewPinned = !_settings.AutoCycleViews;
         _settings.RequestSave();
         islandCanvas.ResetCompactMeasure();
-        islandCanvas.CompactView = views[i];
+        islandCanvas.CompactView = ResolveEffectiveCompactView(views[i]);
         if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
         AnimateToCollapsedSize(bounceSquash: true);
         StartPetCycle();
@@ -3796,11 +3996,15 @@ public partial class IslandWindow : Window
             if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
             if (!_expanded) AnimateToCollapsedSize();
         }
-        else if (!on && !_settings.PetHoverOnly && islandCanvas.CompactView != _userCompactView)
+        else if (!on && !_settings.PetHoverOnly)
         {
-            islandCanvas.ResetCompactMeasure();
-            islandCanvas.CompactView = _userCompactView;
-            if (!_expanded) AnimateToCollapsedSize();
+            string targetView = ResolveEffectiveCompactView(_userCompactView);
+            if (islandCanvas.CompactView != targetView)
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = targetView;
+                if (!_expanded) AnimateToCollapsedSize();
+            }
         }
         StartPetCycle();
     }
@@ -3819,19 +4023,21 @@ public partial class IslandWindow : Window
                 _settings.ExpandMode = "hover";
                 SetExpanded(false);
             }
-            if (islandCanvas.CompactView != "pet")
+            string targetView = ResolveEffectiveCompactView("pet");
+            if (islandCanvas.CompactView != targetView)
             {
                 islandCanvas.ResetCompactMeasure();
-                islandCanvas.CompactView = "pet";
+                islandCanvas.CompactView = targetView;
                 if (!_expanded) AnimateToCollapsedSize();
             }
         }
         else
         {
-            if (islandCanvas.CompactView != _userCompactView)
+            string targetView = ResolveEffectiveCompactView(_userCompactView);
+            if (islandCanvas.CompactView != targetView)
             {
                 islandCanvas.ResetCompactMeasure();
-                islandCanvas.CompactView = _userCompactView;
+                islandCanvas.CompactView = targetView;
                 if (!_expanded) AnimateToCollapsedSize();
             }
             StartPetCycle();
@@ -4058,19 +4264,193 @@ public partial class IslandWindow : Window
     public void SetCompactView(string view)
     {
         _userCompactView = view;
+        if (!string.Equals(view, "pet", StringComparison.OrdinalIgnoreCase))
+            _lastNonPetCompactView = view;
         if (view != "pet" && _settings.PetHoverOnly)
         {
             _settings.PetHoverOnly = false;
             SyncPointerTrackState();
         }
         islandCanvas.ResetCompactMeasure();
-        islandCanvas.CompactView = view;
+        islandCanvas.CompactView = ResolveEffectiveCompactView(view);
         if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
         _settings.CompactView = view;
         _settings.CompactViewPinned = !_settings.PetAutoCycle;
         _settings.RequestSave();
         if (!_expanded) AnimateToCollapsedSize(bounceSquash: true);
         StartPetCycle();
+    }
+
+    private void OnMonitorPetDetachedToggled(bool on) => SetPetDetached(on, showWelcomeFeedback: !on);
+
+    private string ResolveEffectiveCompactView(string requestedView)
+        => DesktopPetPolicy.ResolveEffectiveCompactView(requestedView, _lastNonPetCompactView, _settings.PetDetached);
+
+    private DockRect GetCapsuleScreenRectPhys()
+    {
+        if (Visibility != Visibility.Visible || _bodyRect.Width <= 0 || _bodyRect.Height <= 0)
+            return default;
+        double scale = Math.Max(0.1, DpiScale);
+        return new DockRect(
+            _bodyRect.X * scale,
+            _bodyRect.Y * scale,
+            _bodyRect.Width * scale,
+            _bodyRect.Height * scale);
+    }
+
+    private DesktopPetWindow EnsureDesktopPetWindow()
+    {
+        if (_desktopPetWindow is { } existing) return existing;
+        var win = new DesktopPetWindow(GetCapsuleScreenRectPhys);
+        win.PetActionRequested += TriggerPetAction;
+        win.DockBackRequested += () => SetPetDetached(false, showWelcomeFeedback: true);
+        win.OpenCompanionRequested += OpenPetCompanionView;
+        win.SizeSelected += SetDesktopPetSize;
+        win.StrollToggled += SetDesktopPetStroll;
+        win.AlwaysOnTopToggled += SetDesktopPetAlwaysOnTop;
+        win.StyleSelected += SetPetStyle;
+        win.ColorSelected += SetPetColor;
+        win.AccessorySelected += SetPetAccessory;
+        win.PlacementCommitted += (nx, ny, bounds) =>
+        {
+            _settings.DesktopPetPosX = nx;
+            _settings.DesktopPetPosY = ny;
+            _settings.DesktopPetScreenBounds = bounds;
+            _settings.RequestSave();
+        };
+        var snap = _petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory);
+        win.Configure(
+            _palette,
+            snap,
+            _settings.PetStyle,
+            _settings.PetColor,
+            _settings.PetAccessory,
+            _settings.PetBubbleEnabled,
+            _settings.DesktopPetSize,
+            _settings.DesktopPetStroll,
+            _settings.DesktopPetAlwaysOnTop,
+            _settings.HideInScreenshots,
+            _settings.DesktopPetPosX,
+            _settings.DesktopPetPosY,
+            _settings.DesktopPetScreenBounds);
+        _desktopPetWindow = win;
+        return win;
+    }
+
+    private void CloseDesktopPetWindow()
+    {
+        if (_desktopPetWindow is not { } win) return;
+        _desktopPetWindow = null;
+        try { win.Close(); } catch { }
+    }
+
+    /// <summary>切换桌面独立悬浮宠物（true=拖出到桌面悬浮并切回信息胶囊；false=收回灵动岛并恢复原视图/轮换）。</summary>
+    public void SetPetDetached(bool detached, bool showWelcomeFeedback = false)
+    {
+        bool wasOpen = _desktopPetWindow is not null;
+        _settings.PetDetached = detached;
+        _settings.RequestSave();
+
+        if (detached)
+        {
+            _cycleTimer.Stop();
+            string effective = ResolveEffectiveCompactView(islandCanvas.CompactView);
+            if (!string.Equals(islandCanvas.CompactView, effective, StringComparison.Ordinal))
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = effective;
+                if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
+                if (!_expanded) AnimateToCollapsedSize(bounceSquash: true);
+            }
+            var win = EnsureDesktopPetWindow();
+            win.SetHiddenByFullscreen(_lastHiddenForFullscreen);
+            if (!wasOpen || (!win.IsVisible && !_lastHiddenForFullscreen))
+                win.ShowAtRestoredPosition();
+        }
+        else
+        {
+            CloseDesktopPetWindow();
+            bool shouldRestorePet = _settings.PetHoverOnly
+                || string.Equals(_userCompactView, "pet", StringComparison.OrdinalIgnoreCase);
+            if (shouldRestorePet && !string.Equals(islandCanvas.CompactView, "pet", StringComparison.Ordinal))
+            {
+                islandCanvas.ResetCompactMeasure();
+                islandCanvas.CompactView = "pet";
+                if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
+                if (!_expanded) AnimateToCollapsedSize(bounceSquash: true);
+            }
+            StartPetCycle();
+            if (showWelcomeFeedback || wasOpen)
+            {
+                islandCanvas.Pet.React("celebrate");
+                string welcome = I18n.T("欢迎回来 ♥");
+                ShowLiveActivity(new ActivityView
+                {
+                    Kind = "pet_welcome",
+                    BadgeGlyph = "♥",
+                    Label = welcome,
+                    CustomTint = _palette.Accent,
+                    RequiredWidth = islandCanvas.MeasureActivityWidth(welcome, "", 160),
+                    Until = DateTime.Now.AddSeconds(2.0),
+                });
+                WakeAnimation();
+            }
+        }
+
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.PetDetached = detached;
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex && ep.Monitor.IsPetViewOpen)
+                ep.Monitor.InvalidateVisual();
+        }
+    }
+
+    private void DetachPetWithDrag()
+    {
+        _settings.PetDetached = true;
+        _settings.RequestSave();
+        _cycleTimer.Stop();
+
+        string effective = ResolveEffectiveCompactView(islandCanvas.CompactView);
+        if (!string.Equals(islandCanvas.CompactView, effective, StringComparison.Ordinal))
+        {
+            islandCanvas.ResetCompactMeasure();
+            islandCanvas.CompactView = effective;
+            if (_snapshot is not null) islandCanvas.Snapshot = _snapshot;
+            if (!_expanded) AnimateToCollapsedSize(bounceSquash: true);
+        }
+        if (_expandedPanel is { } ep)
+            ep.Monitor.PetDetached = true;
+        if (_expanded)
+            SetExpanded(false);
+
+        var win = EnsureDesktopPetWindow();
+        win.BeginExternalDrag();
+    }
+
+    /// <summary>切换桌面悬浮宠物尺寸（small / medium / large）。</summary>
+    public void SetDesktopPetSize(string size)
+    {
+        string norm = DesktopPetPolicy.NormalizeSize(size);
+        _settings.DesktopPetSize = norm;
+        _settings.RequestSave();
+        _desktopPetWindow?.UpdateSize(norm);
+    }
+
+    /// <summary>开关桌面悬浮宠物「偶尔散步」。</summary>
+    public void SetDesktopPetStroll(bool enabled)
+    {
+        _settings.DesktopPetStroll = enabled;
+        _settings.RequestSave();
+        _desktopPetWindow?.UpdateStroll(enabled);
+    }
+
+    /// <summary>开关桌面悬浮宠物「始终置顶」。</summary>
+    public void SetDesktopPetAlwaysOnTop(bool alwaysOnTop)
+    {
+        _settings.DesktopPetAlwaysOnTop = alwaysOnTop;
+        _settings.RequestSave();
+        _desktopPetWindow?.UpdateAlwaysOnTop(alwaysOnTop);
     }
 
     /// <summary>切小形象款式（菜单入口）：classic / mono / cat / robot / pixel / alien / ghost / frog。</summary>
@@ -4080,6 +4460,13 @@ public partial class IslandWindow : Window
         _settings.Save();
         islandCanvas.Pet.Style = style;
         islandCanvas.Pet.React("surprise");   // 换款式给个小反应作反馈
+        _desktopPetWindow?.UpdateStyle(style);
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.PetStyle = style;
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex && ep.Monitor.IsPetViewOpen)
+                ep.Monitor.InvalidateVisual();
+        }
         WakeAnimation();
         islandCanvas.InvalidateVisual();
     }
@@ -4091,8 +4478,128 @@ public partial class IslandWindow : Window
         _settings.RequestSave();
         islandCanvas.Pet.ColorTheme = color;
         islandCanvas.Pet.React("surprise");
+        _desktopPetWindow?.UpdateColor(color);
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.PetColor = color;
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex && ep.Monitor.IsPetViewOpen)
+                ep.Monitor.InvalidateVisual();
+        }
         WakeAnimation();
         islandCanvas.InvalidateVisual();
+    }
+
+    /// <summary>切小形象矢量配饰（auto / none / sprout / bow / headphones / sunglasses / crown / halo）。</summary>
+    public void SetPetAccessory(string accessory)
+    {
+        string normalized = Settings.PetAccessoryValues.Contains(accessory) ? accessory : "auto";
+        _settings.PetAccessory = normalized;
+        _settings.RequestSave();
+        if (_expandedPanel is { } ep)
+            ep.Monitor.ConfiguredPetAccessory = normalized;
+        SyncPetCompanionUi(_petEngine.GetSnapshot(_settings.PetBubbleEnabled, normalized), invalidate: true);
+    }
+
+    /// <summary>开关收起态 1.5 秒情绪轻语气泡。</summary>
+    public void SetPetBubbleEnabled(bool enabled)
+    {
+        _settings.PetBubbleEnabled = enabled;
+        _settings.RequestSave();
+        islandCanvas.PetBubbleEnabled = enabled;
+        SyncPetCompanionUi(_petEngine.GetSnapshot(enabled, _settings.PetAccessory), invalidate: true);
+    }
+
+    /// <summary>开关小形象系统情境联动（听歌 / 倒计时 / 电量 / 负载）。</summary>
+    public void SetPetContextReactEnabled(bool enabled)
+    {
+        _settings.PetContextReactEnabled = enabled;
+        _settings.RequestSave();
+        UpdatePetCompanionContext(forceRender: true);
+        WakeAnimation();
+    }
+
+    private void OnPetEngineStateChanged()
+    {
+        long gen = System.Threading.Interlocked.Increment(ref _petSaveGeneration);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200).ConfigureAwait(false);
+                if (System.Threading.Volatile.Read(ref _petSaveGeneration) != gen) return;
+                await _petStore.SaveAsync(_petEngine).ConfigureAwait(false);
+            }
+            catch { }
+        });
+    }
+
+    private PetContextInput BuildPetContextInput()
+    {
+        var cd = _countdown.GetSnapshot();
+        int? battPct = _snapshot?.BatteryPercent is { } bp ? (int)Math.Round(bp) : null;
+        return new PetContextInput(
+            CpuTemp: _thermal.Current?.CpuTemp,
+            DiskActive: _snapshot?.DiskUsagePercent ?? 0,
+            IsMediaPlaying: _media.Current.IsPlaying,
+            IsCountdownRunning: cd.IsRunning,
+            IsCountdownFinished: cd.IsFinished,
+            BatteryPercent: battPct,
+            IsBatteryCharging: _snapshot?.BatteryCharging ?? false,
+            HourOfDay: DateTime.Now.Hour);
+    }
+
+    private void UpdatePetCompanionContext(bool forceRender = false)
+    {
+        var input = BuildPetContextInput();
+        var snap = _petEngine.UpdateContext(input, _settings.PetContextReactEnabled, _settings.PetBubbleEnabled, _settings.PetAccessory);
+        SyncPetCompanionUi(snap, invalidate: forceRender || (!_expanded && islandCanvas.CompactView == "pet"));
+    }
+
+    private void TriggerPetAction(PetActionKind kind)
+    {
+        _petEngine.TriggerAction(kind);
+        bool contextOnlyKind = kind is PetActionKind.CountdownDone or PetActionKind.ClipboardCopy or PetActionKind.ImeSwitch or PetActionKind.BatteryPlugged;
+        if (!contextOnlyKind || _settings.PetContextReactEnabled)
+        {
+            string reactKind = kind switch
+            {
+                PetActionKind.PetStroke => "purr",
+                PetActionKind.Feed => "feed",
+                PetActionKind.Play => "play",
+                PetActionKind.CountdownDone => "celebrate",
+                _ => "surprise",
+            };
+            islandCanvas.Pet.React(reactKind);
+            _desktopPetWindow?.React(reactKind);
+        }
+        SyncPetCompanionUi(_petEngine.GetSnapshot(_settings.PetBubbleEnabled, _settings.PetAccessory), invalidate: true);
+        WakeAnimation();
+    }
+
+    private void SyncPetCompanionUi(PetStateSnapshot snap, bool invalidate)
+    {
+        islandCanvas.PetBubbleEnabled = _settings.PetBubbleEnabled;
+        islandCanvas.PetState = snap;
+        bool bubbleNow = Visibility == Visibility.Visible && islandCanvas.ShouldShowPetBubble;
+        if (bubbleNow != _lastPetBubbleVisible)
+        {
+            _lastPetBubbleVisible = bubbleNow;
+            if (!_expanded && !_dockMoving && IsLoaded)
+                SyncCompactWindowBounds();
+            invalidate = true;
+        }
+        if (_expandedPanel is { } ep)
+        {
+            ep.Monitor.PetState = snap;
+            ep.Monitor.ConfiguredPetAccessory = _settings.PetAccessory;
+            if (_expanded && ep.CurrentPageIndex == ExpandedPanel.MonitorPageIndex && ep.Monitor.IsPetViewOpen)
+                ep.Monitor.InvalidateVisual();
+        }
+        if (invalidate && !_expanded && islandCanvas.CompactView == "pet")
+            islandCanvas.InvalidateVisual();
+        _desktopPetWindow?.UpdateSnapshot(
+            snap, _settings.PetAccessory, _settings.PetBubbleEnabled,
+            _thermal.Current?.CpuTemp, _snapshot?.DiskUsagePercent ?? 0);
     }
 
     /// <summary>穿透设置来自面板内开关（那种情况由面板自己负责收起）。</summary>

@@ -29,6 +29,13 @@ public sealed class MacSettingsWindow : Window
         public Action<string> SetExpandMode = _ => { };
         public Action<string> SetPetStyle = _ => { };
         public Action<string> SetPetColor = _ => { };
+        public Action<string> SetPetAccessory = _ => { };
+        public Action<bool> SetPetBubbleEnabled = _ => { };
+        public Action<bool> SetPetContextReactEnabled = _ => { };
+        public Action<bool> SetPetDetached = _ => { };
+        public Action<string> SetDesktopPetSize = _ => { };
+        public Action<bool> SetDesktopPetStroll = _ => { };
+        public Action<bool> SetDesktopPetAlwaysOnTop = _ => { };
         public Action<bool> SetAutoCycle = _ => { };
         public Action<bool> SetPetHoverOnly = _ => { };
         public Action<int> SetPetPhaseSeconds = _ => { };
@@ -86,6 +93,25 @@ public sealed class MacSettingsWindow : Window
     private static readonly (string Id, string Label)[] GlassReflections =
     {
         ("soft", "自然融合（默认）"), ("subtle", "低调微光"), ("crystal", "晶莹通透"), ("off", "关闭（经典纯色）"),
+    };
+
+    private static readonly (string Id, string Label)[] PetAccessories =
+    {
+        ("auto", "情境自动"),
+        ("none", "无配饰"),
+        ("sprout", "小芽"),
+        ("bow", "蝴蝶结"),
+        ("headphones", "耳机"),
+        ("sunglasses", "墨镜"),
+        ("crown", "皇冠"),
+        ("halo", "光环"),
+    };
+
+    private static readonly (string Id, string Label)[] DesktopPetSizes =
+    {
+        ("small", DesktopPetPolicy.GetSizeLabel("small")),
+        ("medium", DesktopPetPolicy.GetSizeLabel("medium")),
+        ("large", DesktopPetPolicy.GetSizeLabel("large")),
     };
 
     private static readonly (string Id, string Label)[] Retentions =
@@ -250,6 +276,21 @@ public sealed class MacSettingsWindow : Window
         appear.Children.Add(Row("默认收起样式", Combo(Views, settings.CompactView, host.SetView)));
         appear.Children.Add(Row("小形象款式", Combo(PetFaceAv.Styles, settings.PetStyle, host.SetPetStyle)));
         appear.Children.Add(Row("小形象配色", Combo(PetFaceAv.ColorThemes, settings.PetColor, host.SetPetColor)));
+        appear.Children.Add(Row("小形象配饰", Combo(PetAccessories, settings.PetAccessory, host.SetPetAccessory)));
+        var petBubbleChk = Switch(settings.PetBubbleEnabled, host.SetPetBubbleEnabled);
+        ToolTip.SetTip(petBubbleChk, I18n.T("互动或情境变化时弹出 1.5 秒轻语气泡"));
+        appear.Children.Add(Row("小形象情绪气泡", petBubbleChk));
+        var petContextChk = Switch(settings.PetContextReactEnabled, host.SetPetContextReactEnabled);
+        ToolTip.SetTip(petContextChk, I18n.T("跟随听歌、倒计时、电量与负载变化自动切换表情"));
+        appear.Children.Add(Row("小形象情境联动", petContextChk));
+        var petDetachedChk = Switch(settings.PetDetached, host.SetPetDetached);
+        ToolTip.SetTip(petDetachedChk, I18n.T("可拖出宠物到桌面悬浮（支持 Alt 拖出与拖回吸附）"));
+        appear.Children.Add(Row("桌面独立小宠", petDetachedChk));
+        appear.Children.Add(Row("桌面宠大小", Combo(DesktopPetSizes, DesktopPetPolicy.NormalizeSize(settings.DesktopPetSize), host.SetDesktopPetSize)));
+        var petStrollChk = Switch(settings.DesktopPetStroll, host.SetDesktopPetStroll);
+        ToolTip.SetTip(petStrollChk, I18n.T("开启后在桌面空闲时偶发小步溜达，默认原地安静陪伴"));
+        appear.Children.Add(Row("桌面宠偶尔散步", petStrollChk));
+        appear.Children.Add(Row("桌面宠始终置顶", Switch(settings.DesktopPetAlwaysOnTop, host.SetDesktopPetAlwaysOnTop)));
         appear.Children.Add(Row("液态玻璃折光质感", Combo(GlassReflections, settings.GlassReflection, host.SetGlassReflection)));
         appear.Children.Add(Row("刘海融合造型（顶部凹弧贴边）", Switch(settings.DecorNotch, host.SetDecorNotch)));
         appear.Children.Add(Row("字母标识环 C / M / G / D", Switch(settings.DecorLetters, host.SetDecorLetters)));

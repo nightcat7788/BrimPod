@@ -64,6 +64,7 @@ internal static class Program
     {
         string root = Path.Combine(Path.GetTempPath(), $"brimpod-av-selftest-{Environment.ProcessId}-{Guid.NewGuid():N}");
         string? prevTrafficDir = Island.Core.Monitoring.NetworkTrafficLedger.DirectoryOverride;
+        string? prevPetDir = Island.Core.Monitoring.PetCompanionStore.DirectoryOverride;
         var savedLang = Island.Core.Monitoring.I18n.Current;
         var results = new List<(string Name, bool Ok)>();
         void Assert(string name, bool ok) => results.Add((name, ok));
@@ -219,6 +220,118 @@ internal static class Program
                 && imeEn.Badge == "英" && !imeEn.Highlight
                 && capsOn.Badge == "CAPS ON" && capsOn.Highlight);
 
+            // 11) 虚拟宠物伙伴核心：心情优先级、配饰解锁、悬停轻抚、隔离持久化与 PetFaceAv 状态联动
+            string petDir = Path.Combine(root, "pet");
+            Island.Core.Monitoring.PetCompanionStore.DirectoryOverride = petDir;
+            double petNow = 100.0;
+            var petDate = new DateOnly(2026, 12, 29);
+            var petEngine = new Island.Core.Monitoring.PetCompanionEngine(() => petNow, () => petDate);
+            var snapMusic = petEngine.UpdateContext(
+                new Island.Core.Monitoring.PetContextInput(50, 0, true, false, false, 80, false, 14),
+                contextReactEnabled: true, bubbleEnabled: true, configuredAccessory: "auto");
+            var snapFocus = petEngine.UpdateContext(
+                new Island.Core.Monitoring.PetContextInput(50, 0, true, true, false, 80, false, 14),
+                contextReactEnabled: true, bubbleEnabled: true, configuredAccessory: "crown");
+            var snapHot = petEngine.UpdateContext(
+                new Island.Core.Monitoring.PetContextInput(92, 0, true, true, false, 15, false, 14),
+                contextReactEnabled: true, bubbleEnabled: true, configuredAccessory: "sprout");
+            var strokeRes = petEngine.TriggerAction(Island.Core.Monitoring.PetActionKind.PetStroke);
+            var snapPurr = petEngine.GetSnapshot(bubbleEnabled: true, configuredAccessory: "bow");
+
+            var hoverDet = new Island.Core.Monitoring.HoverPettingDetector();
+            bool petTrig = hoverDet.RecordMove(10, 16, 1.0)
+                || hoverDet.RecordMove(28, 16, 1.1)
+                || hoverDet.RecordMove(12, 16, 1.2)
+                || hoverDet.RecordMove(30, 16, 1.3);
+            bool petCooldownBlocked = hoverDet.RecordMove(10, 16, 1.4)
+                || hoverDet.RecordMove(30, 16, 1.5)
+                || hoverDet.RecordMove(10, 16, 1.6);
+
+            bool petStoreOk;
+            using (var petStore = new Island.Core.Monitoring.PetCompanionStore())
+            {
+                bool saved = petStore.FlushAndSave(petEngine, 2000);
+                var reloaded = new Island.Core.Monitoring.PetCompanionEngine(() => petNow, () => petDate);
+                petStore.LoadInto(reloaded);
+                var reSnap = reloaded.GetSnapshot(bubbleEnabled: true, configuredAccessory: "sprout");
+                File.WriteAllText(petStore.FilePath, "{corrupt-json");
+                var corruptFallback = petStore.Load();
+                petStoreOk = saved && reSnap.Affinity == snapPurr.Affinity && reSnap.TotalPets == 1
+                    && corruptFallback.Affinity == 0;
+            }
+
+            var petFace = new PetFaceAv
+            {
+                CompanionMood = snapPurr.EffectiveMood,
+                EffectiveAccessory = snapPurr.EffectiveAccessory,
+                PurrIntensity = snapPurr.PurrIntensity,
+                CelebrateIntensity = 0,
+                PeekIntensity = 0,
+            };
+            bool petFaceOk = petFace.CompanionMood == "purr"
+                && petFace.EffectiveAccessory == "bow"
+                && petFace.IsActiveAnimation(new Point(999, 999), near: false);
+            petFace.CompanionMood = "default";
+            petFace.PurrIntensity = 0;
+
+            Assert("pet-companion-core",
+                snapMusic.EffectiveMood == "music" && snapMusic.EffectiveAccessory == "headphones"
+                && snapFocus.EffectiveMood == "focus" && snapFocus.EffectiveAccessory == "none"
+                && snapHot.EffectiveMood == "hot" && snapHot.EffectiveAccessory == "sprout"
+                && strokeRes.AffinityGained && snapPurr.EffectiveMood == "purr" && snapPurr.Bubble.Active
+                && petTrig && !petCooldownBlocked
+                && petStoreOk && petFaceOk);
+
+            // 12) 桌面独立悬浮宠物策略、散步引擎与透明背景模式自检
+            var work = new Island.Core.Monitoring.DockRect(0, 24, 1920, 1020);
+            var sDims = Island.Core.Monitoring.DesktopPetPolicy.GetDimensions("small");
+            var mDims = Island.Core.Monitoring.DesktopPetPolicy.GetDimensions("medium");
+            var lDims = Island.Core.Monitoring.DesktopPetPolicy.GetDimensions("large");
+            bool sizeApiOk = Island.Core.Monitoring.DesktopPetPolicy.NormalizeSize("INVALID") == "medium"
+                && sDims.WindowW < mDims.WindowW && mDims.WindowW < lDims.WindowW
+                && Island.Core.Monitoring.DesktopPetPolicy.GetSizeLabel("small") == "小号"
+                && Island.Core.Monitoring.DesktopPetPolicy.GetSizeLabel("medium") == "中号"
+                && Island.Core.Monitoring.DesktopPetPolicy.GetSizeLabel("large") == "大号";
+            var placed = Island.Core.Monitoring.DesktopPetPolicy.ResolvePlacement(double.NaN, 1.5, work, mDims);
+            bool placeOk = placed.Left >= work.Left && placed.Left + mDims.WindowW <= work.Right
+                && placed.Top >= work.Top && placed.Top + mDims.WindowH <= work.Bottom;
+            var bottomSnap = Island.Core.Monitoring.DesktopPetPolicy.SnapFromDrag(
+                500, work.Bottom - mDims.WindowH - 12, work, mDims);
+            bool snapOk = bottomSnap.PerchedBottom && Math.Abs(bottomSnap.NormY - 1.0) < 1e-6
+                && Math.Abs(bottomSnap.Top - (work.Bottom - mDims.WindowH)) < 1e-6;
+            var capRect = new Island.Core.Monitoring.DockRect(800, 0, 220, 36);
+            bool dockZoneOk = Island.Core.Monitoring.DesktopPetPolicy.IsInDockBackZone(910, 50, capRect)
+                && !Island.Core.Monitoring.DesktopPetPolicy.IsInDockBackZone(200, 500, capRect)
+                && !Island.Core.Monitoring.DesktopPetPolicy.IsInDockBackZone(910, 20, default);
+            bool detachGateOk = Island.Core.Monitoring.DesktopPetPolicy.ShouldDetachFromCollapsed(true, true, 20)
+                && !Island.Core.Monitoring.DesktopPetPolicy.ShouldDetachFromCollapsed(false, true, 40)
+                && Island.Core.Monitoring.DesktopPetPolicy.ShouldDetachFromSubView(26, false)
+                && Island.Core.Monitoring.DesktopPetPolicy.ShouldDetachFromSubView(4, true)
+                && Island.Core.Monitoring.DesktopPetPolicy.ResolveEffectiveCompactView("pet", "clock", true) == "clock"
+                && Island.Core.Monitoring.DesktopPetPolicy.ResolveEffectiveCompactView("pet", "pet", true) == "combo"
+                && Island.Core.Monitoring.DesktopPetPolicy.ResolveEffectiveCompactView("pet", "clock", false) == "pet";
+
+            var stroll = new Island.Core.Monitoring.DesktopPetStrollEngine(() => 0.0);
+            double strollX = 400;
+            bool walked = false;
+            for (int i = 0; i < 90; i++)
+            {
+                var stStep = stroll.Step(0.1, strollX, mDims.WindowW, work.Left, work.Right,
+                    enabled: true, paused: false, isCalmMood: true);
+                strollX += stStep.DeltaX;
+                if (stStep.IsWalking && Math.Abs(stStep.DeltaX) > 0.01) walked = true;
+            }
+            var pausedStep = stroll.Step(0.1, strollX, mDims.WindowW, work.Left, work.Right,
+                enabled: true, paused: true, isCalmMood: true);
+            bool strollOk = walked && !pausedStep.IsWalking && Math.Abs(pausedStep.DeltaX) < 1e-9
+                && strollX >= work.Left && strollX + mDims.WindowW <= work.Right;
+
+            var transFace = new PetFaceAv { TransparentBackdrop = true };
+            bool transFaceOk = transFace.TransparentBackdrop;
+
+            Assert("desktop-pet-policy",
+                sizeApiOk && placeOk && snapOk && dockZoneOk && detachGateOk && strollOk && transFaceOk);
+
             bool allOk = results.TrueForAll(r => r.Ok);
             string summary = string.Join(", ", results.Select(r => $"{r.Name}:{(r.Ok ? "PASS" : "FAIL")}"));
             if (allOk)
@@ -237,6 +350,7 @@ internal static class Program
         finally
         {
             Island.Core.Monitoring.NetworkTrafficLedger.DirectoryOverride = prevTrafficDir;
+            Island.Core.Monitoring.PetCompanionStore.DirectoryOverride = prevPetDir;
             Island.Core.Monitoring.I18n.SetLanguage(savedLang.ToString());
             try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
         }

@@ -63,6 +63,26 @@ public sealed class Settings : IDisposable
     public string PetStyle { get; set; } = "classic";
     /// <summary>小形象配色主题：vivid（多彩默认，每款专属配色）/ accent（跟随主题色）/ sakura / ice / mint / amber / violet / coral / white。</summary>
     public string PetColor { get; set; } = "vivid";
+    /// <summary>收起态小形象是否显示瞬态情绪轻语气泡（1.5s，默认开启）。</summary>
+    public bool PetBubbleEnabled { get; set; } = true;
+    /// <summary>小形象矢量配饰：auto（情境自动）/ none / sprout / bow / headphones / sunglasses / crown / halo。</summary>
+    public string PetAccessory { get; set; } = "auto";
+    /// <summary>小形象是否联动系统情境（听歌/专注/高负载/低电/充电/探头/深夜困倦，默认开启）。</summary>
+    public bool PetContextReactEnabled { get; set; } = true;
+    /// <summary>桌面独立悬浮宠物开关：true 时宠物脱离胶囊独立悬浮在桌面，胶囊自动切回非宠物信息视图。</summary>
+    public bool PetDetached { get; set; } = false;
+    /// <summary>桌面悬浮宠物在目标显示器工作区内的归一化 X 位置（0..1，默认 0.88）。</summary>
+    public double DesktopPetPosX { get; set; } = 0.88;
+    /// <summary>桌面悬浮宠物在目标显示器工作区内的归一化 Y 位置（0..1，默认 0.88）。</summary>
+    public double DesktopPetPosY { get; set; } = 0.88;
+    /// <summary>桌面悬浮宠物所在显示器矩形指纹（"x,y,w,h"），跨重启恢复所在屏幕。</summary>
+    public string DesktopPetScreenBounds { get; set; } = "";
+    /// <summary>桌面悬浮宠物尺寸档位：small / medium（默认）/ large。</summary>
+    public string DesktopPetSize { get; set; } = "medium";
+    /// <summary>桌面悬浮宠物偶尔散步开关（默认关闭，开启后仅在平静态空闲时偶发小步溜达）。</summary>
+    public bool DesktopPetStroll { get; set; } = false;
+    /// <summary>桌面悬浮宠物始终置顶开关（默认开启）。</summary>
+    public bool DesktopPetAlwaysOnTop { get; set; } = true;
     /// <summary>向后兼容别名：与 <see cref="AutoCycleViews"/> 共享同一份收起态自动轮换状态。</summary>
     [JsonIgnore]
     public bool PetAutoCycle { get => AutoCycleViews; set => AutoCycleViews = value; }
@@ -152,6 +172,11 @@ public sealed class Settings : IDisposable
     public static readonly string[] PetColorValues =
         { "vivid", "accent", "sakura", "ice", "mint", "amber", "violet", "coral", "white" };
 
+    public static readonly string[] PetAccessoryValues =
+        { "auto", "none", "sprout", "bow", "headphones", "sunglasses", "crown", "halo" };
+
+    public static readonly string[] DesktopPetSizeValues = { "small", "medium", "large" };
+
     public static readonly string[] GlassReflectionValues = { "soft", "subtle", "crystal", "off" };
 
     public static readonly string[] ClipboardHistoryRetentionValues = { "session", "1d", "7d", "30d" };
@@ -191,6 +216,13 @@ public sealed class Settings : IDisposable
         if (!CompactViewValues.Contains(CompactView)) CompactView = "combo";
         if (!PetStyleValues.Contains(PetStyle)) PetStyle = "classic";
         if (!PetColorValues.Contains(PetColor)) PetColor = "vivid";
+        if (!PetAccessoryValues.Contains(PetAccessory)) PetAccessory = "auto";
+        if (double.IsNaN(DesktopPetPosX) || double.IsInfinity(DesktopPetPosX)) DesktopPetPosX = 0.88;
+        else DesktopPetPosX = Math.Clamp(DesktopPetPosX, 0.0, 1.0);
+        if (double.IsNaN(DesktopPetPosY) || double.IsInfinity(DesktopPetPosY)) DesktopPetPosY = 0.88;
+        else DesktopPetPosY = Math.Clamp(DesktopPetPosY, 0.0, 1.0);
+        DesktopPetScreenBounds ??= "";
+        if (!DesktopPetSizeValues.Contains(DesktopPetSize)) DesktopPetSize = "medium";
         if (!GlassReflectionValues.Contains(GlassReflection)) GlassReflection = "soft";
         Language = Island.Core.Monitoring.I18n.NormalizeSettingCode(Language);
     }
@@ -352,6 +384,18 @@ public sealed class Settings : IDisposable
             && PetStyleValues.Contains(petStyle)) PetStyle = petStyle;
         if (TryReadField(root, nameof(PetColor), out string petColor)
             && PetColorValues.Contains(petColor)) PetColor = petColor;
+        if (TryReadField(root, nameof(PetBubbleEnabled), out bool petBubble)) PetBubbleEnabled = petBubble;
+        if (TryReadField(root, nameof(PetAccessory), out string petAccessory)
+            && PetAccessoryValues.Contains(petAccessory)) PetAccessory = petAccessory;
+        if (TryReadField(root, nameof(PetContextReactEnabled), out bool petContextReact)) PetContextReactEnabled = petContextReact;
+        if (TryReadField(root, nameof(PetDetached), out bool petDetached)) PetDetached = petDetached;
+        if (TryReadField(root, nameof(DesktopPetPosX), out double dpetX)) DesktopPetPosX = dpetX;
+        if (TryReadField(root, nameof(DesktopPetPosY), out double dpetY)) DesktopPetPosY = dpetY;
+        if (TryReadField(root, nameof(DesktopPetScreenBounds), out string dpetBounds)) DesktopPetScreenBounds = dpetBounds;
+        if (TryReadField(root, nameof(DesktopPetSize), out string dpetSize)
+            && DesktopPetSizeValues.Contains(dpetSize)) DesktopPetSize = dpetSize;
+        if (TryReadField(root, nameof(DesktopPetStroll), out bool dpetStroll)) DesktopPetStroll = dpetStroll;
+        if (TryReadField(root, nameof(DesktopPetAlwaysOnTop), out bool dpetTop)) DesktopPetAlwaysOnTop = dpetTop;
         if (TryReadField(root, nameof(AutoCycleViews), out bool autoCycle)) AutoCycleViews = autoCycle;
         else if (TryReadField(root, nameof(PetAutoCycle), out bool petAutoCycle)) AutoCycleViews = petAutoCycle;
         if (TryReadField(root, nameof(PetPhaseSeconds), out int petSec)) PetPhaseSeconds = petSec;

@@ -53,6 +53,8 @@
     <Compile Include="..\Island.Core\Monitoring\AirPodsBleParser.cs" Link="Merged\AirPodsBleParser.cs" />
     <Compile Include="..\Island.Core\Monitoring\CountdownTimerEngine.cs" Link="Merged\CountdownTimerEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\LunarCalendarEngine.cs" Link="Merged\LunarCalendarEngine.cs" />
+    <Compile Include="..\Island.Core\Monitoring\PetCompanionEngine.cs" Link="Merged\PetCompanionEngine.cs" />
+    <Compile Include="..\Island.Core\Monitoring\DesktopPetPolicy.cs" Link="Merged\DesktopPetPolicy.cs" />
     <Compile Include="..\Island.Core\Monitoring\IslandMotion.cs" Link="Merged\IslandMotion.cs" />
     <Compile Include="..\Island.Core\Monitoring\LyricsEngine.cs" Link="Merged\LyricsEngine.cs" />
     <Compile Include="..\Island.Core\Monitoring\JsonPluginEngine.cs" Link="Merged\JsonPluginEngine.cs" />
