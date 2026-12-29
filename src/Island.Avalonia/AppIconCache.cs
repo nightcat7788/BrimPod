@@ -15,8 +15,13 @@ namespace Island.Avalonia;
 /// </summary>
 public sealed class AppIconCache
 {
+    private const int MaxCacheEntries = 256;
+    private const int MaxKnownEntries = 1024;
+
     private readonly ConcurrentDictionary<string, byte[]> _cache = new();
     private readonly ConcurrentDictionary<string, bool> _known = new();
+    private readonly Queue<string> _cacheOrder = new();
+    private readonly Queue<string> _knownOrder = new();
     private readonly List<string> _pending = new();
     private readonly object _gate = new();
     private readonly string? _toolPath;
@@ -86,12 +91,12 @@ public sealed class AppIconCache
                 if (tab <= 0) continue;
                 string path = line[..tab].Trim();
                 string b64 = line[(tab + 1)..].Trim();
-                if (b64.Length == 0) { _known[path] = true; continue; }
-                try { _cache[path] = Convert.FromBase64String(b64); fetchedAny = true; }
-                catch { _known[path] = true; }
+                if (b64.Length == 0) { AddKnown(path); continue; }
+                try { AddCache(path, Convert.FromBase64String(b64)); fetchedAny = true; }
+                catch { AddKnown(path); }
             }
             // 探针没回的（超时/崩溃）标记为已知取不到，避免每帧重复排队
-            foreach (var path in batch) _known.TryAdd(path, true);
+            foreach (var path in batch) AddKnown(path);
         }
         catch (Exception ex)
         {
@@ -101,8 +106,37 @@ public sealed class AppIconCache
         return fetchedAny;
     }
 
+    private void AddCache(string path, byte[] png)
+    {
+        bool added = !_cache.ContainsKey(path);
+        _cache[path] = png;
+        lock (_gate)
+        {
+            if (added) _cacheOrder.Enqueue(path);
+            while (_cache.Count > MaxCacheEntries && _cacheOrder.Count > 0)
+            {
+                string old = _cacheOrder.Dequeue();
+                _cache.TryRemove(old, out _);
+            }
+        }
+    }
+
+    private void AddKnown(string path)
+    {
+        if (!_known.TryAdd(path, true)) return;
+        lock (_gate)
+        {
+            _knownOrder.Enqueue(path);
+            while (_known.Count > MaxKnownEntries && _knownOrder.Count > 0)
+            {
+                string old = _knownOrder.Dequeue();
+                _known.TryRemove(old, out _);
+            }
+        }
+    }
+
     private void MarkAllUnknown(IEnumerable<string> paths)
     {
-        foreach (var p in paths) _known[p] = true;
+        foreach (var p in paths) AddKnown(p);
     }
 }

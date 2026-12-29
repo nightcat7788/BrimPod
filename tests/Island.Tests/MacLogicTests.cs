@@ -13,7 +13,7 @@ namespace Island.Tests;
 ///   · P2-4  保留策略标签走 I18n（4 语言）
 ///   · P3-2  ReadingStatus.FirstProblem 覆盖全部 10 项
 ///   · P3-1  时钟名过滤（加括号后行为不变）
-///   · 剪贴板分类纯逻辑（从 ClipboardHistory 提取到 ClipLogic）
+///   · 剪贴板分类纯逻辑（跨平台共享 ClipboardCore.cs）
 /// </summary>
 internal static class MacLogicTests
 {
@@ -128,22 +128,22 @@ internal static class MacLogicTests
         try
         {
             // 1) 常驻项独立条数与字节硬上限
-            var overPinnedCount = new List<ClipItem>();
+            var overPinnedCount = new List<SharedClipItem>();
             for (int i = 0; i < 8; i++)
-                overPinnedCount.Add(new ClipItem(DateTime.Now.AddMinutes(-i), $"pin-{i}", ClipKind.Text, $"pin-{i}") { Pinned = true });
-            ClipRetention.TrimExcess(overPinnedCount, maxCount: 4, maxBytes: 1024 * 1024, maxPinnedCount: 5, maxPinnedBytes: 1024 * 1024);
+                overPinnedCount.Add(new SharedClipItem(DateTime.Now.AddMinutes(-i), $"pin-{i}", SharedClipKind.Text, $"pin-{i}") { Pinned = true });
+            SharedClipRetention.TrimExcess(overPinnedCount, maxCount: 4, maxBytes: 1024 * 1024, maxPinnedCount: 5, maxPinnedBytes: 1024 * 1024);
             check("剪贴板常驻硬预算：超出 maxPinnedCount 时从最旧常驻项淘汰且保留最新常驻项",
                 overPinnedCount.Count == 5
                 && overPinnedCount[0].Text == "pin-0"
                 && overPinnedCount[^1].Text == "pin-4");
 
-            var overPinnedBytes = new List<ClipItem>
+            var overPinnedBytes = new List<SharedClipItem>
             {
-                new(DateTime.Now, "pin-img-0", ClipKind.Image, "") { Image = new byte[600], Pinned = true },
-                new(DateTime.Now.AddMinutes(-1), "pin-img-1", ClipKind.Image, "") { Image = new byte[600], Pinned = true },
-                new(DateTime.Now.AddMinutes(-2), "pin-img-2", ClipKind.Image, "") { Image = new byte[600], Pinned = true },
+                new(DateTime.Now, "pin-img-0", SharedClipKind.Image, "") { Image = new byte[600], Pinned = true },
+                new(DateTime.Now.AddMinutes(-1), "pin-img-1", SharedClipKind.Image, "") { Image = new byte[600], Pinned = true },
+                new(DateTime.Now.AddMinutes(-2), "pin-img-2", SharedClipKind.Image, "") { Image = new byte[600], Pinned = true },
             };
-            ClipRetention.TrimExcess(overPinnedBytes, maxCount: 20, maxBytes: 10_000, maxPinnedCount: 50, maxPinnedBytes: 1300);
+            SharedClipRetention.TrimExcess(overPinnedBytes, maxCount: 20, maxBytes: 10_000, maxPinnedCount: 50, maxPinnedBytes: 1300);
             check("剪贴板常驻硬预算：超出 maxPinnedBytes 时淘汰最旧常驻大图防止常驻内存失控",
                 overPinnedBytes.Count == 2
                 && overPinnedBytes[0].Preview == "pin-img-0"
@@ -151,33 +151,33 @@ internal static class MacLogicTests
 
             // 2) 多线程并发 Save + FlushAndSave 串行互斥与零临时文件残留
             string storeDir = Path.Combine(root, "concurrent");
-            using (var store = new ClipHistoryStore(storeDir))
+            using (var store = new SharedClipHistoryStore(storeDir))
             {
                 store.SetRetention("7d");
                 var baseTime = DateTime.Now;
                 var workers = Enumerable.Range(0, 20).Select(i => Task.Run(() =>
                 {
-                    store.Add(new ClipItem(baseTime.AddSeconds(i), $"item-{i}", ClipKind.Text, $"payload-{i}")
+                    store.Add(new SharedClipItem(baseTime.AddSeconds(i), $"item-{i}", SharedClipKind.Text, $"payload-{i}")
                     {
                         Pinned = (i % 5 == 0),
                     });
                     store.Save("7d");
                 })).ToArray();
                 Task.WaitAll(workers);
-                store.Add(new ClipItem(baseTime.AddSeconds(99), "latest-final", ClipKind.Text, "latest-final-body"));
+                store.Add(new SharedClipItem(baseTime.AddSeconds(99), "latest-final", SharedClipKind.Text, "latest-final-body"));
                 bool flushed = store.FlushAndSave("7d", 3000);
                 bool noTemps = !Directory.EnumerateFiles(storeDir, "*.tmp.*", SearchOption.AllDirectories).Any();
 
-                using var reload = new ClipHistoryStore(storeDir);
+                using var reload = new SharedClipHistoryStore(storeDir);
                 reload.Load("7d");
-                check("ClipHistoryStore 并发保存：20 并发线程零异常、无 .tmp 残留且退出 Flush 快照不回滚",
+                check("SharedClipHistoryStore 并发保存：20 并发线程零异常、无 .tmp 残留且退出 Flush 快照不回滚",
                     flushed && noTemps
                     && reload.Items.Count > 0
                     && reload.Items[0].Text == "latest-final-body");
 
                 // 切换为 session 后应彻底清理目录
                 store.FlushAndSave("session", 3000);
-                check("ClipHistoryStore 切换为 session 策略后立即清空持久化目录",
+                check("SharedClipHistoryStore 切换为 session 策略后立即清空持久化目录",
                     !Directory.Exists(storeDir));
             }
 
@@ -190,12 +190,12 @@ internal static class MacLogicTests
             // 3a) 超出 MaxJsonFileBytes (8 MB) 的文件直接跳过不反序列化
             using (var fs = new FileStream(jsonPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                fs.SetLength(ClipRetention.MaxJsonFileBytes + 1024);
+                fs.SetLength(SharedClipRetention.MaxJsonFileBytes + 1024);
             }
-            using (var hugeJsonStore = new ClipHistoryStore(capDir))
+            using (var hugeJsonStore = new SharedClipHistoryStore(capDir))
             {
                 hugeJsonStore.Load("7d");
-                check("ClipHistoryStore 硬上限：超过 8MB 的 clips.json 在解析前直接拦截跳过",
+                check("SharedClipHistoryStore 硬上限：超过 8MB 的 clips.json 在解析前直接拦截跳过",
                     hugeJsonStore.Items.Count == 0);
             }
 
@@ -203,7 +203,7 @@ internal static class MacLogicTests
             string hugePng = Path.Combine(imgDir, "huge.png");
             using (var fs = new FileStream(hugePng, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                fs.SetLength(ClipRetention.MaxSingleImageBytes + 4096);
+                fs.SetLength(SharedClipRetention.MaxSingleImageBytes + 4096);
             }
             string validPng = Path.Combine(imgDir, "ok.png");
             File.WriteAllBytes(validPng, new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
@@ -212,10 +212,10 @@ internal static class MacLogicTests
                 "{\"At\":\"2026-12-27T00:59:00\",\"Preview\":\"ok\",\"Kind\":\"Image\",\"Text\":\"\",\"Pinned\":false,\"Lines\":1,\"ImageFile\":\"ok.png\"}" +
                 "]";
             File.WriteAllText(jsonPath, rowsJson);
-            using (var imgCapStore = new ClipHistoryStore(capDir))
+            using (var imgCapStore = new SharedClipHistoryStore(capDir))
             {
                 imgCapStore.Load("7d");
-                check("ClipHistoryStore 硬上限：超过 16MB 的单张图片在读取前跳过，正常小图照常恢复",
+                check("SharedClipHistoryStore 硬上限：超过 16MB 的单张图片在读取前跳过，正常小图照常恢复",
                     imgCapStore.Items.Count == 1
                     && imgCapStore.Items[0].Preview == "ok"
                     && imgCapStore.Items[0].Image is { Length: 8 });
@@ -292,17 +292,17 @@ internal static class MacLogicTests
     // ---------- P1-4：常驻条目不参与上限淘汰 ----------
     private static void RunClipRetention(Action<string, bool> check)
     {
-        static ClipItem Item(string text, bool pinned, int minutesAgo = 0)
-            => new(DateTime.Now.AddMinutes(-minutesAgo), text, ClipKind.Text, text) { Pinned = pinned };
+        static SharedClipItem Item(string text, bool pinned, int minutesAgo = 0)
+            => new(DateTime.Now.AddMinutes(-minutesAgo), text, SharedClipKind.Text, text) { Pinned = pinned };
 
         // 1) 混合场景：上限只淘汰非 Pinned
-        var mixed = new List<ClipItem>
+        var mixed = new List<SharedClipItem>
         {
             Item("newest", false),
             Item("pinned-old", true, 60),
             Item("unpinned-mid", false, 30),
         };
-        ClipRetention.TrimExcess(mixed, maxCount: 2);
+        SharedClipRetention.TrimExcess(mixed, maxCount: 2);
         check("P1-4 上限淘汰只删非 Pinned，常驻项保留",
             mixed.Count == 2
             && mixed.Any(x => x.Pinned && x.Text == "pinned-old")
@@ -310,62 +310,62 @@ internal static class MacLogicTests
             && !mixed.Any(x => x.Text == "unpinned-mid"));
 
         // 2) 关键回归：全是常驻项时，一条都不删（原实现会无条件删末尾）
-        var allPinned = new List<ClipItem>
+        var allPinned = new List<SharedClipItem>
         {
             Item("p1", true, 10),
             Item("p2", true, 20),
             Item("p3", true, 30),
         };
-        ClipRetention.TrimExcess(allPinned, maxCount: 2);
+        SharedClipRetention.TrimExcess(allPinned, maxCount: 2);
         check("P1-4 全是常驻项时不删任何一条（原实现会误删最旧常驻项）",
             allPinned.Count == 3
             && allPinned.Any(x => x.Text == "p1")
             && allPinned.Any(x => x.Text == "p3"));
 
         // 3) 未超限不做任何事
-        var under = new List<ClipItem> { Item("a", false), Item("b", false) };
-        ClipRetention.TrimExcess(under, maxCount: 20);
+        var under = new List<SharedClipItem> { Item("a", false), Item("b", false) };
+        SharedClipRetention.TrimExcess(under, maxCount: 20);
         check("P1-4 未超限时不改动列表", under.Count == 2);
 
         // 3b) 内存字节上限淘汰：连续大图超出 maxBytes 时淘汰旧的非 Pinned 图，但保留最新 1 条及全部 Pinned 图
-        var bigImages = new List<ClipItem>
+        var bigImages = new List<SharedClipItem>
         {
-            new(DateTime.Now, "img-newest", ClipKind.Image, "") { Image = new byte[600] },
-            new(DateTime.Now.AddMinutes(-1), "img-pinned", ClipKind.Image, "") { Image = new byte[800], Pinned = true },
-            new(DateTime.Now.AddMinutes(-2), "img-old", ClipKind.Image, "") { Image = new byte[600] },
+            new(DateTime.Now, "img-newest", SharedClipKind.Image, "") { Image = new byte[600] },
+            new(DateTime.Now.AddMinutes(-1), "img-pinned", SharedClipKind.Image, "") { Image = new byte[800], Pinned = true },
+            new(DateTime.Now.AddMinutes(-2), "img-old", SharedClipKind.Image, "") { Image = new byte[600] },
         };
-        ClipRetention.TrimExcess(bigImages, maxCount: 20, maxBytes: 1500);
+        SharedClipRetention.TrimExcess(bigImages, maxCount: 20, maxBytes: 1500);
         check("剪贴板内存预算：超字节上限时自动淘汰最旧非常驻大图并保留常驻项与最新项",
             bigImages.Count == 2
             && bigImages[0].Preview == "img-newest"
             && bigImages[1].Preview == "img-pinned");
 
-        var fullPinnedMac = new List<ClipItem>
+        var fullPinnedMac = new List<SharedClipItem>
         {
             Item("fresh-copy", pinned: false),
             Item("p1", pinned: true, 5),
             Item("p2", pinned: true, 10),
         };
-        ClipRetention.TrimExcess(fullPinnedMac, maxCount: 2, maxBytes: 4);
+        SharedClipRetention.TrimExcess(fullPinnedMac, maxCount: 2, maxBytes: 4);
         check("macOS 常驻项达上限时，新复制的 index 0 条目绝不被自身淘汰机制误删",
             fullPinnedMac.Count == 3 && fullPinnedMac[0].Text == "fresh-copy");
 
         // 4) 保留期天数映射
         check("保留策略天数映射：session=0 / 1d=1 / 7d=7 / 30d=30",
-            ClipRetention.RetentionDays("session") == 0
-            && ClipRetention.RetentionDays("1d") == 1
-            && ClipRetention.RetentionDays("7d") == 7
-            && ClipRetention.RetentionDays("30d") == 30
-            && ClipRetention.RetentionDays("未知值") == 0);
+            SharedClipRetention.RetentionDays("session") == 0
+            && SharedClipRetention.RetentionDays("1d") == 1
+            && SharedClipRetention.RetentionDays("7d") == 7
+            && SharedClipRetention.RetentionDays("30d") == 30
+            && SharedClipRetention.RetentionDays("未知值") == 0);
 
         // 5) 按保留期清理：常驻项跳过
-        var aged = new List<ClipItem>
+        var aged = new List<SharedClipItem>
         {
             Item("fresh", false, 0),
             Item("expired", false, 60 * 24 * 10),   // 10 天前
             Item("pinned-ancient", true, 60 * 24 * 99),
         };
-        int removed = ClipRetention.ApplyRetention(aged, "7d", DateTime.Now);
+        int removed = SharedClipRetention.ApplyRetention(aged, "7d", DateTime.Now);
         check("按保留期清理过期项但跳过常驻项",
             removed == 1
             && aged.Count == 2
@@ -377,11 +377,11 @@ internal static class MacLogicTests
         try
         {
             I18n.SetLanguage("en");
-            string en = ClipRetention.RetentionLabel("1d");
+            string en = SharedClipRetention.RetentionLabel("1d");
             I18n.SetLanguage("ja");
-            string ja = ClipRetention.RetentionLabel("7d");
+            string ja = SharedClipRetention.RetentionLabel("7d");
             I18n.SetLanguage("zh-TW");
-            string tw = ClipRetention.RetentionLabel("30d");
+            string tw = SharedClipRetention.RetentionLabel("30d");
             check($"P2-4 保留策略标签随语言切换（不再硬编码简体中文）[en='{en}' ja='{ja}' tw='{tw}']",
                 en == "Keep 1 Day" && ja == "7日間保持" && tw == "保留 30 天");
         }
@@ -392,21 +392,21 @@ internal static class MacLogicTests
     private static void RunClipClassifier(Action<string, bool> check)
     {
         check("单行 http(s) 链接识别为 Link",
-            ClipClassifier.Classify("https://github.com/nightcat7788/BrimPod") == ClipKind.Link);
+            SharedClipClassifier.Classify("https://github.com/nightcat7788/BrimPod") == SharedClipKind.Link);
         check("带空白的文本不误判为 Link",
-            ClipClassifier.Classify("see https://example.com now") != ClipKind.Link);
+            SharedClipClassifier.Classify("see https://example.com now") != SharedClipKind.Link);
         check("十六进制与 rgb() 色值识别为 Color",
-            ClipClassifier.Classify("#2e9bff") == ClipKind.Color
-            && ClipClassifier.Classify("#2E9BFFCC") == ClipKind.Color
-            && ClipClassifier.Classify("rgba(12, 34, 56, 0.5)") == ClipKind.Color);
+            SharedClipClassifier.Classify("#2e9bff") == SharedClipKind.Color
+            && SharedClipClassifier.Classify("#2E9BFFCC") == SharedClipKind.Color
+            && SharedClipClassifier.Classify("rgba(12, 34, 56, 0.5)") == SharedClipKind.Color);
         check("多行代码识别为 Code",
-            ClipClassifier.Classify("public static void Main()\n{\n    Console.WriteLine(42);\n}") == ClipKind.Code);
+            SharedClipClassifier.Classify("public static void Main()\n{\n    Console.WriteLine(42);\n}") == SharedClipKind.Code);
         check("普通中英文文本识别为 Text",
-            ClipClassifier.Classify("今天天气不错") == ClipKind.Text
-            && ClipClassifier.Classify("return 餐厅") == ClipKind.Text);
+            SharedClipClassifier.Classify("今天天气不错") == SharedClipKind.Text
+            && SharedClipClassifier.Classify("return 餐厅") == SharedClipKind.Text);
         check("空串与纯空白识别为 Text",
-            ClipClassifier.Classify("") == ClipKind.Text
-            && ClipClassifier.Classify("   ") == ClipKind.Text);
+            SharedClipClassifier.Classify("") == SharedClipKind.Text
+            && SharedClipClassifier.Classify("   ") == SharedClipKind.Text);
     }
 
     // ---------- P2-1：探测防护器并发隔离 ----------

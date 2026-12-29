@@ -1,7 +1,7 @@
 BrimPod 源码包说明（原 MyIsland）
 ================================
 
-【版本】1.5.1 · 版本号集中定义在 Directory.Build.props。
+【版本】1.6.7 · 版本号集中定义在 Directory.Build.props。
         改版本号需同步：Directory.Build.props / installer/MyIsland.iss / packaging/macos/Info.plist / README*.md / CHANGELOG.md
         第三方开源许可声明集中维护于 THIRD-PARTY-NOTICES.txt。
 
@@ -14,42 +14,40 @@ BrimPod/
 ├── src/
 │   ├── Island.App/                WPF 主应用（.NET 8, Windows）
 │   │   ├── Controls/              IslandCanvas(液态岛自绘) IslandWindow(宿主弹簧)
-│   │   │                          ExpandedPanel(展开面板XAML+页签) MonitorPage(监控页自绘)
-│   │   │                          RenderKit(共享渲染层) ModuleSettingsWindow(显示项设置)
-│   │   │                          PanelData(ViewModel)
-│   │   ├── Services/              ThermalService(CPU/GPU/SSD温度: LHM+PawnIO / NVMe IOCTL / WMI)
-│   │   │                          PawnIoDetector(PawnIO 驱动状态检测) MediaService(SMTC媒体控制)
-│   │   │                          WeatherService(Open-Meteo) ControlService(亮度/WLAN/蓝牙)
-│   │   │                          DeviceService(设备电量WMI) ClipboardService FileTrayService
-│   │   │                          VolumeService(音量浮条) TrayIcon Settings
-│   │   ├── Animation/             Spring(阻尼弹簧) PetFace(小形象: 4款式+情境反应)
-│   │   │                          LiquidGeometry(液桥/水滴)
-│   │   ├── Themes/Theme.cs        Palette 语义色 + 预设主题
+│   │   │                          DesktopPetWindow(桌面独立悬浮小宠) ExpandedPanel(展开面板)
+│   │   │                          MonitorPage / AiQuotaPage / MediaPage / DevicesPage / SettingsWindow
+│   │   │                          FluentChrome(分层液态玻璃) RenderKit(共享渲染) ModuleSettingsWindow
+│   │   ├── Services/              ThermalService(LHM+PawnIO / NVMe IOCTL / WMI) PawnIoDetector
+│   │   │                          MediaService(SMTC) WeatherService(Open-Meteo) ControlService
+│   │   │                          DeviceService / HidPeripheralBatteryService / ClipboardService / FileTrayService
+│   │   │                          AiQuotaHostServices / ImeWatcherService / NotificationListenerService
+│   │   │                          SelectionTranslateService / StartupService / TaskbarDockService / VolumeService
+│   │   ├── Animation/             Spring(阻尼弹簧) PetFace(8款式+6配饰+情境反应) LiquidGeometry(液桥/水滴)
+│   │   ├── Themes/Theme.cs        Palette 语义色 + 9套预设主题
 │   │   └── app.ico                产品图标
-│   ├── Island.Core/               监控模型（纯 .NET，跨平台）
-│   │   └── Monitoring/            MonitorSnapshot / DiskStat / TopProcess / ThermalSensorGuard
-│   ├── Island.Native/             SystemMonitor(PDH/powrprof: CPU/频率/内存/GPU/磁盘/网速/Top进程)
-│   │                              NativeMethods(Win32) ScreenContext(全屏检测) GpuUsageReader
-│   └── Island.Avalonia/           Mac 版（Avalonia 11 自绘；含显示器控制内核）。详见 README-Mac.md
+│   ├── Island.Core/               共享核心（纯 .NET，跨平台）
+│   │   └── Monitoring/            MonitorModels / ThermalSensorGuard / AiQuotaEngine / NetworkTrafficLedger
+│   │                              HidPeripheralProtocol / AirPodsBleParser / PetCompanionEngine / I18n
+│   │                              LyricsEngine / CountdownTimerEngine / LunarCalendarEngine / JsonPluginEngine
+│   │                              IslandMotion / UpdateChecker / McpReadOnlyServer
+│   ├── Island.Native/             Windows 原生采样（SystemMonitor / ProcessTrafficSampler / PdhWildcardQuery
+│   │                              NativeProcessSnapshot / NativeMethods / ScreenContext / GpuUsageReader）
+│   └── Island.Avalonia/           Mac 版（Avalonia 11 自绘；含独立悬浮小宠与显示器控制内核）。详见 README-Mac.md
+├── installer/                     Windows 安装包脚本（MyIsland.iss，Inno Setup 6 构建）
 ├── packaging/macos/               Mac 打包：publish.sh（干净发布 + 产物校验）、make-app.sh（组装 .app + 签名）、Info.plist
-├── packaging/win/                 Windows 打包：build-win.sh（在 macOS 上交叉构建便携版 zip + 单文件版 exe；
-│                                  含 P0 危险条目检查与中文文件名编码自检；安装包需在 Windows 上用 Inno Setup 构建）
-├── packaging/win-portable/        便携版的 3 个附加文件（README.txt / Start BrimPod.bat / BrimPod-icon.png）
-├── tests/Island.Tests/            测试门禁（面向 Windows；mac 上需 -p:EnableWindowsTargeting=true 才能编译。
-│                                  注意：目标框架 net8.0-windows，依赖 WindowsDesktop 运行时 —— 在 mac 上
-│                                  编译得过但跑不起来。其中 SettingsTests / MonitorModelTests 两组不依赖
-│                                  Windows，可在 mac 上用独立宿主链接同一批源文件执行）
+├── packaging/win/                 Windows 打包：build-win.sh（macOS 交叉构建便携版 zip + 单文件版 exe）
+├── packaging/win-portable/        便携版附加文件（README.txt / Start BrimPod.bat / BrimPod-icon.png）
+├── tests/Island.Tests/            单元测试门禁（面向 Windows；SettingsTests 等跨平台核心用例可在 mac 上运行）
 ├── tools/
-│   ├── inpout/inpoutx64.dll       LHM 0.9.4 内嵌提取（AMD CPU 温度用户态 dll）
-│   │                              ⚠ 一被加载就会装未签名内核驱动，不得随产品分发（见交付说明「安全须知」）
-│   │                              ⚠ 已被 .gitignore 排除 —— 不入库，避免给高危二进制建永久快照
-│   ├── thermal-probe/             Mac：CPU/SSD 温度探针 island-thermal（源码 thermal.m，需手动 clang 编译）
-│   ├── display-tools/             Mac：显示器控制工具（ddc-helper / screen-guardian，移植自 LunarCN 0.6.1 + m1ddc）
-│   ├── screen-list/               Mac：屏幕枚举工具 island-screens（源码 screens.swift）
-│   ├── LogoGen/                   Logo 矢量渲染导出工具（PNG 多尺寸+ICO）
-│   ├── DumpTypes/                 反射探测工具（类型/成员枚举；纯反射，不碰驱动与物理内存）
-│   └── analyze*.py                截图像素分析脚本（PNG 手工解码器）
-└── branding/                      品牌资产（ico/png 多尺寸 + README 品牌规范 + .icns 与菜单栏图标）
+│   ├── thermal-probe/             Mac：IOHID + SMC 硬件温度探针 island-thermal（thermal.m）
+│   ├── display-tools/             Mac：显示器控制与原生工具统一构建入口 build.sh（ddc-helper / screen-guardian）
+│   ├── screen-list/               Mac：屏幕枚举工具 island-screens（screens.swift）
+│   ├── app-icon/                  Mac：应用榜图标探针 app-icon（app-icon.swift）
+│   ├── device-battery/            Mac：蓝牙/USB 外设电量探针 island-devices（device-battery.swift）
+│   ├── hotkey/                    Mac：全局快捷键探针 island-hotkey（hotkey.swift）
+│   ├── IconGen/                   Mac：CoreGraphics 矢量图标生成脚本（icongen.swift + build.sh）
+│   └── perf-sample.ps1            Windows 性能采样脚本
+└── branding/                      品牌资产（island-logo.ico / island-logo-32.png / island.icns / menubar / README.md）
 
 【构建】
 系统装有 .NET SDK 时：
@@ -62,15 +60,16 @@ BrimPod/
 
 【运行】
 普通：直接运行 publish 输出或安装目录下的 BrimPod.exe
-要温度与免 UAC 自启：使用 BrimPod-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），或将便携版放在盘符根目录下的独立 BrimPod 文件夹（如 C:\BrimPod）并在设置中心「系统」页开启「管理员权限自启（免 UAC 弹窗）」
+要温度与免 UAC 自启：使用 BrimPod-Setup 安装至 Program Files（默认勾选免弹窗管理员计划任务自启），
+或将便携版放在盘符根目录下的独立 BrimPod 文件夹（如 C:\BrimPod）并在设置中心「系统」页开启管理员权限自启。
 
 【温度链路说明（ThermalService）】
 - 常规路径：LibreHardwareMonitor + PawnIO 驱动（微软签名，需管理员）→ 读不到再退 WMI 热区 → 都没有显示 "--"
-- 已于 v1.1.7 彻底移除未签名 `inpoutx64` / AMD SMN 直读路径，避免蓝屏与内核驱动风险。
+- 严禁捆绑未签名内核驱动（已于 v1.1.7 彻底移除 `inpoutx64` / AMD SMN 直读路径，避免蓝屏与内核驱动风险）。
 - 温度护栏（ThermalSensorGuard）：自动排除 `Distance to TjMax`、过滤异常跳变、支持系统休眠唤醒恢复（`NotifySystemResume`）。
 - SSD 温度：优先 LHM 存储传感器，支持用户态 NVMe `IOCTL_STORAGE_QUERY_PROPERTY` 兜底。
 - 全部读数读不到时显示 "--"，绝不伪造。
 
 【Mac 版】
-src/Island.Avalonia/ —— Mac 版（Avalonia 11）。构建分三步：手动 clang 编译温度探针 → dotnet publish
-  → packaging/macos/make-app.sh 组装 .app。逐步命令与注意事项见 README-Mac.md。
+src/Island.Avalonia/ —— Mac 版（Avalonia 11，Apple Silicon 原生）。
+构建：bash packaging/macos/publish.sh → bash packaging/macos/make-app.sh。逐步命令与注意事项见 README-Mac.md。

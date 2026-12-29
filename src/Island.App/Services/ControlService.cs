@@ -570,35 +570,51 @@ public static class ControlService
         try
         {
             string? outp = RunNetsh("interface show interface");
-            if (outp is null) return null;
-            // netsh 的列顺序随语言/版本不同（中文：接口名在最前；英文：接口名在最后），
-            // 所以按"词"定位接口名，再从其余词里判状态
-            string? nic = GetWirelessAdapterName();
-            foreach (var raw in outp.Split('\n'))
-            {
-                string line = raw.Trim();
-                if (line.Length == 0) continue;
-                string[] tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (tokens.Length == 0) continue;
-                if (nic is not null)
-                {
-                    int idx = Array.FindIndex(tokens,
-                        t => string.Equals(t, nic, StringComparison.OrdinalIgnoreCase));
-                    if (idx >= 0)
-                        return ParseState(tokens.Where((_, i) => i != idx));
-                    // 接口名里带空格时按整行包含匹配（名字本身不会是状态词，混进去不影响判断）
-                    if (line.Contains(nic, StringComparison.OrdinalIgnoreCase))
-                        return ParseState(tokens);
-                    continue;
-                }
-                // 兜底：按关键字找无线网卡（老办法）
-                if (!line.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase)
-                    && !line.Contains("WLAN", StringComparison.OrdinalIgnoreCase)) continue;
-                return ParseState(tokens);
-            }
-            return null;   // 找不到无线接口行：未知，不编造
+            var parsed = ParseWlanInterfaceStatus(outp, GetWirelessAdapterName());
+            return parsed is { } p ? new WlanSnapshot(p.AdapterEnabled, p.Connected) : null;
         }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// 纯文本解析 <c>netsh interface show interface</c> 输出（无系统进程调用，供运行期与单元测试共用）。
+    /// netsh 的列顺序随语言/版本不同（中文：接口名在最前；英文：接口名在最后），
+    /// 按词定位接口名后再从其余词中提取管理状态与连接状态；找不到接口行时返回 null。
+    /// </summary>
+    internal static (bool? AdapterEnabled, bool? Connected)? ParseWlanInterfaceStatus(string? output, string? nicName = null)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+        string? nic = string.IsNullOrWhiteSpace(nicName) ? null : nicName.Trim();
+        foreach (var raw in output.Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            string[] tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0) continue;
+            if (nic is not null)
+            {
+                int idx = Array.FindIndex(tokens,
+                    t => string.Equals(t, nic, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0)
+                {
+                    var s = ParseState(tokens.Where((_, i) => i != idx));
+                    return (s.AdapterEnabled, s.Connected);
+                }
+                // 接口名里带空格时按整行包含匹配（名字本身不会是状态词，混进去不影响判断）
+                if (line.Contains(nic, StringComparison.OrdinalIgnoreCase))
+                {
+                    var s = ParseState(tokens);
+                    return (s.AdapterEnabled, s.Connected);
+                }
+                continue;
+            }
+            // 兜底：按关键字找无线网卡（老办法）
+            if (!line.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase)
+                && !line.Contains("WLAN", StringComparison.OrdinalIgnoreCase)) continue;
+            var fallback = ParseState(tokens);
+            return (fallback.AdapterEnabled, fallback.Connected);
+        }
+        return null;
     }
 
     /// <summary>从一行 tokens 里分别取"管理状态"和"连接状态"。</summary>

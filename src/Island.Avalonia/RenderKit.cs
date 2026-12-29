@@ -4,6 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Island.App.Animation;
 using Island.App.Themes;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
@@ -262,38 +263,67 @@ internal static class RenderKit
         }
     }
 
+    private static readonly Dictionary<(int W4, int H4, int Count, ulong Hash), (StreamGeometry Fill, StreamGeometry Line)> _sparklines = new();
+
     /// <summary>
     /// 历史曲线：把 <paramref name="values"/>（已归一 0..1）画成一条折线，下方到基线之间填充半透明的同色。
-    /// 对齐 BrimDeck 监控页每张读数卡旁边的曲线。
+    /// 按量化尺寸与采样点指纹缓存几何，数据未变时每帧零 StreamGeometry 分配。
     /// </summary>
     public static void Sparkline(DrawingContext dc, Rect box, ReadOnlySpan<double> values, int count, Color color)
     {
         if (count < 2 || box.Width < 4 || box.Height < 2) return;
-        var geo = new StreamGeometry();
-        using (var ctx = geo.Open())
+        int w4 = Math.Max(4, (int)Math.Round(box.Width * 4));
+        int h4 = Math.Max(2, (int)Math.Round(box.Height * 4));
+        ulong h = 14695981039346656037UL;
+        for (int i = 0; i < count; i++)
         {
-            double dx = box.Width / (count - 1);
-            // 填充区域：折线 + 沿底边回到起点
-            ctx.BeginFigure(new Point(box.X, box.Bottom - values[0] * box.Height), true);
-            for (int i = 1; i < count; i++)
-                ctx.LineTo(new Point(box.X + i * dx, box.Bottom - Math.Clamp(values[i], 0, 1) * box.Height));
-            ctx.LineTo(new Point(box.Right, box.Bottom));
-            ctx.LineTo(new Point(box.X, box.Bottom));
-            ctx.EndFigure(true);
+            double v = double.IsFinite(values[i]) ? Math.Clamp(values[i], 0, 1) : 0;
+            h ^= (byte)Math.Round(v * 255.0);
+            h *= 1099511628211UL;
         }
-        dc.DrawGeometry(Faint(color, 0.16), null, geo);
+        var key = (w4, h4, count, h);
+        if (!_sparklines.TryGetValue(key, out var pair))
+        {
+            if (_sparklines.Count >= 64) _sparklines.Clear();
+            double bw = w4 * 0.25, bh = h4 * 0.25;
+            double dx = bw / (count - 1);
+            double y0 = bh - (double.IsFinite(values[0]) ? Math.Clamp(values[0], 0, 1) : 0) * bh;
 
-        // 折线（单独画，线宽固定）
-        var line = new StreamGeometry();
-        using (var ctx = line.Open())
-        {
-            double dx = box.Width / (count - 1);
-            ctx.BeginFigure(new Point(box.X, box.Bottom - values[0] * box.Height), false);
-            for (int i = 1; i < count; i++)
-                ctx.LineTo(new Point(box.X + i * dx, box.Bottom - Math.Clamp(values[i], 0, 1) * box.Height));
-            ctx.EndFigure(false);
+            var fill = new StreamGeometry();
+            using (var ctx = fill.Open())
+            {
+                ctx.BeginFigure(new Point(0, y0), true);
+                for (int i = 1; i < count; i++)
+                {
+                    double v = double.IsFinite(values[i]) ? Math.Clamp(values[i], 0, 1) : 0;
+                    ctx.LineTo(new Point(i * dx, bh - v * bh));
+                }
+                ctx.LineTo(new Point(bw, bh));
+                ctx.LineTo(new Point(0, bh));
+                ctx.EndFigure(true);
+            }
+
+            var line = new StreamGeometry();
+            using (var ctx = line.Open())
+            {
+                ctx.BeginFigure(new Point(0, y0), false);
+                for (int i = 1; i < count; i++)
+                {
+                    double v = double.IsFinite(values[i]) ? Math.Clamp(values[i], 0, 1) : 0;
+                    ctx.LineTo(new Point(i * dx, bh - v * bh));
+                }
+                ctx.EndFigure(false);
+            }
+
+            pair = (fill, line);
+            _sparklines[key] = pair;
         }
-        dc.DrawGeometry(null, PenOf(color, 1.4), line);
+
+        using (dc.PushTransform(Matrix.CreateTranslation(box.X, box.Y)))
+        {
+            dc.DrawGeometry(Faint(color, 0.16), null, pair.Fill);
+            dc.DrawGeometry(null, PenOf(color, 1.4), pair.Line);
+        }
     }
 
     /// <summary>
@@ -322,18 +352,17 @@ internal static class RenderKit
         }
     }
 
-    private static Color MixColor(Color a, Color b, double t)
-    {
-        t = Math.Clamp(t, 0.0, 1.0);
-        return Color.FromArgb(
-            (byte)Math.Clamp(Math.Round(a.A + (b.A - a.A) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.R + (b.R - a.R) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.G + (b.G - a.G) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.B + (b.B - a.B) * t), 0, 255));
-    }
+    public static RgbaColor ToRgba(Color c) => new(c.A, c.R, c.G, c.B);
+    public static Color ToAv(RgbaColor c) => Color.FromArgb(c.A, c.R, c.G, c.B);
 
-    private static Color WithAlpha(Color c, double alpha)
-        => Color.FromArgb((byte)Math.Clamp(Math.Round(alpha), 0, 255), c.R, c.G, c.B);
+    public static Color MixColor(Color a, Color b, double t)
+        => ToAv(ColorMath.MixColor(ToRgba(a), ToRgba(b), t));
+
+    public static Color WithAlpha(Color c, double alpha)
+        => ToAv(ColorMath.WithAlpha(ToRgba(c), alpha));
+
+    public static Color Readable(Color c, Palette pal, double minContrast = 3.0)
+        => ToAv(ColorMath.Readable(ToRgba(c), ToRgba(pal.Surface), pal.IsDark, minContrast));
 
     /// <summary>145° 斜向五段双峰液态玻璃折光不可变画笔（与 Windows 版同源，参考 Qyin Liquid Glass 2.0 layered, MIT）。</summary>
     public static ImmutablePen GlassRimPen(Palette pal, Color? tint, double gain, double thickness = 1.0, double opacity = 1.0)

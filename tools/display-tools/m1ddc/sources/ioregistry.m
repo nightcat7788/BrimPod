@@ -124,85 +124,6 @@ void releaseDisplayInfos(DisplayInfos* displayInfos, CGDisplayCount count) {
     }
 }
 
-/* 
- *  Returns display identifier based on identification method
- *  Allowed methods are:
- *  - id    Display ID                          "<id>"
- *  - uuid  Display UUID                        "<uuid>"
- *  - edid  Display EDID UUID                   "<edid>"
- *  - seid  Display Alphnum SN + EDID UUID      "<an_serial>:<edid>"
- *  - basic Match basic identifiers             "<vendor>:<model>:<serial>"
- *  - ext   Match basic + extended identifiers  "<vendor>:<model>:<serial>:<manufacturer>:<an_serial>:<name>"
- *  - full  Match basic + extended + location   "<vendor>:<model>:<serial>:<manufacturer>:<an_serial>:<name>:<location>"
- */
-NSString *getDisplayIdentifier(DisplayInfos *display, char *identificationMethod) {
-    if (STR_EQ(identificationMethod, "id")) {
-        return [NSString stringWithFormat:@"%u", display->id];
-    } else if (STR_EQ(identificationMethod, "uuid")) {
-        return display->uuid ?: @"";
-    } else if (STR_EQ(identificationMethod, "edid")) {
-        return display->edid ?: @"";
-    } else if (STR_EQ(identificationMethod, "seid")) {
-        return [NSString stringWithFormat:@"%@:%@",
-            display->alphNumSerial ?: @"",
-            display->edid ?: @""];
-    } else if (STR_EQ(identificationMethod, "basic")) {
-        return [NSString stringWithFormat:@"%u:%u:%u",
-            display->vendor,
-            display->model,
-            display->serial];
-    } else if (STR_EQ(identificationMethod, "ext")) {
-        return [NSString stringWithFormat:@"%d:%d:%d:%@:%@:%@",
-            display->vendor,
-            display->model,
-            display->serial,
-            display->manufacturer ?: @"",
-            display->alphNumSerial ?: @"",
-            display->productName ?: @""];
-    } else if (STR_EQ(identificationMethod, "full")) {
-        return [NSString stringWithFormat:@"%d:%d:%d:%@:%@:%@:%@",
-            display->vendor,
-            display->model,
-            display->serial,
-            display->manufacturer ?: @"",
-            display->alphNumSerial ?: @"",
-            display->productName ?: @"",
-            display->ioLocation ?: @""];
-    }
-    return NULL;
-}
-
-DisplayInfos* selectDisplay(DisplayInfos *displays, int connectedDisplays, char *displayIdentifier) {
-
-    // Checking if display identifier is a display index from the "list" command
-    char *stop;
-    long displayNumber = strtol(displayIdentifier, &stop, 10);
-    if (*stop == '\0') {
-        return (displayNumber >= 1 && displayNumber <= connectedDisplays) ? displays + (displayNumber - 1) : NULL;
-    }
-
-    // Checking if an identification method is specified, otherwise defaulting to UUID
-    char *identificationMethod = "uuid";
-    char *delimiter = strstr(displayIdentifier, "=");
-    if (delimiter != NULL) {
-        // Delimiter should not be at the beginning or end of the string
-        if (delimiter == displayIdentifier || delimiter == displayIdentifier + strlen(displayIdentifier) - 1) return NULL;
-        // Splitting display identifier into identification method and value
-        *delimiter = '\0';
-        identificationMethod = displayIdentifier;
-        displayIdentifier = delimiter + 1;
-    }
-
-    // Searching for display that matchs the identifier for the given identification method
-    for (int i = 0; i < connectedDisplays; i++) {
-        const char *displayValue = getDisplayIdentifier(displays + i, identificationMethod).UTF8String;
-        if (displayValue != NULL && STR_EQ(displayIdentifier, displayValue)) {
-            return displays + i;
-        }
-    }
-    return NULL;
-}
-
 static kern_return_t getIORegistryRootIterator(io_iterator_t* iter) {
     *iter = MACH_PORT_NULL;
     io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
@@ -214,10 +135,6 @@ static kern_return_t getIORegistryRootIterator(io_iterator_t* iter) {
         *iter = MACH_PORT_NULL;
     }
     return ret;
-}
-
-IOAVServiceRef getDefaultDisplayAVService() {
-    return IOAVServiceCreate(kCFAllocatorDefault);
 }
 
 DDCTransport getDisplayDDCTransport(DisplayInfos* displayInfos) {
@@ -296,8 +213,4 @@ DDCTransport getDisplayDDCTransport(DisplayInfos* displayInfos) {
 
     IOObjectRelease(iter);
     return transport;
-}
-
-IOAVServiceRef getDisplayAVService(DisplayInfos* displayInfos) {
-    return getDisplayDDCTransport(displayInfos).service;
 }

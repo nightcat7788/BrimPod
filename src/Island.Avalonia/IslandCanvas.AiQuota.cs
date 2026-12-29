@@ -504,18 +504,7 @@ public sealed partial class IslandCanvas
     }
 
     private static string FormatAiCompactReadout(QuotaColumnSnapshot snap, bool globalShowRemaining)
-    {
-        bool showRem = snap.Config.ShowRemaining ?? globalShowRemaining;
-        var primary = snap.PrimaryWindow;
-        if (primary is not null)
-        {
-            double? dp = primary.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-            if (dp is { } pct && !primary.IsBalance) return $"{pct:0}%";
-            if (!string.IsNullOrEmpty(primary.ValueText)) return primary.ValueText;
-        }
-        if (snap.Usage.HasAnyRecord) return QuotaFormat.FormatTokens(snap.Usage.TodayTotalTokens);
-        return "--";
-    }
+        => CompactDisplayHelpers.FormatCompactAiReadout(snap, globalShowRemaining);
 
     private static Color ParseHexColor(string? hex, Color fallback)
     {

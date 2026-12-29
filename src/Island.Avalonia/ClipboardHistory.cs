@@ -2,12 +2,13 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Island.Core.Monitoring;
 using System.Text.RegularExpressions;
 
 namespace Island.Avalonia;
 
 /// <summary>
-/// 颜色文本解析（依赖 Avalonia 的 Color 类型，故留在本文件；纯逻辑部分见 ClipLogic.cs）。
+/// 颜色文本解析（依赖 Avalonia 的 Color 类型，故留在本文件；纯逻辑部分见共享 ClipboardCore.cs）。
 /// </summary>
 public static class ClipColorParser
 {
@@ -39,11 +40,11 @@ public static class ClipColorParser
 
 /// <summary>
 /// 剪贴板历史（Avalonia UI 轮询适配器）：轮询 TopLevel.Clipboard，1.5s 一次；
-/// 底层内存预算、常驻独立限额、串行原子落盘与退出排空全部委托给 <see cref="ClipHistoryStore"/>。
+/// 底层内存预算、常驻独立限额、串行原子落盘与退出排空全部委托给共享 <see cref="SharedClipHistoryStore"/>。
 /// </summary>
 public sealed class ClipboardHistory : IDisposable
 {
-    private readonly ClipHistoryStore _store;
+    private readonly SharedClipHistoryStore _store;
     private DispatcherTimer? _timer;
     private string? _last;
     private byte[]? _lastImg;   // 上一张图片的引用（去重）
@@ -52,11 +53,11 @@ public sealed class ClipboardHistory : IDisposable
 
     public ClipboardHistory(string? storeDirOverride = null)
     {
-        _store = new ClipHistoryStore(storeDirOverride);
+        _store = new SharedClipHistoryStore(storeDirOverride);
         _store.ItemsChanged += () => ItemsChanged?.Invoke();
     }
 
-    public IReadOnlyList<ClipItem> Items => _store.Items;
+    public IReadOnlyList<SharedClipItem> Items => _store.Items;
     public string Retention => _store.Retention;
     public void SetRetention(string? retention) => _store.SetRetention(retention);
 
@@ -121,7 +122,7 @@ public sealed class ClipboardHistory : IDisposable
                         }
                         if (png is { Length: > 0 })
                         {
-                            if (png.Length > ClipRetention.MaxSingleImageBytes) return;
+                            if (png.Length > SharedClipRetention.MaxSingleImageBytes) return;
                             if (_lastImg is null || !_lastImg.AsSpan().SequenceEqual(png))
                             {
                                 _lastImg = png;
@@ -150,18 +151,18 @@ public sealed class ClipboardHistory : IDisposable
 
     public void ClearAll() => _store.ClearAll();
 
-    public void Add(ClipItem item) => _store.Add(item);
+    public void Add(SharedClipItem item) => _store.Add(item);
 
     public void TogglePin(string text, DateTime at) => _store.TogglePin(text, at);
 
-    /// <summary>把一条记录写回剪贴板。记录自己写入的序列号，避免下一轮把它当成新条目重复记录。</summary>
-    public async Task PickAsync(TopLevel top, ClipItem item)
+    /// <summary>把一条记录写回剪贴板。记录自己写入的指纹，避免下一轮把它当成新条目重复记录。</summary>
+    public async Task PickAsync(TopLevel top, SharedClipItem item)
     {
         try
         {
             var clip = top.Clipboard;
             if (clip is null) return;
-            if (item.Kind == ClipKind.Image && item.Image is { } png)
+            if (item.Kind == SharedClipKind.Image && item.Image is { } png)
             {
                 _lastImg = png;   // 自己写的，下一轮跳过
                 var dobj = new global::Avalonia.Input.DataObject();
@@ -185,10 +186,10 @@ public sealed class ClipboardHistory : IDisposable
         return ms.ToArray();
     }
 
-    public static string[] RetentionOptions => ClipRetention.RetentionOptions;
-    public static int RetentionDays(string retention) => ClipRetention.RetentionDays(retention);
-    public static string RetentionLabel(string retention) => ClipRetention.RetentionLabel(retention);
-    public static string StoreDir => ClipHistoryStore.DefaultStoreDir;
+    public static string[] RetentionOptions => SharedClipRetention.RetentionOptions;
+    public static int RetentionDays(string retention) => SharedClipRetention.RetentionDays(retention);
+    public static string RetentionLabel(string retention) => SharedClipRetention.RetentionLabel(retention);
+    public static string StoreDir => SharedClipHistoryStore.DefaultStoreDir;
 
     public void Save(string? retention = null) => _store.Save(retention);
     public bool FlushAndSave(string? retention = null, int timeoutMs = 3000) => _store.FlushAndSave(retention, timeoutMs);

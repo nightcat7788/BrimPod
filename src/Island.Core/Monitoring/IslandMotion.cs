@@ -3,105 +3,6 @@ using System;
 namespace Island.Core.Monitoring;
 
 /// <summary>
-/// 闭式解析二阶阻尼弹簧与「容器先于内容」动效耦合数学（参考 DotIsle motion.rs / morph_transition.rs）：
-/// - 解析解在任意时间点无数值积分漂移，中途打断（Retarget）天然保持位置与速度 C¹ 连续；
-/// - 单主控进度驱动透明度 / 缩放 / 位移衍生通道，避免展开过程「文字浮在未张开的容器外」；
-/// - 提供超界双曲橡皮筋阻力（RubberBand）与收起态「按悬停区段直达对应页」命中映射。
-/// </summary>
-public struct AnalyticSpring
-{
-    private double _from;
-    private double _to;
-    private double _vel;
-    private double _startSec;
-    private double _omega;
-    private double _zeta;
-
-    public double Target => _to;
-
-    public AnalyticSpring(double initial, double omega = 18.0, double zeta = 0.85, double nowSec = 0.0)
-    {
-        _from = _to = double.IsFinite(initial) ? initial : 0.0;
-        _vel = 0.0;
-        _startSec = double.IsFinite(nowSec) ? nowSec : 0.0;
-        _omega = double.IsFinite(omega) && omega > 0 ? omega : 18.0;
-        _zeta = double.IsFinite(zeta) && zeta >= 0.05 ? zeta : 0.85;
-    }
-
-    public (double Position, double Velocity) Sample(double nowSec)
-    {
-        double t = Math.Max(0.0, nowSec - _startSec);
-        if (t == 0.0 || !double.IsFinite(_omega) || _omega <= 0.0)
-            return (_from, _vel);
-
-        double d = _from - _to;
-        if (Math.Abs(d) < 1e-12 && Math.Abs(_vel) < 1e-12)
-            return (_to, 0.0);
-
-        double w = _omega;
-        double z = Math.Max(0.05, _zeta);
-
-        if (Math.Abs(z - 1.0) <= 1e-5)
-        {
-            double b = _vel + w * d;
-            double e = Math.Exp(-w * t);
-            return (_to + (d + b * t) * e, (_vel - w * b * t) * e);
-        }
-
-        if (z < 1.0)
-        {
-            double wd = w * Math.Sqrt(1.0 - z * z);
-            double a = d;
-            double b = (_vel + z * w * d) / wd;
-            double e = Math.Exp(-z * w * t);
-            double sinT = Math.Sin(wd * t);
-            double cosT = Math.Cos(wd * t);
-            double env = a * cosT + b * sinT;
-            double pos = _to + e * env;
-            double vel = e * ((-z * w * env) + (b * wd * cosT - a * wd * sinT));
-            return (pos, vel);
-        }
-
-        double s = Math.Sqrt(z * z - 1.0);
-        double r1 = -w * (z - s);
-        double r2 = -w * (z + s);
-        double denom = r1 - r2;
-        if (Math.Abs(denom) < 1e-9) return (_to, 0.0);
-        double c1 = (_vel - r2 * d) / denom;
-        double c2 = d - c1;
-        double e1 = c1 * Math.Exp(r1 * t);
-        double e2 = c2 * Math.Exp(r2 * t);
-        return (_to + e1 + e2, r1 * e1 + r2 * e2);
-    }
-
-    public void Retarget(double to, double nowSec, double? omega = null, double? zeta = null)
-    {
-        if (!double.IsFinite(to)) return;
-        var (pos, vel) = Sample(nowSec);
-        _from = double.IsFinite(pos) ? pos : to;
-        _to = to;
-        _vel = double.IsFinite(vel) ? vel : 0.0;
-        _startSec = double.IsFinite(nowSec) ? nowSec : _startSec;
-        if (omega is { } w && double.IsFinite(w) && w > 0) _omega = w;
-        if (zeta is { } z && double.IsFinite(z) && z >= 0.05) _zeta = z;
-    }
-
-    public void Snap(double value, double nowSec)
-    {
-        if (!double.IsFinite(value)) return;
-        _from = _to = value;
-        _vel = 0.0;
-        if (double.IsFinite(nowSec)) _startSec = nowSec;
-    }
-
-    public bool AtRest(double nowSec, double posEps = 0.002, double velEps = 0.01)
-    {
-        var (pos, vel) = Sample(nowSec);
-        return Math.Abs(pos - _to) <= posEps && Math.Abs(vel) <= velEps;
-    }
-}
-
-/// <summary>
 /// 展开/收起衍生通道耦合：单一主进度 <c>p</c> 经 Smoothstep 映射出容器不透明度与内容渐显曲线，
 /// 保证「容器先行张开、内容随后长出」，中途打断时同向/反向完全同步无跳变。
 /// </summary>
@@ -126,14 +27,6 @@ public static class MotionCoupling
 
     /// <summary>内容纵向轻微落位偏移（8 DIP → 0）。</summary>
     public static double ContentOffsetY(double p) => 8.0 * (1.0 - Smoothstep(p, 0.20, 0.92));
-
-    /// <summary>过渡柔化包络 16p²(1-p)²：中间阶段柔和，两端静止严格归 0。</summary>
-    public static double SoftnessEnvelope(double p)
-    {
-        if (!double.IsFinite(p)) return 0.0;
-        double q = Math.Clamp(p, 0.0, 1.0);
-        return 16.0 * q * q * (1.0 - q) * (1.0 - q);
-    }
 
     /// <summary>超界双曲橡皮筋阻力（越界后渐进阻尼，不硬钳死）。</summary>
     public static double RubberBand(double delta, double limit, double constant = 0.55)
@@ -168,9 +61,6 @@ public static class MotionCoupling
     }
 }
 
-
-/// <summary>拖动释放后的停靠结果。</summary>
-public readonly record struct DockSnapPlacement(string Edge, double PosAlongEdge);
 
 /// <summary>自由拖动或边缘磁吸释放后的停靠结果。</summary>
 public readonly record struct FreeDropPlacement(
@@ -222,31 +112,6 @@ public static class DockDragPolicy
         if (!double.IsFinite(dx)) dx = 0;
         if (!double.IsFinite(dy)) dy = 0;
         return (currentX + (int)Math.Round(dx), currentY + (int)Math.Round(dy));
-    }
-
-    /// <summary>
-    /// 吸附到离本体中心最近的边缘，沿边比例限制在 2%–98%。
-    /// marginX / marginY 传本体半宽 / 半高（可加留白）：只用来收紧沿边比例，让停靠后整条胶囊都在屏幕里；
-    /// 选哪条边仍按实际松手位置判断。
-    /// </summary>
-    public static DockSnapPlacement SnapToNearestEdge(
-        double centerX, double centerY,
-        double workLeft, double workTop, double workWidth, double workHeight,
-        double marginX = 0, double marginY = 0)
-    {
-        if (!double.IsFinite(centerX) || !double.IsFinite(centerY)
-            || !IsValidWorkArea(workLeft, workTop, workWidth, workHeight))
-            return new DockSnapPlacement("top", 0.5);
-
-        double x = Math.Clamp(centerX, workLeft, workLeft + workWidth);
-        double y = Math.Clamp(centerY, workTop, workTop + workHeight);
-        var (edge, _) = PickNearestEdge(
-            y - workTop,
-            workLeft + workWidth - x,
-            workTop + workHeight - y,
-            x - workLeft);
-        double pos = ComputePosAlongEdge(edge, x, y, workLeft, workTop, workWidth, workHeight, marginX, marginY);
-        return new DockSnapPlacement(edge, pos);
     }
 
     /// <summary>

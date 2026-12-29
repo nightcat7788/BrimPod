@@ -240,25 +240,41 @@ public static class UpdateChecker
         return true;
     }
 
-    /// <summary>流式下载更新资产（支持进度/速度/取消与可选 SHA-256 强制校验，防半包残留）。</summary>
+    /// <summary>默认更新包下载体积硬上限（256 MB），防止异常或恶意响应撑爆磁盘。</summary>
+    public const long DefaultMaxDownloadBytes = 256L * 1024 * 1024;
+
+    /// <summary>流式下载更新资产（支持进度/速度/取消、体积上限与可选 SHA-256 强制校验，防半包残留）。</summary>
     public static async Task<(bool Ok, string Error)> DownloadAssetAsync(
         UpdateAsset asset,
         string destPath,
         IProgress<UpdateDownloadProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        HttpClient? httpClient = null,
+        long maxBytes = DefaultMaxDownloadBytes)
     {
         if (!IsSafeAssetDownloadUrl(asset.DownloadUrl))
             return (false, "下载地址不在官方白名单内");
 
         string tmpPath = $"{destPath}.part.{Environment.ProcessId}.{Guid.NewGuid():N}";
+        SocketsHttpHandler? ownedHandler = null;
+        HttpClient? ownedClient = null;
         try
         {
             string? dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            using var handler = new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod-Updater/{AiQuotaEngine.CoreVersionString}");
+            HttpClient client;
+            if (httpClient is not null)
+            {
+                client = httpClient;
+            }
+            else
+            {
+                ownedHandler = new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 };
+                ownedClient = new HttpClient(ownedHandler) { Timeout = TimeSpan.FromMinutes(10) };
+                ownedClient.DefaultRequestHeaders.UserAgent.ParseAdd($"BrimPod-Updater/{AiQuotaEngine.CoreVersionString}");
+                client = ownedClient;
+            }
 
             using var resp = await client.GetAsync(asset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -274,6 +290,9 @@ public static class UpdateChecker
                 return (false, "拒绝从非官方或非 HTTPS 域名下载更新包");
             }
 
+            if (maxBytes > 0 && resp.Content.Headers.ContentLength is { } contentLen && contentLen > maxBytes)
+                return (false, "更新包体积超过安全上限，已取消下载");
+
             long total = resp.Content.Headers.ContentLength ?? asset.SizeBytes;
             await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
@@ -288,9 +307,11 @@ public static class UpdateChecker
                 {
                     int n = await src.ReadAsync(buf, ct).ConfigureAwait(false);
                     if (n <= 0) break;
+                    readTotal += n;
+                    if (maxBytes > 0 && readTotal > maxBytes)
+                        return (false, "更新包体积超过安全上限，已取消下载");
                     await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
                     hasher.AppendData(buf, 0, n);
-                    readTotal += n;
 
                     long nowTick = Environment.TickCount64;
                     if (nowTick - lastReportTick >= 150)
@@ -309,41 +330,67 @@ public static class UpdateChecker
             {
                 string actual = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
                 if (!string.Equals(actual, asset.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { File.Delete(tmpPath); } catch { }
                     return (false, "更新包 SHA-256 校验失败，已自动删除");
-                }
             }
 
-            if (File.Exists(destPath)) File.Delete(destPath);
-            File.Move(tmpPath, destPath);
+            File.Move(tmpPath, destPath, overwrite: true);
             return (true, "");
         }
         catch (OperationCanceledException)
         {
-            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             return (false, "已取消下载");
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             return (false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            ownedClient?.Dispose();
+            ownedHandler?.Dispose();
         }
     }
 
-    /// <summary>生成安全的退出/重启更新脚本（兼容安装版 Setup.exe 与便携版 ZIP 原目录覆盖，支持中文路径与超时退出）。</summary>
-    public static string? ScheduleWindowsUpdate(string packagePath, bool isInstaller, bool restartAfter, int currentPid)
+    /// <summary>生成安全的退出/重启更新脚本（兼容安装版 Setup.exe 与便携版 ZIP 原目录覆盖，支持指定受保护暂存目录、重解析点校验与执行前 SHA-256 强校验）。</summary>
+    public static string? ScheduleWindowsUpdate(
+        string packagePath,
+        bool isInstaller,
+        bool restartAfter,
+        int currentPid,
+        string? stagingDirectory = null,
+        string? expectedPackageSha256 = null)
     {
-        if (!OperatingSystem.IsWindows() || currentPid <= 0 || !File.Exists(packagePath))
+        if (!OperatingSystem.IsWindows() || currentPid <= 0 || string.IsNullOrWhiteSpace(packagePath) || !File.Exists(packagePath))
             return null;
         try
         {
+            string fullPackage = Path.GetFullPath(packagePath);
+            if ((File.GetAttributes(fullPackage) & FileAttributes.ReparsePoint) != 0)
+                return null;
+
+            string? normalizedSha = null;
+            if (!string.IsNullOrWhiteSpace(expectedPackageSha256))
+            {
+                string trimmedSha = expectedPackageSha256.Trim();
+                if (trimmedSha.Length != 64 || !IsHex(trimmedSha))
+                    return null;
+                normalizedSha = trimmedSha.ToLowerInvariant();
+            }
+
             string appDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
             string exePath = Environment.ProcessPath ?? Path.Combine(appDir, "BrimPod.exe");
-            string updDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "updates");
+            string updDir = !string.IsNullOrWhiteSpace(stagingDirectory)
+                ? Path.GetFullPath(stagingDirectory)
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland", "updates");
+            if (Directory.Exists(updDir) && (File.GetAttributes(updDir) & FileAttributes.ReparsePoint) != 0)
+                return null;
             Directory.CreateDirectory(updDir);
+            if ((File.GetAttributes(updDir) & FileAttributes.ReparsePoint) != 0)
+                return null;
+
             string scriptPath = Path.Combine(updDir, $"brimpod-update-{Guid.NewGuid():N}.ps1");
-            string script = BuildUpdateScript(Path.GetFullPath(packagePath), appDir, exePath, isInstaller, restartAfter, currentPid);
+            string script = BuildUpdateScript(fullPackage, appDir, exePath, isInstaller, restartAfter, currentPid, normalizedSha);
             // Windows PowerShell 5.1 依赖 BOM 识别脚本中的非 ASCII 路径。
             File.WriteAllText(scriptPath, script, System.Text.Encoding.UTF8);
             return scriptPath;
@@ -354,9 +401,20 @@ public static class UpdateChecker
         }
     }
 
-    internal static string BuildUpdateScript(string package, string appDir, string exe, bool installer, bool restart, int pid)
+    internal static string BuildUpdateScript(
+        string package,
+        string appDir,
+        string exe,
+        bool installer,
+        bool restart,
+        int pid,
+        string? expectedPackageSha256 = null)
     {
         static string Literal(string path) => "'" + path.Replace("'", "''") + "'";
+        string shaCheck = !string.IsNullOrWhiteSpace(expectedPackageSha256)
+            && expectedPackageSha256.Length == 64 && IsHex(expectedPackageSha256)
+            ? $"if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne '{expectedPackageSha256.ToLowerInvariant()}') {{ throw '更新包 SHA-256 校验失败，已终止更新' }}"
+            : "";
         string install = installer
             ? """
               $setup = Start-Process -FilePath $package -ArgumentList '/SILENT','/NORESTART' -Wait -PassThru
@@ -371,6 +429,7 @@ public static class UpdateChecker
                 catch [System.ArgumentException] { } # 旧进程已经退出
                 if ($null -ne $old -and !$old.WaitForExit(60000)) { throw '等待旧进程退出超时，更新已取消' }
                 $package = {{Literal(package)}}
+                {{shaCheck}}
                 {{install}}
                 {{(restart ? $"Start-Process -FilePath {Literal(exe)}" : "")}}
             } catch {

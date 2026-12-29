@@ -32,7 +32,9 @@ internal static class McpAndUxTests
 
     private static bool VerifyRightClickSourceGuards(string repoRoot)
     {
-        string winCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Island.App", "Controls", "IslandWindow.xaml.cs"));
+        string controlsDir = Path.Combine(repoRoot, "src", "Island.App", "Controls");
+        string winCs = string.Concat(
+            Directory.EnumerateFiles(controlsDir, "IslandWindow*.cs").Select(File.ReadAllText));
         string appCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Island.App", "App.xaml.cs"));
         return winCs.Contains("islandCanvas.CaptureMouse()", StringComparison.Ordinal)
             && winCs.Contains("islandCanvas.ReleaseMouseCapture()", StringComparison.Ordinal)

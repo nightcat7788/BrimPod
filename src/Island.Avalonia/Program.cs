@@ -102,9 +102,9 @@ internal static class Program
             Assert("secret-store-no-plaintext", memRoundTrip && noPlainFiles && !memSecrets.Has("token-k")
                 && !batchCmd.Contains("sk-secret", StringComparison.Ordinal));
 
-            // 4) 剪贴板持久化：并发串行保存 + 常驻独立上限 + 超限文件拦截 + session 清空
+            // 4) 剪贴板持久化（共享 SharedClipHistoryStore）：并发串行保存 + 分类器 + 常驻 + session 清空
             string clipDir = Path.Combine(root, "clips");
-            using (var store = new ClipHistoryStore(clipDir))
+            using (var store = new Island.Core.Monitoring.SharedClipHistoryStore(clipDir))
             {
                 store.SetRetention("7d");
                 for (int i = 0; i < 6; i++)
@@ -117,9 +117,19 @@ internal static class Program
                 Task.WaitAll(tasks);
                 bool flushed = store.FlushAndSave("7d", 3000);
                 bool noTmp = !Directory.EnumerateFiles(clipDir, "*.tmp.*", SearchOption.AllDirectories).Any();
-                using var reader = new ClipHistoryStore(clipDir);
+                using var reader = new Island.Core.Monitoring.SharedClipHistoryStore(clipDir);
                 reader.Load("7d");
                 Assert("clip-store-concurrent-save", flushed && noTmp && reader.Items.Count > 0);
+
+                bool classifyOk =
+                    Island.Core.Monitoring.SharedClipClassifier.Classify("https://example.com/docs") == Island.Core.Monitoring.SharedClipKind.Link
+                    && Island.Core.Monitoring.SharedClipClassifier.Classify("#0A84FF") == Island.Core.Monitoring.SharedClipKind.Color
+                    && Island.Core.Monitoring.SharedClipClassifier.Classify("public static void Main() { }") == Island.Core.Monitoring.SharedClipKind.Code
+                    && Island.Core.Monitoring.SharedClipClassifier.Classify("hello island") == Island.Core.Monitoring.SharedClipKind.Text;
+                var firstItem = reader.Items[0];
+                reader.TogglePin(firstItem.Text, firstItem.At);
+                bool pinOk = reader.Items[0].Pinned;
+                Assert("shared-clip-store", classifyOk && pinOk && reader.Items.Count <= Island.Core.Monitoring.SharedClipRetention.DefaultMaxCount);
 
                 store.FlushAndSave("session", 3000);
                 Assert("clip-store-session-wipe", !Directory.Exists(clipDir));
@@ -138,9 +148,9 @@ internal static class Program
             Assert("traffic-ledger", ts.TodayDown == 1024 && ts.TodayUp == 512);
 
             Island.Core.Monitoring.I18n.SetLanguage("en");
-            string en = ClipRetention.RetentionLabel("7d");
+            string en = Island.Core.Monitoring.SharedClipRetention.RetentionLabel("7d");
             Island.Core.Monitoring.I18n.SetLanguage("ja");
-            string ja = ClipRetention.RetentionLabel("7d");
+            string ja = Island.Core.Monitoring.SharedClipRetention.RetentionLabel("7d");
             Assert("i18n-live", en == "Keep 7 Days" && ja == "7日間保持");
 
             // 6) AirPods BLE 解析与多部件格式化
@@ -331,6 +341,70 @@ internal static class Program
 
             Assert("desktop-pet-policy",
                 sizeApiOk && placeOk && snapOk && dockZoneOk && detachGateOk && strollOk && transFaceOk);
+
+            // 13) DDC VCP 20（色温预设）与 VCP 141（静音）走原始绝对值模式，VCP 16（亮度）走百分比模式
+            var argsVcp20 = DisplayControl.FormatDdcSetArgs(7, "uuid-1", DisplayControl.VcpColorTempPreset, 12);
+            var argsMute = DisplayControl.FormatDdcSetArgs(7, "uuid-1", DisplayControl.VcpMute, 1);
+            var argsBri = DisplayControl.FormatDdcSetArgs(7, "uuid-1", DisplayControl.VcpBrightness, 75);
+            Assert("ddc-vcp20-raw-mode",
+                argsVcp20.SequenceEqual(new[] { "set", "7", "uuid-1", "20", "12" })
+                && argsMute.SequenceEqual(new[] { "set", "7", "uuid-1", "141", "1" })
+                && argsBri.SequenceEqual(new[] { "set", "7", "uuid-1", "16", "p", "75" }));
+
+            // 14) macOS IOKit 外部供电状态判定（含满电/优化充电未充电但仍接 AC Power 的场景）
+            Assert("battery-ac-power-state",
+                MacSampler.IsExternalPowerState(charging: false, powerSourceState: "AC Power")
+                && MacSampler.IsExternalPowerState(charging: true, powerSourceState: "Battery Power")
+                && !MacSampler.IsExternalPowerState(charging: false, powerSourceState: "Battery Power")
+                && !MacSampler.IsExternalPowerState(charging: false, powerSourceState: null));
+
+            // 15) PetFaceCoreState：celebrate / peek / focus 视线阻尼与远距静置弹簧落定
+            double coreNow = 10.0;
+            var corePet = new Island.Core.Monitoring.PetFaceCoreState(() => coreNow, () => 14);
+            corePet.React("celebrate");
+            bool celOk = corePet.CurrentMood(coreNow, false) == "celebrate";
+            corePet.React("peek");
+            corePet.PeekIntensity = 0.8;
+            corePet.Step(0, 0, false, dtOverride: 0.02);
+            bool peekOk = corePet.CurrentMood(coreNow, false) == "peek" && corePet.Ey.Target < 0;
+            corePet.PeekIntensity = 0;
+            coreNow += 2.0;
+            corePet.CompanionMood = "focus";
+            corePet.Step(90, 60, false, dtOverride: 0.02);
+            bool focusOk = Math.Abs(corePet.Ex.Target - 0.45) < 1e-6 && Math.Abs(corePet.Ey.Target - 0.45) < 1e-6;
+            corePet.CompanionMood = "default";
+            // 远距无交互推进步进，等待瞬态与眨眼/扫视结束后弹簧完全落定（AtRest）
+            bool settled = false;
+            for (int step = 0; step < 300; step++)
+            {
+                coreNow += 0.04;
+                corePet.Step(999, 999, false, dtOverride: 0.04);
+                if (corePet.Ex.AtRest && corePet.Ey.AtRest && corePet.Wide.AtRest && corePet.Squash.AtRest
+                    && !corePet.IsActiveAnimation(999, 999, false))
+                {
+                    settled = true;
+                    break;
+                }
+            }
+            Assert("pet-face-core", celOk && peekOk && focusOk && settled);
+
+            // 16) NettopTrafficTracker：已退出 PID 立即回收与 PID 复用防串账
+            var tracker = new Island.Core.Monitoring.NettopTrafficTracker();
+            tracker.Update(",bytes_in,bytes_out,\nSafari.101,1000,500,\nChrome.202,2000,1000,\n", 0);
+            int activeR1 = tracker.ActivePidCountForTest;
+            var r2 = tracker.Update(",bytes_in,bytes_out,\nSafari.101,3000,1500,\n", 2.0);
+            int activeR2 = tracker.ActivePidCountForTest;
+            var safariR2 = r2.FirstOrDefault(a => a.Name == "Safari");
+            var r3 = tracker.Update(",bytes_in,bytes_out,\ncurl.101,500,100,\n", 2.0);
+            int retiredR3 = tracker.RetiredNameCountForTest;
+            var curlR3 = r3.FirstOrDefault(a => a.Name == "curl");
+            var safariR3 = r3.FirstOrDefault(a => a.Name == "Safari");
+            Assert("nettop-pid-retire",
+                activeR1 == 2 && activeR2 == 1
+                && safariR2 is not null && safariR2.SessionDown == 2000 && safariR2.SessionUp == 1000
+                && retiredR3 >= 1
+                && (curlR3 is null || (curlR3.SessionDown == 0 && curlR3.SessionUp == 0))
+                && safariR3 is not null && safariR3.SessionDown == 2000);
 
             bool allOk = results.TrueForAll(r => r.Ok);
             string summary = string.Join(", ", results.Select(r => $"{r.Name}:{(r.Ok ? "PASS" : "FAIL")}"));

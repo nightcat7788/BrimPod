@@ -39,14 +39,10 @@ typedef struct
 
 CGDisplayCount  getOnlineDisplayInfos(DisplayInfos* displayInfos);
 void            releaseDisplayInfos(DisplayInfos* displayInfos, CGDisplayCount count);
-DisplayInfos*   selectDisplay(DisplayInfos *displays, int connectedDisplays, char *displayIdentifier);
 
-IOAVServiceRef  getDefaultDisplayAVService();
-IOAVServiceRef  getDisplayAVService(DisplayInfos* displayInfos);
 DDCTransport    getDisplayDDCTransport(DisplayInfos* displayInfos);
 
 // External functions
-extern IOAVServiceRef   IOAVServiceCreate(CFAllocatorRef allocator);
 extern IOAVServiceRef   IOAVServiceCreateWithService(CFAllocatorRef allocator, io_service_t service);
 extern CFDictionaryRef  CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID);
 

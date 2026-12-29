@@ -219,9 +219,118 @@ public static class I18n
 
     // ==================== 动态状态模板匹配 ====================
 
+    private static class DynamicRegexes
+    {
+        private const RegexOptions Opt = RegexOptions.CultureInvariant;
+
+        public static readonly Regex NewVer = new(@"^发现新版本 v([^\s（(]+)[（(]当前 v([^）)]+)[）)]$", Opt);
+        public static readonly Regex UpToDate = new(@"^当前已是最新版本[（(]v([^）)]+)[）)]$", Opt);
+        public static readonly Regex PubVer = new(@"^发布页 v([^\s]+)$", Opt);
+        public static readonly Regex DlProg = new(@"^下载中：([\d.,]+(?:/[\d.,]+)? MB)[（(]([\d.,]+ MB/s)[）)]$", Opt);
+        public static readonly Regex DlReady = new(@"^已就绪：(.+?)[（(](SHA-256 校验通过|未附带校验和)[）)]$", Opt);
+        public static readonly Regex DlFail = new(@"^下载失败[（(]HTTP (\d+)[）)]$", Opt);
+
+        public static readonly Regex Date = new(@"^(\d{1,2})月(\d{1,2})日$", Opt);
+        public static readonly Regex WkPeriod = new(@"^(周[一二三四五六日])\s*·\s*(深夜|清晨|上午|中午|下午|傍晚|晚上)$", Opt);
+        public static readonly Regex TransTitle = new(@"^译文\s*[（(](.+)[）)]$", Opt);
+        public static readonly Regex TransErr = new(@"^翻译接口错误 \((.+)\)$", Opt);
+        public static readonly Regex PetUnlock = new(@"^Lv\.(\d+)\s*解锁$", Opt);
+        public static readonly Regex PetTogether = new(@"^已陪伴\s*(\d+)\s*分钟$", Opt);
+        public static readonly Regex PetInteract = new(@"^(\d+)\s*次互动$", Opt);
+
+        public static readonly Regex DiskRw = new(@"^磁盘\s+读(.+?)\s+写(.+)$", Opt);
+        public static readonly Regex Rw = new(@"^读\s+(.+?)\s+写\s+(.+)$", Opt);
+        public static readonly Regex NetSum = new(@"^今日 (↓.+? ↑.+?) · 会话 (↓.+? ↑.+?)$", Opt);
+        public static readonly Regex TodayUp = new(@"^今日 (↓.+? ↑.+?)(?:\s*·\s*已开机 (.+))?$", Opt);
+        public static readonly Regex NetUp = new(@"^网络 (.+?)(?:\s*·\s*已开机 (.+))?$", Opt);
+        public static readonly Regex BattFoot = new(@"^电池 (\d+)%( · 充电中)?$", Opt);
+        public static readonly Regex Proc = new(@"^(\d+)\s*进程\s*·\s*(\d+)\s*线程$", Opt);
+        public static readonly Regex Conns = new(@"^(\d+)\s*连接$", Opt);
+        public static readonly Regex Uptime = new(@"^(\d+天\s*)?(\d+时\s*)?\d+分$", Opt);
+
+        public static readonly Regex Dev = new(@"^已连接\s*(\d+)\s*台设备(?:\s*·\s*最低电量\s*(\d+)%)?(?:\s*·\s*(\d+)\s*台充电中)?$", Opt);
+        public static readonly Regex Hist24One = new(@"^24h 记录 (\d+)%$", Opt);
+        public static readonly Regex Hist24Range = new(@"^24h (\d+)→(\d+)% · 低 (\d+)%$", Opt);
+        public static readonly Regex RemTime = new(@"^剩余 (\d+)h (\d{1,2})m$", Opt);
+        public static readonly Regex ChgVolt = new(@"^充电中 · ([\d.]+V)$", Opt);
+        public static readonly Regex CtrlIdx = new(@"^无线控制器 #(\d+)$", Opt);
+        public static readonly Regex DispIdx = new(@"^显示器 (\d+)$", Opt);
+
+        public static readonly Regex PctRem = new(@"^(\d+(?:[.,]\d+)?%)余$", Opt);
+        public static readonly Regex AiSum = new(@"^今日\s+(.+?)\s*·\s*7日\s+(.+)$", Opt);
+        public static readonly Regex ModelDetail = new(@"^(.+?)\s*·\s*模型明细$", Opt);
+        public static readonly Regex ModelTotal = new(@"^合计[（(](\d+)\s*个模型[）)]$", Opt);
+        public static readonly Regex CdMin = new(@"^(\d+)分后$", Opt);
+        public static readonly Regex CdHm = new(@"^(\d+)时(\d+)分后$", Opt);
+        public static readonly Regex CdDh = new(@"^(\d+)天(\d+)时后$", Opt);
+        public static readonly Regex QuotaRem = new(@"^余 (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$", Opt);
+        public static readonly Regex QuotaIdx = new(@"^额度 (\d+)$", Opt);
+        public static readonly Regex RateLim = new(@"^限流暂停至 (.+)$", Opt);
+        public static readonly Regex Rate429 = new(@"^接口(?:返回 )?429 限流，(?:将于|暂停至) ([^\s（(]+)(?: 后恢复请求|（退避期内不重复请求）)$", Opt);
+        public static readonly Regex ApiHttp = new(@"^(?:(Kimi|OpenCode|官网)\s*)?接口返回 HTTP (\d+)$", Opt);
+        public static readonly Regex KimiSite = new(@"^Kimi 开放平台 · (.+)$", Opt);
+        public static readonly Regex LoggedVer = new(@"^已登录 · (v.+)$", Opt);
+        public static readonly Regex LocalAppend = new(@"^(.+?)；本地今日 (.+?) / 7日 (.+)$", Opt);
+        public static readonly Regex PriceRow = new(@"^(.+?)\s+—\s+输入 (\$\S+)\s*/\s*输出 (\$\S+)$", Opt);
+        public static readonly Regex ReLogin = new(@"^请重新在浏览器登录 (\S+)$", Opt);
+        public static readonly Regex ClickLogin = new(@"^请在设置中点击「浏览器登录 (\S+)」（仅发往官网，本机加密保存）$", Opt);
+        public static readonly Regex LocalLogin = new(@"^请在本机登录 (.+?) 桌面版/CLI 或在设置填写凭据$", Opt);
+
+        public static readonly Regex Items = new(@"^(\d+)\s*条$", Opt);
+        public static readonly Regex Lines = new(@"^(\+?)(\d+)\s*行$", Opt);
+        public static readonly Regex ImgItem = new(@"^[（(]图片条目，(\d+)\s*KB[）)]$", Opt);
+        public static readonly Regex ImgEsc = new(@"^(\d+\s*KB(?:\s*·\s*\d+×\d+)?)\s*·\s*按 Esc 快速关闭$", Opt);
+        public static readonly Regex ImgTitle = new(@"^剪贴板图片 · (.+)$", Opt);
+        public static readonly Regex ImgDim = new(@"^图片 (\d+×\d+)$", Opt);
+        public static readonly Regex ImgKb = new(@"^图片 (\d+) KB$", Opt);
+        public static readonly Regex FileTray = new(@"^文件中转[（(](\d+)[）)]\s*·\s*点击定位$", Opt);
+        public static readonly Regex Rel = new(@"^(\d+)\s*(秒|分钟|小时|天)前$", Opt);
+        public static readonly Regex Sec = new(@"^(\d+)\s*秒(?:（默认）)?$", Opt);
+
+        public static readonly Regex PawnOk = new(@"^(.+?) · 管理员权限正常$", Opt);
+        public static readonly Regex PawnAdm = new(@"^(.+?)（需以管理员重启后读取温度）$", Opt);
+        public static readonly Regex WlanReq = new(@"^已请求(开启|关闭)无线网络[（(](.+)[）)]$", Opt);
+        public static readonly Regex BtErr = new(@"^(开关|启动|停止)蓝牙服务失败[（(]错误码 (\d+)[）)]$", Opt);
+        public static readonly Regex ExeMiss = new(@"^自启程序不存在：(.+)，未(创建计划任务|写入开机自启)$", Opt);
+        public static readonly Regex Revert = new(@"^(\d+)\s*秒后自动恢复\s*·\s*点「保持关闭」确认仅用外接屏$", Opt);
+        public static readonly Regex MacRevert = new(@"^(\d+)\s*秒后自动恢复\s*·\s*不确认会自动打开$", Opt);
+        public static readonly Regex Preset = new(@"^恢复预设\s*\((\d+)%\)$", Opt);
+        public static readonly Regex PresetVal = new(@"^预设 (\d+)%$", Opt);
+        public static readonly Regex ModeIdx = new(@"^档 (\d+)$", Opt);
+        public static readonly Regex BrowserLogin = new(@"^独立浏览器登录 ([A-Za-z0-9.-]+)$", Opt);
+        public static readonly Regex IsoOpen = new(@"^已以独立临时配置打开 (https?://\S+)（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。$", Opt);
+        public static readonly Regex DefOpen = new(@"^未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 (https?://\S+)。$", Opt);
+        public static readonly Regex OnlyTo = new(@"^仅发往 (https?://\S+)$", Opt);
+        public static readonly Regex SavedTo = new(@"^✓ 已加密保存，仅发往 (https?://\S+)$", Opt);
+
+        public static readonly Regex FollowOk = new(@"^正在跟随内建屏：(\d+)% · 已调 (\d+) 块$", Opt);
+        public static readonly Regex DispFail = new(@"^(.+?)：(亮度读不到|亮度读取失败|写入未确认，已暂停|写入失败)$", Opt);
+        public static readonly Regex BuiltinRead = new(@"^无法读取内置屏幕亮度[（(](-?\d+)[）)]。$", Opt);
+        public static readonly Regex BuiltinSet = new(@"^系统拒绝设置内置屏幕亮度[（(](-?\d+)[）)]。$", Opt);
+        public static readonly Regex HkFail = new(@"^快捷键注册失败：(-?\d+)[（(]-9878 表示已被其他应用占用[）)]$", Opt);
+        public static readonly Regex CtPreset = new(@"^已切到显示器的色温档位[（(]预设 (\d+)[）)]$", Opt);
+        public static readonly Regex CtUnsup = new(@"^该显示器不支持色温档位 (\d+)$", Opt);
+        public static readonly Regex OutRange = new(@"^(\d+)%[（(]范围外[）)]$", Opt);
+        public static readonly Regex CurRange = new(@"^当前范围 (\d+)–(\d+)%，范围外会写到边界$", Opt);
+        public static readonly Regex CurBri = new(@"^当前亮度 (.+)$", Opt);
+        public static readonly Regex CurPreset = new(@"^当前 (\d+)-(\d+)% · 预设 (\d+)%$", Opt);
+        public static readonly Regex ScreenName = new(@"^屏幕 ([A-Za-z0-9][^\r\n]*)$", Opt);
+        public static readonly Regex Unconf = new(@"^(\d+)/(\d+) 项写入未确认[（(](\d+) 项已跳过[）)]$", Opt);
+
+        public static readonly Regex DaysLeft = new(@"^还有\s*(\d+)\s*天$", Opt);
+        public static readonly Regex HolidayCd = new(@"^距离\s*([\u4E00-\u9FFF]{1,6})\s*还有\s*(\d+)\s*天$", Opt);
+        public static readonly Regex HolidayToday = new(@"^距离\s*([\u4E00-\u9FFF]{1,6})\s*就是今天$", Opt);
+        public static readonly Regex YearMonth = new(@"^(\d{4})年(\d{1,2})月$", Opt);
+        public static readonly Regex MinPreset = new(@"^(\d+)\s*分钟$", Opt);
+        public static readonly Regex AirPods = new(@"^(?:L|左)\s*(\d+%⚡?)\s*·\s*(?:R|右)\s*(\d+%⚡?)(?:\s*·\s*盒\s*(\d+%⚡?))?$", Opt);
+    }
+
     private static bool TryTranslateDynamic(string s, AppLanguage lang, out string? result)
     {
         result = null;
+        if (s.Length == 0) return false;
+        char c0 = s[0];
+        bool startsDigit = char.IsAsciiDigit(c0);
 
         // 1. 版本与更新状态
         if (s.StartsWith("当前版本 v", StringComparison.Ordinal))
@@ -236,19 +345,25 @@ public static class I18n
             result = ForLang(lang, $"Download v{v}", $"v{v} を入手", $"下載 v{v}");
             return true;
         }
-        var mNewVer = Regex.Match(s, @"^发现新版本 v([^\s（(]+)[（(]当前 v([^）)]+)[）)]$");
-        if (mNewVer.Success)
+        if (s.StartsWith("发现新版本 v", StringComparison.Ordinal))
         {
-            string lat = mNewVer.Groups[1].Value, cur = mNewVer.Groups[2].Value;
-            result = ForLang(lang, $"Update available: v{lat} (current v{cur})", $"新バージョン v{lat} があります（現在 v{cur}）", $"發現新版本 v{lat}（目前 v{cur}）");
-            return true;
+            var mNewVer = DynamicRegexes.NewVer.Match(s);
+            if (mNewVer.Success)
+            {
+                string lat = mNewVer.Groups[1].Value, cur = mNewVer.Groups[2].Value;
+                result = ForLang(lang, $"Update available: v{lat} (current v{cur})", $"新バージョン v{lat} があります（現在 v{cur}）", $"發現新版本 v{lat}（目前 v{cur}）");
+                return true;
+            }
         }
-        var mUpToDate = Regex.Match(s, @"^当前已是最新版本[（(]v([^）)]+)[）)]$");
-        if (mUpToDate.Success)
+        if (s.StartsWith("当前已是最新版本", StringComparison.Ordinal))
         {
-            string cur = mUpToDate.Groups[1].Value;
-            result = ForLang(lang, $"Up to date (v{cur})", $"最新バージョンです（v{cur}）", $"目前已是最新版本（v{cur}）");
-            return true;
+            var mUpToDate = DynamicRegexes.UpToDate.Match(s);
+            if (mUpToDate.Success)
+            {
+                string cur = mUpToDate.Groups[1].Value;
+                result = ForLang(lang, $"Up to date (v{cur})", $"最新バージョンです（v{cur}）", $"目前已是最新版本（v{cur}）");
+                return true;
+            }
         }
         if (s.StartsWith("检查更新失败（HTTP ", StringComparison.Ordinal))
         {
@@ -262,89 +377,122 @@ public static class I18n
             result = ForLang(lang, $"Network error: {err}", $"通信エラー：{err}", $"網路請求失敗：{err}");
             return true;
         }
-        var mPubVer = Regex.Match(s, @"^发布页 v([^\s]+)$");
-        if (mPubVer.Success)
+        if (s.StartsWith("发布页 v", StringComparison.Ordinal))
         {
-            string v = mPubVer.Groups[1].Value;
-            result = ForLang(lang, $"Release v{v}", $"リリース v{v}", $"發佈頁 v{v}");
-            return true;
+            var mPubVer = DynamicRegexes.PubVer.Match(s);
+            if (mPubVer.Success)
+            {
+                string v = mPubVer.Groups[1].Value;
+                result = ForLang(lang, $"Release v{v}", $"リリース v{v}", $"發佈頁 v{v}");
+                return true;
+            }
         }
-        var mDlProg = Regex.Match(s, @"^下载中：([\d.,]+(?:/[\d.,]+)? MB)[（(]([\d.,]+ MB/s)[）)]$");
-        if (mDlProg.Success)
+        if (s.StartsWith("下载中：", StringComparison.Ordinal))
         {
-            string sz = mDlProg.Groups[1].Value, spd = mDlProg.Groups[2].Value;
-            result = ForLang(lang, $"Downloading: {sz} ({spd})", $"ダウンロード中：{sz}（{spd}）", $"下載中：{sz}（{spd}）");
-            return true;
+            var mDlProg = DynamicRegexes.DlProg.Match(s);
+            if (mDlProg.Success)
+            {
+                string sz = mDlProg.Groups[1].Value, spd = mDlProg.Groups[2].Value;
+                result = ForLang(lang, $"Downloading: {sz} ({spd})", $"ダウンロード中：{sz}（{spd}）", $"下載中：{sz}（{spd}）");
+                return true;
+            }
         }
-        var mDlReady = Regex.Match(s, @"^已就绪：(.+?)[（(](SHA-256 校验通过|未附带校验和)[）)]$");
-        if (mDlReady.Success)
+        if (s.StartsWith("已就绪：", StringComparison.Ordinal))
         {
-            string fn = mDlReady.Groups[1].Value;
-            bool verified = mDlReady.Groups[2].Value.StartsWith("SHA-256", StringComparison.Ordinal);
-            result = verified
-                ? ForLang(lang, $"Ready: {fn} (SHA-256 verified)", $"準備完了：{fn}（SHA-256 検証済み）", $"已就緒：{fn}（SHA-256 校驗通過）")
-                : ForLang(lang, $"Ready: {fn} (no checksum provided)", $"準備完了：{fn}（チェックサムなし）", $"已就緒：{fn}（未附帶校驗碼）");
-            return true;
+            var mDlReady = DynamicRegexes.DlReady.Match(s);
+            if (mDlReady.Success)
+            {
+                string fn = mDlReady.Groups[1].Value;
+                bool verified = mDlReady.Groups[2].Value.StartsWith("SHA-256", StringComparison.Ordinal);
+                result = verified
+                    ? ForLang(lang, $"Ready: {fn} (SHA-256 verified)", $"準備完了：{fn}（SHA-256 検証済み）", $"已就緒：{fn}（SHA-256 校驗通過）")
+                    : ForLang(lang, $"Ready: {fn} (no checksum provided)", $"準備完了：{fn}（チェックサムなし）", $"已就緒：{fn}（未附帶校驗碼）");
+                return true;
+            }
         }
-        var mDlFail = Regex.Match(s, @"^下载失败[（(]HTTP (\d+)[）)]$");
-        if (mDlFail.Success)
+        if (s.StartsWith("下载失败", StringComparison.Ordinal))
         {
-            string code = mDlFail.Groups[1].Value;
-            result = ForLang(lang, $"Download failed (HTTP {code})", $"ダウンロード失敗 (HTTP {code})", $"下載失敗（HTTP {code}）");
-            return true;
+            var mDlFail = DynamicRegexes.DlFail.Match(s);
+            if (mDlFail.Success)
+            {
+                string code = mDlFail.Groups[1].Value;
+                result = ForLang(lang, $"Download failed (HTTP {code})", $"ダウンロード失敗 (HTTP {code})", $"下載失敗（HTTP {code}）");
+                return true;
+            }
         }
 
         // 1b. 日期、星期时段、划词翻译标题与错误
-        var mDate = Regex.Match(s, @"^(\d{1,2})月(\d{1,2})日$");
-        if (mDate.Success
-            && int.TryParse(mDate.Groups[1].Value, out int mon) && mon is >= 1 and <= 12
-            && int.TryParse(mDate.Groups[2].Value, out int day) && day is >= 1 and <= 31)
+        if (startsDigit && s.Length <= 6 && s[^1] == '日')
         {
-            result = ForLang(lang, $"{EnMonths[mon - 1]} {day}", $"{mon}月{day}日", $"{mon}月{day}日");
-            return true;
+            var mDate = DynamicRegexes.Date.Match(s);
+            if (mDate.Success
+                && int.TryParse(mDate.Groups[1].Value, out int mon) && mon is >= 1 and <= 12
+                && int.TryParse(mDate.Groups[2].Value, out int day) && day is >= 1 and <= 31)
+            {
+                result = ForLang(lang, $"{EnMonths[mon - 1]} {day}", $"{mon}月{day}日", $"{mon}月{day}日");
+                return true;
+            }
         }
-        var mWkPeriod = Regex.Match(s, @"^(周[一二三四五六日])\s*·\s*(深夜|清晨|上午|中午|下午|傍晚|晚上)$");
-        if (mWkPeriod.Success
-            && Tables.Dict.TryGetValue(mWkPeriod.Groups[1].Value, out var wkEntry)
-            && Tables.Dict.TryGetValue(mWkPeriod.Groups[2].Value, out var pdEntry))
+        if (c0 == '周' && s.Contains('·'))
         {
-            result = $"{SelectEntry(wkEntry, lang)} · {SelectEntry(pdEntry, lang)}";
-            return true;
+            var mWkPeriod = DynamicRegexes.WkPeriod.Match(s);
+            if (mWkPeriod.Success
+                && Tables.Dict.TryGetValue(mWkPeriod.Groups[1].Value, out var wkEntry)
+                && Tables.Dict.TryGetValue(mWkPeriod.Groups[2].Value, out var pdEntry))
+            {
+                result = $"{SelectEntry(wkEntry, lang)} · {SelectEntry(pdEntry, lang)}";
+                return true;
+            }
         }
-        var mTransTitle = Regex.Match(s, @"^译文\s*[（(](.+)[）)]$");
-        if (mTransTitle.Success)
+        if (s.StartsWith("译文", StringComparison.Ordinal))
         {
-            string srcLbl = TranslateCore(mTransTitle.Groups[1].Value, lang, allowZhTwFallback: false);
-            result = ForLang(lang, $"Translation ({srcLbl})", $"翻訳 ({srcLbl})", $"譯文 ({srcLbl})");
-            return true;
+            var mTransTitle = DynamicRegexes.TransTitle.Match(s);
+            if (mTransTitle.Success)
+            {
+                string srcLbl = TranslateCore(mTransTitle.Groups[1].Value, lang, allowZhTwFallback: false);
+                result = ForLang(lang, $"Translation ({srcLbl})", $"翻訳 ({srcLbl})", $"譯文 ({srcLbl})");
+                return true;
+            }
         }
-        var mTransErr = Regex.Match(s, @"^翻译接口错误 \((.+)\)$");
-        if (mTransErr.Success)
+        if (s.StartsWith("翻译接口错误 (", StringComparison.Ordinal))
         {
-            string rs = mTransErr.Groups[1].Value;
-            result = ForLang(lang, $"Translation API error ({rs})", $"翻訳 API エラー ({rs})", $"翻譯介面錯誤 ({rs})");
-            return true;
+            var mTransErr = DynamicRegexes.TransErr.Match(s);
+            if (mTransErr.Success)
+            {
+                string rs = mTransErr.Groups[1].Value;
+                result = ForLang(lang, $"Translation API error ({rs})", $"翻訳 API エラー ({rs})", $"翻譯介面錯誤 ({rs})");
+                return true;
+            }
         }
-        var mPetUnlock = Regex.Match(s, @"^Lv\.(\d+)\s*解锁$");
-        if (mPetUnlock.Success)
+        if (s.StartsWith("Lv.", StringComparison.Ordinal) && s.EndsWith("解锁", StringComparison.Ordinal))
         {
-            string lv = mPetUnlock.Groups[1].Value;
-            result = ForLang(lang, $"Unlock at Lv.{lv}", $"Lv.{lv}で解放", $"Lv.{lv} 解鎖");
-            return true;
+            var mPetUnlock = DynamicRegexes.PetUnlock.Match(s);
+            if (mPetUnlock.Success)
+            {
+                string lv = mPetUnlock.Groups[1].Value;
+                result = ForLang(lang, $"Unlock at Lv.{lv}", $"Lv.{lv}で解放", $"Lv.{lv} 解鎖");
+                return true;
+            }
         }
-        var mPetTogether = Regex.Match(s, @"^已陪伴\s*(\d+)\s*分钟$");
-        if (mPetTogether.Success)
+        if (s.StartsWith("已陪伴", StringComparison.Ordinal))
         {
-            string mins = mPetTogether.Groups[1].Value;
-            result = ForLang(lang, $"{mins}m together", $"{mins}分一緒", $"已陪伴 {mins} 分鐘");
-            return true;
+            var mPetTogether = DynamicRegexes.PetTogether.Match(s);
+            if (mPetTogether.Success)
+            {
+                string mins = mPetTogether.Groups[1].Value;
+                result = ForLang(lang, $"{mins}m together", $"{mins}分一緒", $"已陪伴 {mins} 分鐘");
+                return true;
+            }
         }
-        var mPetInteract = Regex.Match(s, @"^(\d+)\s*次互动$");
-        if (mPetInteract.Success)
+        if (startsDigit && s.EndsWith("次互动", StringComparison.Ordinal))
         {
-            string cnt = mPetInteract.Groups[1].Value;
-            result = ForLang(lang, $"{cnt} interactions", $"{cnt}回ふれあい", $"{cnt} 次互動");
-            return true;
+            var mPetInteract = DynamicRegexes.PetInteract.Match(s);
+            if (mPetInteract.Success)
+            {
+                string cnt = mPetInteract.Groups[1].Value;
+                result = ForLang(lang, $"{cnt} interactions", $"{cnt}回ふれあい", $"{cnt} 次互動");
+                return true;
+            }
         }
 
         // 2. 监控页动态指标
@@ -366,72 +514,96 @@ public static class I18n
             result = ForLang(lang, $"Board {val}", $"マザー {val}", $"主機板 {val}");
             return true;
         }
-        var mDiskRw = Regex.Match(s, @"^磁盘\s+读(.+?)\s+写(.+)$");
-        if (mDiskRw.Success)
+        if (s.StartsWith("磁盘", StringComparison.Ordinal))
         {
-            string r = mDiskRw.Groups[1].Value.Trim(), w = mDiskRw.Groups[2].Value.Trim();
-            result = ForLang(lang, $"Disk  R {r} W {w}", $"ディスク  読{r} 書{w}", $"磁碟  讀{r} 寫{w}");
-            return true;
+            var mDiskRw = DynamicRegexes.DiskRw.Match(s);
+            if (mDiskRw.Success)
+            {
+                string r = mDiskRw.Groups[1].Value.Trim(), w = mDiskRw.Groups[2].Value.Trim();
+                result = ForLang(lang, $"Disk  R {r} W {w}", $"ディスク  読{r} 書{w}", $"磁碟  讀{r} 寫{w}");
+                return true;
+            }
         }
-        var mRw = Regex.Match(s, @"^读\s+(.+?)\s+写\s+(.+)$");
-        if (mRw.Success)
+        if (c0 == '读')
         {
-            string r = mRw.Groups[1].Value, w = mRw.Groups[2].Value;
-            result = ForLang(lang, $"R {r}  W {w}", $"読 {r}  書 {w}", $"讀 {r}  寫 {w}");
-            return true;
+            var mRw = DynamicRegexes.Rw.Match(s);
+            if (mRw.Success)
+            {
+                string r = mRw.Groups[1].Value, w = mRw.Groups[2].Value;
+                result = ForLang(lang, $"R {r}  W {w}", $"読 {r}  書 {w}", $"讀 {r}  寫 {w}");
+                return true;
+            }
         }
-        var mNetSum = Regex.Match(s, @"^今日 (↓.+? ↑.+?) · 会话 (↓.+? ↑.+?)$");
-        if (mNetSum.Success)
+        if (s.StartsWith("今日 ↓", StringComparison.Ordinal))
         {
-            string td = mNetSum.Groups[1].Value, ss = mNetSum.Groups[2].Value;
-            result = ForLang(lang, $"Today {td} · Session {ss}", $"今日 {td} · セッション {ss}", $"今日 {td} · 工作階段 {ss}");
-            return true;
+            if (s.Contains(" · 会话 ", StringComparison.Ordinal))
+            {
+                var mNetSum = DynamicRegexes.NetSum.Match(s);
+                if (mNetSum.Success)
+                {
+                    string td = mNetSum.Groups[1].Value, ss = mNetSum.Groups[2].Value;
+                    result = ForLang(lang, $"Today {td} · Session {ss}", $"今日 {td} · セッション {ss}", $"今日 {td} · 工作階段 {ss}");
+                    return true;
+                }
+            }
+            var mTodayUp = DynamicRegexes.TodayUp.Match(s);
+            if (mTodayUp.Success)
+            {
+                string td = mTodayUp.Groups[1].Value;
+                string up = mTodayUp.Groups[2].Success ? FormatUptimeLocalized(mTodayUp.Groups[2].Value, lang) : "";
+                result = up.Length > 0
+                    ? ForLang(lang, $"Today {td} · Up {up}", $"今日 {td} · 稼働 {up}", $"今日 {td} · 已開機 {up}")
+                    : ForLang(lang, $"Today {td}", $"今日 {td}", $"今日 {td}");
+                return true;
+            }
         }
-        var mTodayUp = Regex.Match(s, @"^今日 (↓.+? ↑.+?)(?:\s*·\s*已开机 (.+))?$");
-        if (mTodayUp.Success)
+        if (s.StartsWith("网络 ", StringComparison.Ordinal))
         {
-            string td = mTodayUp.Groups[1].Value;
-            string up = mTodayUp.Groups[2].Success ? FormatUptimeLocalized(mTodayUp.Groups[2].Value, lang) : "";
-            result = up.Length > 0
-                ? ForLang(lang, $"Today {td} · Up {up}", $"今日 {td} · 稼働 {up}", $"今日 {td} · 已開機 {up}")
-                : ForLang(lang, $"Today {td}", $"今日 {td}", $"今日 {td}");
-            return true;
+            var mNetUp = DynamicRegexes.NetUp.Match(s);
+            if (mNetUp.Success)
+            {
+                string link = TranslateCore(mNetUp.Groups[1].Value, lang, allowZhTwFallback: false);
+                string up = mNetUp.Groups[2].Success ? FormatUptimeLocalized(mNetUp.Groups[2].Value, lang) : "";
+                result = up.Length > 0
+                    ? ForLang(lang, $"Network {link} · Up {up}", $"ネットワーク {link} · 稼働 {up}", $"網路 {link} · 已開機 {up}")
+                    : ForLang(lang, $"Network {link}", $"ネットワーク {link}", $"網路 {link}");
+                return true;
+            }
         }
-        var mNetUp = Regex.Match(s, @"^网络 (.+?)(?:\s*·\s*已开机 (.+))?$");
-        if (mNetUp.Success)
+        if (s.StartsWith("电池 ", StringComparison.Ordinal))
         {
-            string link = TranslateCore(mNetUp.Groups[1].Value, lang, allowZhTwFallback: false);
-            string up = mNetUp.Groups[2].Success ? FormatUptimeLocalized(mNetUp.Groups[2].Value, lang) : "";
-            result = up.Length > 0
-                ? ForLang(lang, $"Network {link} · Up {up}", $"ネットワーク {link} · 稼働 {up}", $"網路 {link} · 已開機 {up}")
-                : ForLang(lang, $"Network {link}", $"ネットワーク {link}", $"網路 {link}");
-            return true;
+            var mBattFoot = DynamicRegexes.BattFoot.Match(s);
+            if (mBattFoot.Success)
+            {
+                string pct = mBattFoot.Groups[1].Value;
+                bool chg = mBattFoot.Groups[2].Success;
+                result = ForLang(lang,
+                    $"Battery {pct}%" + (chg ? " · Charging" : ""),
+                    $"バッテリー {pct}%" + (chg ? " · 充電中" : ""),
+                    $"電池 {pct}%" + (chg ? " · 充電中" : ""));
+                return true;
+            }
         }
-        var mBattFoot = Regex.Match(s, @"^电池 (\d+)%( · 充电中)?$");
-        if (mBattFoot.Success)
+        if (startsDigit && s.EndsWith("线程", StringComparison.Ordinal))
         {
-            string pct = mBattFoot.Groups[1].Value;
-            bool chg = mBattFoot.Groups[2].Success;
-            result = ForLang(lang,
-                $"Battery {pct}%" + (chg ? " · Charging" : ""),
-                $"バッテリー {pct}%" + (chg ? " · 充電中" : ""),
-                $"電池 {pct}%" + (chg ? " · 充電中" : ""));
-            return true;
+            var mProc = DynamicRegexes.Proc.Match(s);
+            if (mProc.Success)
+            {
+                string p = mProc.Groups[1].Value, t = mProc.Groups[2].Value;
+                result = ForLang(lang, $"{p} procs · {t} threads", $"{p} プロセス · {t} スレッド", $"{p} 行程 · {t} 執行緒");
+                return true;
+            }
         }
-        var mProc = Regex.Match(s, @"^(\d+)\s*进程\s*·\s*(\d+)\s*线程$");
-        if (mProc.Success)
+        if (startsDigit && s.EndsWith("连接", StringComparison.Ordinal))
         {
-            string p = mProc.Groups[1].Value, t = mProc.Groups[2].Value;
-            result = ForLang(lang, $"{p} procs · {t} threads", $"{p} プロセス · {t} スレッド", $"{p} 行程 · {t} 執行緒");
-            return true;
-        }
-        var mConns = Regex.Match(s, @"^(\d+)\s*连接$");
-        if (mConns.Success)
-        {
-            string n = mConns.Groups[1].Value;
-            string en = n == "1" ? "1 conn" : $"{n} conns";
-            result = ForLang(lang, en, $"{n} 接続", $"{n} 連線");
-            return true;
+            var mConns = DynamicRegexes.Conns.Match(s);
+            if (mConns.Success)
+            {
+                string n = mConns.Groups[1].Value;
+                string en = n == "1" ? "1 conn" : $"{n} conns";
+                result = ForLang(lang, en, $"{n} 接続", $"{n} 連線");
+                return true;
+            }
         }
         if (s.StartsWith("本次会话 ", StringComparison.Ordinal))
         {
@@ -457,82 +629,112 @@ public static class I18n
             result = ForLang(lang, $"Up {up}", $"稼働 {up}", $"運行 {up}");
             return true;
         }
-        if (Regex.IsMatch(s, @"^(\d+天\s*)?(\d+时\s*)?\d+分$"))
+        if (startsDigit && s[^1] == '分' && DynamicRegexes.Uptime.IsMatch(s))
         {
             result = FormatUptimeLocalized(s, lang);
             return true;
         }
 
         // 3. 设备页汇总、24h 电量历史与外设状态
-        var mDev = Regex.Match(s, @"^已连接\s*(\d+)\s*台设备(?:\s*·\s*最低电量\s*(\d+)%)?(?:\s*·\s*(\d+)\s*台充电中)?$");
-        if (mDev.Success)
+        if (s.StartsWith("已连接", StringComparison.Ordinal))
         {
-            string cnt = mDev.Groups[1].Value;
-            string min = mDev.Groups[2].Success ? mDev.Groups[2].Value : "";
-            string chg = mDev.Groups[3].Success ? mDev.Groups[3].Value : "";
-            string en = $"{cnt} connected" + (min.Length > 0 ? $" · Min {min}%" : "") + (chg.Length > 0 ? $" · {chg} charging" : "");
-            string ja = $"{cnt}台接続中" + (min.Length > 0 ? $" · 最低 {min}%" : "") + (chg.Length > 0 ? $" · {chg}台充電中" : "");
-            string tw = $"已連線 {cnt} 台裝置" + (min.Length > 0 ? $" · 最低電量 {min}%" : "") + (chg.Length > 0 ? $" · {chg} 台充電中" : "");
-            result = ForLang(lang, en, ja, tw);
-            return true;
+            var mDev = DynamicRegexes.Dev.Match(s);
+            if (mDev.Success)
+            {
+                string cnt = mDev.Groups[1].Value;
+                string min = mDev.Groups[2].Success ? mDev.Groups[2].Value : "";
+                string chg = mDev.Groups[3].Success ? mDev.Groups[3].Value : "";
+                string en = $"{cnt} connected" + (min.Length > 0 ? $" · Min {min}%" : "") + (chg.Length > 0 ? $" · {chg} charging" : "");
+                string ja = $"{cnt}台接続中" + (min.Length > 0 ? $" · 最低 {min}%" : "") + (chg.Length > 0 ? $" · {chg}台充電中" : "");
+                string tw = $"已連線 {cnt} 台裝置" + (min.Length > 0 ? $" · 最低電量 {min}%" : "") + (chg.Length > 0 ? $" · {chg} 台充電中" : "");
+                result = ForLang(lang, en, ja, tw);
+                return true;
+            }
         }
-        var m24One = Regex.Match(s, @"^24h 记录 (\d+)%$");
-        if (m24One.Success)
+        if (s.StartsWith("24h ", StringComparison.Ordinal))
         {
-            string p = m24One.Groups[1].Value;
-            result = ForLang(lang, $"24h logged {p}%", $"24h 記録 {p}%", $"24h 記錄 {p}%");
-            return true;
+            if (s.StartsWith("24h 记录 ", StringComparison.Ordinal))
+            {
+                var m24One = DynamicRegexes.Hist24One.Match(s);
+                if (m24One.Success)
+                {
+                    string p = m24One.Groups[1].Value;
+                    result = ForLang(lang, $"24h logged {p}%", $"24h 記録 {p}%", $"24h 記錄 {p}%");
+                    return true;
+                }
+            }
+            if (s.Contains('→'))
+            {
+                var m24Range = DynamicRegexes.Hist24Range.Match(s);
+                if (m24Range.Success)
+                {
+                    string a = m24Range.Groups[1].Value, b = m24Range.Groups[2].Value, lo = m24Range.Groups[3].Value;
+                    result = ForLang(lang, $"24h {a}→{b}% · Low {lo}%", $"24h {a}→{b}% · 最低 {lo}%", $"24h {a}→{b}% · 低 {lo}%");
+                    return true;
+                }
+            }
         }
-        var m24Range = Regex.Match(s, @"^24h (\d+)→(\d+)% · 低 (\d+)%$");
-        if (m24Range.Success)
+        if (s.StartsWith("剩余 ", StringComparison.Ordinal))
         {
-            string a = m24Range.Groups[1].Value, b = m24Range.Groups[2].Value, lo = m24Range.Groups[3].Value;
-            result = ForLang(lang, $"24h {a}→{b}% · Low {lo}%", $"24h {a}→{b}% · 最低 {lo}%", $"24h {a}→{b}% · 低 {lo}%");
-            return true;
+            var mRemTime = DynamicRegexes.RemTime.Match(s);
+            if (mRemTime.Success)
+            {
+                string h = mRemTime.Groups[1].Value, m = mRemTime.Groups[2].Value;
+                result = ForLang(lang, $"{h}h {m}m left", $"残り {h}時間 {m}分", $"剩餘 {h}h {m}m");
+                return true;
+            }
         }
-        var mRemTime = Regex.Match(s, @"^剩余 (\d+)h (\d{1,2})m$");
-        if (mRemTime.Success)
+        if (s.StartsWith("充电中 · ", StringComparison.Ordinal))
         {
-            string h = mRemTime.Groups[1].Value, m = mRemTime.Groups[2].Value;
-            result = ForLang(lang, $"{h}h {m}m left", $"残り {h}時間 {m}分", $"剩餘 {h}h {m}m");
-            return true;
+            var mChgVolt = DynamicRegexes.ChgVolt.Match(s);
+            if (mChgVolt.Success)
+            {
+                string v = mChgVolt.Groups[1].Value;
+                result = ForLang(lang, $"Charging · {v}", $"充電中 · {v}", $"充電中 · {v}");
+                return true;
+            }
         }
-        var mChgVolt = Regex.Match(s, @"^充电中 · ([\d.]+V)$");
-        if (mChgVolt.Success)
+        if (s.StartsWith("无线控制器 #", StringComparison.Ordinal))
         {
-            string v = mChgVolt.Groups[1].Value;
-            result = ForLang(lang, $"Charging · {v}", $"充電中 · {v}", $"充電中 · {v}");
-            return true;
+            var mCtrlIdx = DynamicRegexes.CtrlIdx.Match(s);
+            if (mCtrlIdx.Success)
+            {
+                string n = mCtrlIdx.Groups[1].Value;
+                result = ForLang(lang, $"Wireless Controller #{n}", $"ワイヤレスコントローラー #{n}", $"無線控制器 #{n}");
+                return true;
+            }
         }
-        var mCtrlIdx = Regex.Match(s, @"^无线控制器 #(\d+)$");
-        if (mCtrlIdx.Success)
+        if (s.StartsWith("显示器 ", StringComparison.Ordinal))
         {
-            string n = mCtrlIdx.Groups[1].Value;
-            result = ForLang(lang, $"Wireless Controller #{n}", $"ワイヤレスコントローラー #{n}", $"無線控制器 #{n}");
-            return true;
-        }
-        var mDispIdx = Regex.Match(s, @"^显示器 (\d+)$");
-        if (mDispIdx.Success)
-        {
-            string n = mDispIdx.Groups[1].Value;
-            result = ForLang(lang, $"Display {n}", $"ディスプレイ {n}", $"顯示器 {n}");
-            return true;
+            var mDispIdx = DynamicRegexes.DispIdx.Match(s);
+            if (mDispIdx.Success)
+            {
+                string n = mDispIdx.Groups[1].Value;
+                result = ForLang(lang, $"Display {n}", $"ディスプレイ {n}", $"顯示器 {n}");
+                return true;
+            }
         }
 
         // 4. AI 额度汇总、模型明细、倒计时与状态
-        var mPctRem = Regex.Match(s, @"^(\d+(?:[.,]\d+)?%)余$");
-        if (mPctRem.Success)
+        if (startsDigit && s[^1] == '余')
         {
-            string num = mPctRem.Groups[1].Value;
-            result = ForLang(lang, $"{num} left", $"残{num}", $"{num}餘");
-            return true;
+            var mPctRem = DynamicRegexes.PctRem.Match(s);
+            if (mPctRem.Success)
+            {
+                string num = mPctRem.Groups[1].Value;
+                result = ForLang(lang, $"{num} left", $"残{num}", $"{num}餘");
+                return true;
+            }
         }
-        var mAiSum = Regex.Match(s, @"^今日\s+(.+?)\s*·\s*7日\s+(.+)$");
-        if (mAiSum.Success)
+        if (s.StartsWith("今日", StringComparison.Ordinal) && s.Contains("7日", StringComparison.Ordinal))
         {
-            string d1 = mAiSum.Groups[1].Value, d7 = mAiSum.Groups[2].Value;
-            result = ForLang(lang, $"Today {d1} · 7d {d7}", $"今日 {d1} · 7日 {d7}", $"今日 {d1} · 7日 {d7}");
-            return true;
+            var mAiSum = DynamicRegexes.AiSum.Match(s);
+            if (mAiSum.Success)
+            {
+                string d1 = mAiSum.Groups[1].Value, d7 = mAiSum.Groups[2].Value;
+                result = ForLang(lang, $"Today {d1} · 7d {d7}", $"今日 {d1} · 7日 {d7}", $"今日 {d1} · 7日 {d7}");
+                return true;
+            }
         }
         if (s.StartsWith("更新于：", StringComparison.Ordinal) || s.StartsWith("更新于 ", StringComparison.Ordinal))
         {
@@ -540,130 +742,181 @@ public static class I18n
             result = ForLang(lang, $"Updated {ts}", $"更新 {ts}", $"更新於 {ts}");
             return true;
         }
-        var mModelDetail = Regex.Match(s, @"^(.+?)\s*·\s*模型明细$");
-        if (mModelDetail.Success)
+        if (s.EndsWith("模型明细", StringComparison.Ordinal))
         {
-            string name = TranslateCore(mModelDetail.Groups[1].Value, lang, allowZhTwFallback: false);
-            result = ForLang(lang, $"{name} · Models", $"{name} · モデル内訳", $"{name} · 模型明細");
-            return true;
+            var mModelDetail = DynamicRegexes.ModelDetail.Match(s);
+            if (mModelDetail.Success)
+            {
+                string name = TranslateCore(mModelDetail.Groups[1].Value, lang, allowZhTwFallback: false);
+                result = ForLang(lang, $"{name} · Models", $"{name} · モデル内訳", $"{name} · 模型明細");
+                return true;
+            }
         }
-        var mModelTotal = Regex.Match(s, @"^合计[（(](\d+)\s*个模型[）)]$");
-        if (mModelTotal.Success)
+        if (s.StartsWith("合计", StringComparison.Ordinal))
         {
-            string n = mModelTotal.Groups[1].Value;
-            string en = n == "1" ? "Total (1 model)" : $"Total ({n} models)";
-            result = ForLang(lang, en, $"合計（{n} モデル）", $"合計（{n} 個模型）");
-            return true;
+            var mModelTotal = DynamicRegexes.ModelTotal.Match(s);
+            if (mModelTotal.Success)
+            {
+                string n = mModelTotal.Groups[1].Value;
+                string en = n == "1" ? "Total (1 model)" : $"Total ({n} models)";
+                result = ForLang(lang, en, $"合計（{n} モデル）", $"合計（{n} 個模型）");
+                return true;
+            }
         }
-        var mCdMin = Regex.Match(s, @"^(\d+)分后$");
-        if (mCdMin.Success)
+        if (startsDigit && s.EndsWith("分后", StringComparison.Ordinal))
         {
-            string m = mCdMin.Groups[1].Value;
-            result = ForLang(lang, $"in {m}m", $"{m}分後", $"{m}分後");
-            return true;
+            var mCdMin = DynamicRegexes.CdMin.Match(s);
+            if (mCdMin.Success)
+            {
+                string m = mCdMin.Groups[1].Value;
+                result = ForLang(lang, $"in {m}m", $"{m}分後", $"{m}分後");
+                return true;
+            }
+            if (s.Contains('时'))
+            {
+                var mCdHm = DynamicRegexes.CdHm.Match(s);
+                if (mCdHm.Success)
+                {
+                    string h = mCdHm.Groups[1].Value, m = mCdHm.Groups[2].Value;
+                    result = ForLang(lang, $"in {h}h {m}m", $"{h}時間{m}分後", $"{h}時{m}分後");
+                    return true;
+                }
+            }
         }
-        var mCdHm = Regex.Match(s, @"^(\d+)时(\d+)分后$");
-        if (mCdHm.Success)
+        if (startsDigit && s.EndsWith("时后", StringComparison.Ordinal) && s.Contains('天'))
         {
-            string h = mCdHm.Groups[1].Value, m = mCdHm.Groups[2].Value;
-            result = ForLang(lang, $"in {h}h {m}m", $"{h}時間{m}分後", $"{h}時{m}分後");
-            return true;
+            var mCdDh = DynamicRegexes.CdDh.Match(s);
+            if (mCdDh.Success)
+            {
+                string d = mCdDh.Groups[1].Value, h = mCdDh.Groups[2].Value;
+                result = ForLang(lang, $"in {d}d {h}h", $"{d}日{h}時間後", $"{d}天{h}時後");
+                return true;
+            }
         }
-        var mCdDh = Regex.Match(s, @"^(\d+)天(\d+)时后$");
-        if (mCdDh.Success)
+        if (s.StartsWith("余 ", StringComparison.Ordinal))
         {
-            string d = mCdDh.Groups[1].Value, h = mCdDh.Groups[2].Value;
-            result = ForLang(lang, $"in {d}d {h}h", $"{d}日{h}時間後", $"{d}天{h}時後");
-            return true;
+            var mQuotaRem = DynamicRegexes.QuotaRem.Match(s);
+            if (mQuotaRem.Success)
+            {
+                string r = mQuotaRem.Groups[1].Value, t = mQuotaRem.Groups[2].Value;
+                result = ForLang(lang, $"{r}/{t} left", $"残 {r}/{t}", $"餘 {r}/{t}");
+                return true;
+            }
         }
-        var mQuotaRem = Regex.Match(s, @"^余 (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$");
-        if (mQuotaRem.Success)
+        if (s.StartsWith("额度 ", StringComparison.Ordinal))
         {
-            string r = mQuotaRem.Groups[1].Value, t = mQuotaRem.Groups[2].Value;
-            result = ForLang(lang, $"{r}/{t} left", $"残 {r}/{t}", $"餘 {r}/{t}");
-            return true;
+            var mQuotaIdx = DynamicRegexes.QuotaIdx.Match(s);
+            if (mQuotaIdx.Success)
+            {
+                string n = mQuotaIdx.Groups[1].Value;
+                result = ForLang(lang, $"Quota {n}", $"クォータ {n}", $"額度 {n}");
+                return true;
+            }
         }
-        var mQuotaIdx = Regex.Match(s, @"^额度 (\d+)$");
-        if (mQuotaIdx.Success)
+        if (s.StartsWith("限流暂停至 ", StringComparison.Ordinal))
         {
-            string n = mQuotaIdx.Groups[1].Value;
-            result = ForLang(lang, $"Quota {n}", $"クォータ {n}", $"額度 {n}");
-            return true;
+            var mRateLim = DynamicRegexes.RateLim.Match(s);
+            if (mRateLim.Success)
+            {
+                string t = mRateLim.Groups[1].Value;
+                result = ForLang(lang, $"Rate-limited until {t}", $"{t} までレート制限中", $"限流暫停至 {t}");
+                return true;
+            }
         }
-        var mRateLim = Regex.Match(s, @"^限流暂停至 (.+)$");
-        if (mRateLim.Success)
+        if (s.StartsWith("接口", StringComparison.Ordinal) && s.Contains("429 限流", StringComparison.Ordinal))
         {
-            string t = mRateLim.Groups[1].Value;
-            result = ForLang(lang, $"Rate-limited until {t}", $"{t} までレート制限中", $"限流暫停至 {t}");
-            return true;
+            var mRate429 = DynamicRegexes.Rate429.Match(s);
+            if (mRate429.Success)
+            {
+                string t = mRate429.Groups[1].Value;
+                result = ForLang(lang, $"HTTP 429 rate-limited; paused until {t}", $"HTTP 429 レート制限中（{t} まで一時停止）", $"介面 429 限流，暫停至 {t}");
+                return true;
+            }
         }
-        var mRate429 = Regex.Match(s, @"^接口(?:返回 )?429 限流，(?:将于|暂停至) ([^\s（(]+)(?: 后恢复请求|（退避期内不重复请求）)$");
-        if (mRate429.Success)
+        if (s.Contains("接口返回 HTTP ", StringComparison.Ordinal))
         {
-            string t = mRate429.Groups[1].Value;
-            result = ForLang(lang, $"HTTP 429 rate-limited; paused until {t}", $"HTTP 429 レート制限中（{t} まで一時停止）", $"介面 429 限流，暫停至 {t}");
-            return true;
+            var mApiHttp = DynamicRegexes.ApiHttp.Match(s);
+            if (mApiHttp.Success)
+            {
+                string src = mApiHttp.Groups[1].Value;
+                string code = mApiHttp.Groups[2].Value;
+                string srcEn = src == "官网" ? "Official " : (src.Length > 0 ? src + " " : "");
+                string srcJa = src == "官网" ? "公式 " : (src.Length > 0 ? src + " " : "");
+                string srcTw = src == "官网" ? "官網" : src;
+                result = ForLang(lang, $"{srcEn}API returned HTTP {code}", $"{srcJa}API が HTTP {code} を返しました", $"{srcTw}介面傳回 HTTP {code}");
+                return true;
+            }
         }
-        var mApiHttp = Regex.Match(s, @"^(?:(Kimi|OpenCode|官网)\s*)?接口返回 HTTP (\d+)$");
-        if (mApiHttp.Success)
+        if (s.StartsWith("Kimi 开放平台 · ", StringComparison.Ordinal))
         {
-            string src = mApiHttp.Groups[1].Value;
-            string code = mApiHttp.Groups[2].Value;
-            string srcEn = src == "官网" ? "Official " : (src.Length > 0 ? src + " " : "");
-            string srcJa = src == "官网" ? "公式 " : (src.Length > 0 ? src + " " : "");
-            string srcTw = src == "官网" ? "官網" : src;
-            result = ForLang(lang, $"{srcEn}API returned HTTP {code}", $"{srcJa}API が HTTP {code} を返しました", $"{srcTw}介面傳回 HTTP {code}");
-            return true;
+            var mKimiSite = DynamicRegexes.KimiSite.Match(s);
+            if (mKimiSite.Success)
+            {
+                string site = TranslateCore(mKimiSite.Groups[1].Value, lang, allowZhTwFallback: false);
+                result = ForLang(lang, $"Kimi Open Platform · {site}", $"Kimi オープンプラットフォーム · {site}", $"Kimi 開放平台 · {site}");
+                return true;
+            }
         }
-        var mKimiSite = Regex.Match(s, @"^Kimi 开放平台 · (.+)$");
-        if (mKimiSite.Success)
+        if (s.StartsWith("已登录 · v", StringComparison.Ordinal))
         {
-            string site = TranslateCore(mKimiSite.Groups[1].Value, lang, allowZhTwFallback: false);
-            result = ForLang(lang, $"Kimi Open Platform · {site}", $"Kimi オープンプラットフォーム · {site}", $"Kimi 開放平台 · {site}");
-            return true;
+            var mLoggedVer = DynamicRegexes.LoggedVer.Match(s);
+            if (mLoggedVer.Success)
+            {
+                string v = mLoggedVer.Groups[1].Value;
+                result = ForLang(lang, $"Signed in · {v}", $"ログイン済み · {v}", $"已登入 · {v}");
+                return true;
+            }
         }
-        var mLoggedVer = Regex.Match(s, @"^已登录 · (v.+)$");
-        if (mLoggedVer.Success)
+        if (s.Contains("；本地今日 ", StringComparison.Ordinal))
         {
-            string v = mLoggedVer.Groups[1].Value;
-            result = ForLang(lang, $"Signed in · {v}", $"ログイン済み · {v}", $"已登入 · {v}");
-            return true;
+            var mLocalAppend = DynamicRegexes.LocalAppend.Match(s);
+            if (mLocalAppend.Success)
+            {
+                string pre = TranslateCore(mLocalAppend.Groups[1].Value, lang, allowZhTwFallback: false);
+                string d1 = mLocalAppend.Groups[2].Value, d7 = mLocalAppend.Groups[3].Value;
+                result = ForLang(lang, $"{pre}; Local Today {d1} / 7d {d7}", $"{pre}；ローカル今日 {d1} / 7日 {d7}", $"{pre}；本機今日 {d1} / 7日 {d7}");
+                return true;
+            }
         }
-        var mLocalAppend = Regex.Match(s, @"^(.+?)；本地今日 (.+?) / 7日 (.+)$");
-        if (mLocalAppend.Success)
+        if (s.Contains('—') && s.Contains("输入 $", StringComparison.Ordinal))
         {
-            string pre = TranslateCore(mLocalAppend.Groups[1].Value, lang, allowZhTwFallback: false);
-            string d1 = mLocalAppend.Groups[2].Value, d7 = mLocalAppend.Groups[3].Value;
-            result = ForLang(lang, $"{pre}; Local Today {d1} / 7d {d7}", $"{pre}；ローカル今日 {d1} / 7日 {d7}", $"{pre}；本機今日 {d1} / 7日 {d7}");
-            return true;
+            var mPriceRow = DynamicRegexes.PriceRow.Match(s);
+            if (mPriceRow.Success)
+            {
+                string mk = mPriceRow.Groups[1].Value, inp = mPriceRow.Groups[2].Value, outp = mPriceRow.Groups[3].Value;
+                result = ForLang(lang, $"{mk}  —  In {inp} / Out {outp}", $"{mk}  —  入力 {inp} / 出力 {outp}", $"{mk}  —  輸入 {inp} / 輸出 {outp}");
+                return true;
+            }
         }
-        var mPriceRow = Regex.Match(s, @"^(.+?)\s+—\s+输入 (\$\S+)\s*/\s*输出 (\$\S+)$");
-        if (mPriceRow.Success)
+        if (s.StartsWith("请重新在浏览器登录 ", StringComparison.Ordinal))
         {
-            string mk = mPriceRow.Groups[1].Value, inp = mPriceRow.Groups[2].Value, outp = mPriceRow.Groups[3].Value;
-            result = ForLang(lang, $"{mk}  —  In {inp} / Out {outp}", $"{mk}  —  入力 {inp} / 出力 {outp}", $"{mk}  —  輸入 {inp} / 輸出 {outp}");
-            return true;
+            var mReLogin = DynamicRegexes.ReLogin.Match(s);
+            if (mReLogin.Success)
+            {
+                string dom = mReLogin.Groups[1].Value;
+                result = ForLang(lang, $"Please sign in again at {dom}", $"{dom} にブラウザで再ログインしてください", $"請重新在瀏覽器登入 {dom}");
+                return true;
+            }
         }
-        var mReLogin = Regex.Match(s, @"^请重新在浏览器登录 (\S+)$");
-        if (mReLogin.Success)
+        if (s.StartsWith("请在设置中点击「浏览器登录 ", StringComparison.Ordinal))
         {
-            string dom = mReLogin.Groups[1].Value;
-            result = ForLang(lang, $"Please sign in again at {dom}", $"{dom} にブラウザで再ログインしてください", $"請重新在瀏覽器登入 {dom}");
-            return true;
+            var mClickLogin = DynamicRegexes.ClickLogin.Match(s);
+            if (mClickLogin.Success)
+            {
+                string dom = mClickLogin.Groups[1].Value;
+                result = ForLang(lang, $"Click 'Browser Login {dom}' in Settings (sent only to official site, stored encrypted)", $"設定で「ブラウザログイン {dom}」をクリックしてください（公式サイトのみ送信・暗号化保存）", $"請在設定中點擊「瀏覽器登入 {dom}」（僅發往官網，本機加密儲存）");
+                return true;
+            }
         }
-        var mClickLogin = Regex.Match(s, @"^请在设置中点击「浏览器登录 (\S+)」（仅发往官网，本机加密保存）$");
-        if (mClickLogin.Success)
+        if (s.StartsWith("请在本机登录 ", StringComparison.Ordinal))
         {
-            string dom = mClickLogin.Groups[1].Value;
-            result = ForLang(lang, $"Click 'Browser Login {dom}' in Settings (sent only to official site, stored encrypted)", $"設定で「ブラウザログイン {dom}」をクリックしてください（公式サイトのみ送信・暗号化保存）", $"請在設定中點擊「瀏覽器登入 {dom}」（僅發往官網，本機加密儲存）");
-            return true;
-        }
-        var mLocalLogin = Regex.Match(s, @"^请在本机登录 (.+?) 桌面版/CLI 或在设置填写凭据$");
-        if (mLocalLogin.Success)
-        {
-            string lbl = mLocalLogin.Groups[1].Value;
-            result = ForLang(lang, $"Sign in to {lbl} Desktop/CLI locally or enter credentials in Settings", $"{lbl} デスクトップ/CLI でログインするか設定で認証情報を入力してください", $"請在本機登入 {lbl} 桌面版/CLI 或在設定填寫憑據");
-            return true;
+            var mLocalLogin = DynamicRegexes.LocalLogin.Match(s);
+            if (mLocalLogin.Success)
+            {
+                string lbl = mLocalLogin.Groups[1].Value;
+                result = ForLang(lang, $"Sign in to {lbl} Desktop/CLI locally or enter credentials in Settings", $"{lbl} デスクトップ/CLI でログインするか設定で認証情報を入力してください", $"請在本機登入 {lbl} 桌面版/CLI 或在設定填寫憑據");
+                return true;
+            }
         }
         if (s.StartsWith("× 异常：", StringComparison.Ordinal))
         {
@@ -673,77 +926,107 @@ public static class I18n
         }
 
         // 5. 剪贴板相对时间、条数、行数与图片预览模板
-        var mItems = Regex.Match(s, @"^(\d+)\s*条$");
-        if (mItems.Success)
+        if (startsDigit && s[^1] == '条')
         {
-            string n = mItems.Groups[1].Value;
-            string en = n == "1" ? "1 item" : $"{n} items";
-            result = ForLang(lang, en, $"{n} 件", $"{n} 筆");
-            return true;
-        }
-        var mLines = Regex.Match(s, @"^(\+?)(\d+)\s*行$");
-        if (mLines.Success)
-        {
-            string plus = mLines.Groups[1].Value;
-            string n = mLines.Groups[2].Value;
-            string en = n == "1" ? $"{plus}1 line" : $"{plus}{n} lines";
-            result = ForLang(lang, en, $"{plus}{n} 行", $"{plus}{n} 行");
-            return true;
-        }
-        var mImgItem = Regex.Match(s, @"^[（(]图片条目，(\d+)\s*KB[）)]$");
-        if (mImgItem.Success)
-        {
-            string kb = mImgItem.Groups[1].Value;
-            result = ForLang(lang, $"(Image item, {kb} KB)", $"（画像項目、{kb} KB）", $"（圖片項目，{kb} KB）");
-            return true;
-        }
-        var mImgEsc = Regex.Match(s, @"^(\d+\s*KB(?:\s*·\s*\d+×\d+)?)\s*·\s*按 Esc 快速关闭$");
-        if (mImgEsc.Success)
-        {
-            string info = mImgEsc.Groups[1].Value;
-            result = ForLang(lang, $"{info} · Press Esc to close", $"{info} · Esc キーで閉じる", $"{info} · 按 Esc 快速關閉");
-            return true;
-        }
-        var mImgTitle = Regex.Match(s, @"^剪贴板图片 · (.+)$");
-        if (mImgTitle.Success)
-        {
-            string src = mImgTitle.Groups[1].Value;
-            result = ForLang(lang, $"Clipboard Image · {src}", $"クリップボード画像 · {src}", $"剪貼簿圖片 · {src}");
-            return true;
-        }
-        var mImgDim = Regex.Match(s, @"^图片 (\d+×\d+)$");
-        if (mImgDim.Success)
-        {
-            string dim = mImgDim.Groups[1].Value;
-            result = ForLang(lang, $"Image {dim}", $"画像 {dim}", $"圖片 {dim}");
-            return true;
-        }
-        var mImgKb = Regex.Match(s, @"^图片 (\d+) KB$");
-        if (mImgKb.Success)
-        {
-            string kb = mImgKb.Groups[1].Value;
-            result = ForLang(lang, $"Image {kb} KB", $"画像 {kb} KB", $"圖片 {kb} KB");
-            return true;
-        }
-        var mFileTray = Regex.Match(s, @"^文件中转[（(](\d+)[）)]\s*·\s*点击定位$");
-        if (mFileTray.Success)
-        {
-            string n = mFileTray.Groups[1].Value;
-            result = ForLang(lang, $"File Tray ({n}) · Click to reveal", $"ファイルトレイ（{n}）· クリックで表示", $"檔案中轉（{n}）· 點擊定位");
-            return true;
-        }
-        var mRel = Regex.Match(s, @"^(\d+)\s*(秒|分钟|小时|天)前$");
-        if (mRel.Success)
-        {
-            string n = mRel.Groups[1].Value, u = mRel.Groups[2].Value;
-            result = u switch
+            var mItems = DynamicRegexes.Items.Match(s);
+            if (mItems.Success)
             {
-                "秒" => ForLang(lang, $"{n}s ago", $"{n}秒前", $"{n}秒前"),
-                "分钟" => ForLang(lang, $"{n}m ago", $"{n}分前", $"{n}分鐘前"),
-                "小时" => ForLang(lang, $"{n}h ago", $"{n}時間前", $"{n}小時前"),
-                _ => ForLang(lang, $"{n}d ago", $"{n}日前", $"{n}天前"),
-            };
-            return true;
+                string n = mItems.Groups[1].Value;
+                string en = n == "1" ? "1 item" : $"{n} items";
+                result = ForLang(lang, en, $"{n} 件", $"{n} 筆");
+                return true;
+            }
+        }
+        if ((c0 == '+' || startsDigit) && s[^1] == '行')
+        {
+            var mLines = DynamicRegexes.Lines.Match(s);
+            if (mLines.Success)
+            {
+                string plus = mLines.Groups[1].Value;
+                string n = mLines.Groups[2].Value;
+                string en = n == "1" ? $"{plus}1 line" : $"{plus}{n} lines";
+                result = ForLang(lang, en, $"{plus}{n} 行", $"{plus}{n} 行");
+                return true;
+            }
+        }
+        if ((c0 == '（' || c0 == '(') && s.Contains("图片条目，", StringComparison.Ordinal))
+        {
+            var mImgItem = DynamicRegexes.ImgItem.Match(s);
+            if (mImgItem.Success)
+            {
+                string kb = mImgItem.Groups[1].Value;
+                result = ForLang(lang, $"(Image item, {kb} KB)", $"（画像項目、{kb} KB）", $"（圖片項目，{kb} KB）");
+                return true;
+            }
+        }
+        if (startsDigit && s.EndsWith("按 Esc 快速关闭", StringComparison.Ordinal))
+        {
+            var mImgEsc = DynamicRegexes.ImgEsc.Match(s);
+            if (mImgEsc.Success)
+            {
+                string info = mImgEsc.Groups[1].Value;
+                result = ForLang(lang, $"{info} · Press Esc to close", $"{info} · Esc キーで閉じる", $"{info} · 按 Esc 快速關閉");
+                return true;
+            }
+        }
+        if (s.StartsWith("剪贴板图片 · ", StringComparison.Ordinal))
+        {
+            var mImgTitle = DynamicRegexes.ImgTitle.Match(s);
+            if (mImgTitle.Success)
+            {
+                string src = mImgTitle.Groups[1].Value;
+                result = ForLang(lang, $"Clipboard Image · {src}", $"クリップボード画像 · {src}", $"剪貼簿圖片 · {src}");
+                return true;
+            }
+        }
+        if (s.StartsWith("图片 ", StringComparison.Ordinal))
+        {
+            if (s.Contains('×'))
+            {
+                var mImgDim = DynamicRegexes.ImgDim.Match(s);
+                if (mImgDim.Success)
+                {
+                    string dim = mImgDim.Groups[1].Value;
+                    result = ForLang(lang, $"Image {dim}", $"画像 {dim}", $"圖片 {dim}");
+                    return true;
+                }
+            }
+            if (s.EndsWith(" KB", StringComparison.Ordinal))
+            {
+                var mImgKb = DynamicRegexes.ImgKb.Match(s);
+                if (mImgKb.Success)
+                {
+                    string kb = mImgKb.Groups[1].Value;
+                    result = ForLang(lang, $"Image {kb} KB", $"画像 {kb} KB", $"圖片 {kb} KB");
+                    return true;
+                }
+            }
+        }
+        if (s.StartsWith("文件中转", StringComparison.Ordinal))
+        {
+            var mFileTray = DynamicRegexes.FileTray.Match(s);
+            if (mFileTray.Success)
+            {
+                string n = mFileTray.Groups[1].Value;
+                result = ForLang(lang, $"File Tray ({n}) · Click to reveal", $"ファイルトレイ（{n}）· クリックで表示", $"檔案中轉（{n}）· 點擊定位");
+                return true;
+            }
+        }
+        if (startsDigit && s[^1] == '前')
+        {
+            var mRel = DynamicRegexes.Rel.Match(s);
+            if (mRel.Success)
+            {
+                string n = mRel.Groups[1].Value, u = mRel.Groups[2].Value;
+                result = u switch
+                {
+                    "秒" => ForLang(lang, $"{n}s ago", $"{n}秒前", $"{n}秒前"),
+                    "分钟" => ForLang(lang, $"{n}m ago", $"{n}分前", $"{n}分鐘前"),
+                    "小时" => ForLang(lang, $"{n}h ago", $"{n}時間前", $"{n}小時前"),
+                    _ => ForLang(lang, $"{n}d ago", $"{n}日前", $"{n}天前"),
+                };
+                return true;
+            }
         }
 
         // 6. 内存清理反馈 / 秒数选项
@@ -753,15 +1036,18 @@ public static class I18n
             result = ForLang(lang, $"Freed {mb}", $"{mb} 解放済み", $"已釋放 {mb}");
             return true;
         }
-        var mSec = Regex.Match(s, @"^(\d+)\s*秒(?:（默认）)?$");
-        if (mSec.Success)
+        if (startsDigit && (s[^1] == '秒' || s.EndsWith("秒（默认）", StringComparison.Ordinal)))
         {
-            string n = mSec.Groups[1].Value;
-            bool isDef = s.Contains("默认", StringComparison.Ordinal);
-            result = isDef
-                ? ForLang(lang, $"{n}s (Default)", $"{n}秒（既定）", $"{n} 秒（預設）")
-                : ForLang(lang, $"{n}s", $"{n}秒", $"{n} 秒");
-            return true;
+            var mSec = DynamicRegexes.Sec.Match(s);
+            if (mSec.Success)
+            {
+                string n = mSec.Groups[1].Value;
+                bool isDef = s.Contains("默认", StringComparison.Ordinal);
+                result = isDef
+                    ? ForLang(lang, $"{n}s (Default)", $"{n}秒（既定）", $"{n} 秒（預設）")
+                    : ForLang(lang, $"{n}s", $"{n}秒", $"{n} 秒");
+                return true;
+            }
         }
 
         // 7. 设置失败 / 保存失败前缀
@@ -795,41 +1081,53 @@ public static class I18n
             result = ForLang(lang, $"Current: {val}", $"現在値：{val}", $"目前值：{val}");
             return true;
         }
-        var mPawnOk = Regex.Match(s, @"^(.+?) · 管理员权限正常$");
-        if (mPawnOk.Success)
+        if (s.EndsWith(" · 管理员权限正常", StringComparison.Ordinal))
         {
-            string pre = TranslateCore(mPawnOk.Groups[1].Value, lang, allowZhTwFallback: true);
-            result = ForLang(lang, $"{pre} · Admin privileges OK", $"{pre} · 管理者権限正常", $"{pre} · 管理員權限正常");
-            return true;
-        }
-        var mPawnAdm = Regex.Match(s, @"^(.+?)（需以管理员重启后读取温度）$");
-        if (mPawnAdm.Success)
-        {
-            string pre = TranslateCore(mPawnAdm.Groups[1].Value, lang, allowZhTwFallback: true);
-            result = ForLang(lang, $"{pre} (Restart as Admin to read temperatures)", $"{pre}（温度取得には管理者として再起動が必要）", $"{pre}（需以管理員重啟後讀取溫度）");
-            return true;
-        }
-        var mWlanReq = Regex.Match(s, @"^已请求(开启|关闭)无线网络[（(](.+)[）)]$");
-        if (mWlanReq.Success)
-        {
-            bool on = mWlanReq.Groups[1].Value == "开启";
-            string nic = mWlanReq.Groups[2].Value;
-            result = on
-                ? ForLang(lang, $"Requested Wi-Fi ON ({nic})", $"Wi-Fi オンを要求しました（{nic}）", $"已請求開啟無線網路（{nic}）")
-                : ForLang(lang, $"Requested Wi-Fi OFF ({nic})", $"Wi-Fi オフを要求しました（{nic}）", $"已請求關閉無線網路（{nic}）");
-            return true;
-        }
-        var mBtErr = Regex.Match(s, @"^(开关|启动|停止)蓝牙服务失败[（(]错误码 (\d+)[）)]$");
-        if (mBtErr.Success)
-        {
-            string act = mBtErr.Groups[1].Value, err = mBtErr.Groups[2].Value;
-            result = act switch
+            var mPawnOk = DynamicRegexes.PawnOk.Match(s);
+            if (mPawnOk.Success)
             {
-                "启动" => ForLang(lang, $"Failed to start Bluetooth service (error {err})", $"Bluetooth サービスの開始に失敗（エラー {err}）", $"啟動藍牙服務失敗（錯誤碼 {err}）"),
-                "停止" => ForLang(lang, $"Failed to stop Bluetooth service (error {err})", $"Bluetooth サービスの停止に失敗（エラー {err}）", $"停止藍牙服務失敗（錯誤碼 {err}）"),
-                _ => ForLang(lang, $"Failed to toggle Bluetooth service (error {err})", $"Bluetooth サービスの切替に失敗（エラー {err}）", $"切換藍牙服務失敗（錯誤碼 {err}）"),
-            };
-            return true;
+                string pre = TranslateCore(mPawnOk.Groups[1].Value, lang, allowZhTwFallback: true);
+                result = ForLang(lang, $"{pre} · Admin privileges OK", $"{pre} · 管理者権限正常", $"{pre} · 管理員權限正常");
+                return true;
+            }
+        }
+        if (s.EndsWith("（需以管理员重启后读取温度）", StringComparison.Ordinal))
+        {
+            var mPawnAdm = DynamicRegexes.PawnAdm.Match(s);
+            if (mPawnAdm.Success)
+            {
+                string pre = TranslateCore(mPawnAdm.Groups[1].Value, lang, allowZhTwFallback: true);
+                result = ForLang(lang, $"{pre} (Restart as Admin to read temperatures)", $"{pre}（温度取得には管理者として再起動が必要）", $"{pre}（需以管理員重啟後讀取溫度）");
+                return true;
+            }
+        }
+        if (s.StartsWith("已请求", StringComparison.Ordinal) && s.Contains("无线网络", StringComparison.Ordinal))
+        {
+            var mWlanReq = DynamicRegexes.WlanReq.Match(s);
+            if (mWlanReq.Success)
+            {
+                bool on = mWlanReq.Groups[1].Value == "开启";
+                string nic = mWlanReq.Groups[2].Value;
+                result = on
+                    ? ForLang(lang, $"Requested Wi-Fi ON ({nic})", $"Wi-Fi オンを要求しました（{nic}）", $"已請求開啟無線網路（{nic}）")
+                    : ForLang(lang, $"Requested Wi-Fi OFF ({nic})", $"Wi-Fi オフを要求しました（{nic}）", $"已請求關閉無線網路（{nic}）");
+                return true;
+            }
+        }
+        if (s.Contains("蓝牙服务失败", StringComparison.Ordinal))
+        {
+            var mBtErr = DynamicRegexes.BtErr.Match(s);
+            if (mBtErr.Success)
+            {
+                string act = mBtErr.Groups[1].Value, err = mBtErr.Groups[2].Value;
+                result = act switch
+                {
+                    "启动" => ForLang(lang, $"Failed to start Bluetooth service (error {err})", $"Bluetooth サービスの開始に失敗（エラー {err}）", $"啟動藍牙服務失敗（錯誤碼 {err}）"),
+                    "停止" => ForLang(lang, $"Failed to stop Bluetooth service (error {err})", $"Bluetooth サービスの停止に失敗（エラー {err}）", $"停止藍牙服務失敗（錯誤碼 {err}）"),
+                    _ => ForLang(lang, $"Failed to toggle Bluetooth service (error {err})", $"Bluetooth サービスの切替に失敗（エラー {err}）", $"切換藍牙服務失敗（錯誤碼 {err}）"),
+                };
+                return true;
+            }
         }
         if (s.StartsWith("无法监听系统通知：", StringComparison.Ordinal))
         {
@@ -837,71 +1135,98 @@ public static class I18n
             result = ForLang(lang, $"Cannot monitor system notifications: {err}", $"システム通知を監視できません：{err}", $"無法監聽系統通知：{err}");
             return true;
         }
-        var mExeMiss = Regex.Match(s, @"^自启程序不存在：(.+)，未(创建计划任务|写入开机自启)$");
-        if (mExeMiss.Success)
+        if (s.StartsWith("自启程序不存在：", StringComparison.Ordinal))
         {
-            string exe = mExeMiss.Groups[1].Value;
-            bool task = mExeMiss.Groups[2].Value == "创建计划任务";
-            result = task
-                ? ForLang(lang, $"Executable not found: {exe}; startup task not created", $"実行ファイルが見つかりません：{exe}（タスク未作成）", $"自啟程式不存在：{exe}，未建立工作排程")
-                : ForLang(lang, $"Executable not found: {exe}; auto-start not configured", $"実行ファイルが見つかりません：{exe}（自動起動未登録）", $"自啟程式不存在：{exe}，未寫入開機自啟");
-            return true;
+            var mExeMiss = DynamicRegexes.ExeMiss.Match(s);
+            if (mExeMiss.Success)
+            {
+                string exe = mExeMiss.Groups[1].Value;
+                bool task = mExeMiss.Groups[2].Value == "创建计划任务";
+                result = task
+                    ? ForLang(lang, $"Executable not found: {exe}; startup task not created", $"実行ファイルが見つかりません：{exe}（タスク未作成）", $"自啟程式不存在：{exe}，未建立工作排程")
+                    : ForLang(lang, $"Executable not found: {exe}; auto-start not configured", $"実行ファイルが見つかりません：{exe}（自動起動未登録）", $"自啟程式不存在：{exe}，未寫入開機自啟");
+                return true;
+            }
         }
-        var mRevert = Regex.Match(s, @"^(\d+)\s*秒后自动恢复\s*·\s*点「保持关闭」确认仅用外接屏$");
-        if (mRevert.Success)
+        if (startsDigit && s.EndsWith("确认仅用外接屏", StringComparison.Ordinal))
         {
-            string n = mRevert.Groups[1].Value;
-            result = ForLang(lang, $"Restoring in {n}s · Click 'Keep Off' to confirm external-only", $"{n}秒後に自動復帰 · 「オフを維持」で外部ディスプレイのみ使用", $"{n} 秒後自動恢復 · 點「保持關閉」確認僅用外接螢幕");
-            return true;
+            var mRevert = DynamicRegexes.Revert.Match(s);
+            if (mRevert.Success)
+            {
+                string n = mRevert.Groups[1].Value;
+                result = ForLang(lang, $"Restoring in {n}s · Click 'Keep Off' to confirm external-only", $"{n}秒後に自動復帰 · 「オフを維持」で外部ディスプレイのみ使用", $"{n} 秒後自動恢復 · 點「保持關閉」確認僅用外接螢幕");
+                return true;
+            }
         }
-        var mMacRevert = Regex.Match(s, @"^(\d+)\s*秒后自动恢复\s*·\s*不确认会自动打开$");
-        if (mMacRevert.Success)
+        if (startsDigit && s.EndsWith("不确认会自动打开", StringComparison.Ordinal))
         {
-            string n = mMacRevert.Groups[1].Value;
-            result = ForLang(lang, $"Restoring in {n}s · Re-enables automatically unless confirmed", $"{n}秒後に自動復帰 · 未確認時は自動でオンに戻ります", $"{n} 秒後自動恢復 · 不確認會自動開啟");
-            return true;
+            var mMacRevert = DynamicRegexes.MacRevert.Match(s);
+            if (mMacRevert.Success)
+            {
+                string n = mMacRevert.Groups[1].Value;
+                result = ForLang(lang, $"Restoring in {n}s · Re-enables automatically unless confirmed", $"{n}秒後に自動復帰 · 未確認時は自動でオンに戻ります", $"{n} 秒後自動恢復 · 不確認會自動開啟");
+                return true;
+            }
         }
-        var mPreset = Regex.Match(s, @"^恢复预设\s*\((\d+)%\)$");
-        if (mPreset.Success)
+        if (s.StartsWith("恢复预设", StringComparison.Ordinal))
         {
-            string pct = mPreset.Groups[1].Value;
-            result = ForLang(lang, $"Restore Preset ({pct}%)", $"プリセット適用 ({pct}%)", $"恢復預設 ({pct}%)");
-            return true;
+            var mPreset = DynamicRegexes.Preset.Match(s);
+            if (mPreset.Success)
+            {
+                string pct = mPreset.Groups[1].Value;
+                result = ForLang(lang, $"Restore Preset ({pct}%)", $"プリセット適用 ({pct}%)", $"恢復預設 ({pct}%)");
+                return true;
+            }
         }
-        var mPresetVal = Regex.Match(s, @"^预设 (\d+)%$");
-        if (mPresetVal.Success)
+        if (s.StartsWith("预设 ", StringComparison.Ordinal))
         {
-            string pct = mPresetVal.Groups[1].Value;
-            result = ForLang(lang, $"Preset {pct}%", $"プリセット {pct}%", $"預設 {pct}%");
-            return true;
+            var mPresetVal = DynamicRegexes.PresetVal.Match(s);
+            if (mPresetVal.Success)
+            {
+                string pct = mPresetVal.Groups[1].Value;
+                result = ForLang(lang, $"Preset {pct}%", $"プリセット {pct}%", $"預設 {pct}%");
+                return true;
+            }
         }
-        var mModeIdx = Regex.Match(s, @"^档 (\d+)$");
-        if (mModeIdx.Success)
+        if (s.StartsWith("档 ", StringComparison.Ordinal))
         {
-            string n = mModeIdx.Groups[1].Value;
-            result = ForLang(lang, $"Mode {n}", $"モード {n}", $"檔 {n}");
-            return true;
+            var mModeIdx = DynamicRegexes.ModeIdx.Match(s);
+            if (mModeIdx.Success)
+            {
+                string n = mModeIdx.Groups[1].Value;
+                result = ForLang(lang, $"Mode {n}", $"モード {n}", $"檔 {n}");
+                return true;
+            }
         }
-        var mBrowserLogin = Regex.Match(s, @"^独立浏览器登录 ([A-Za-z0-9.-]+)$");
-        if (mBrowserLogin.Success)
+        if (s.StartsWith("独立浏览器登录 ", StringComparison.Ordinal))
         {
-            string dom = mBrowserLogin.Groups[1].Value;
-            result = ForLang(lang, $"Isolated Browser Login ({dom})", $"独立ブラウザでログイン ({dom})", $"獨立瀏覽器登入 {dom}");
-            return true;
+            var mBrowserLogin = DynamicRegexes.BrowserLogin.Match(s);
+            if (mBrowserLogin.Success)
+            {
+                string dom = mBrowserLogin.Groups[1].Value;
+                result = ForLang(lang, $"Isolated Browser Login ({dom})", $"独立ブラウザでログイン ({dom})", $"獨立瀏覽器登入 {dom}");
+                return true;
+            }
         }
-        var mIsoOpen = Regex.Match(s, @"^已以独立临时配置打开 (https?://\S+)（不影响日常浏览器）。登录后可将 Cookie/Token 粘贴到下方保存。$");
-        if (mIsoOpen.Success)
+        if (s.StartsWith("已以独立临时配置打开 ", StringComparison.Ordinal))
         {
-            string url = mIsoOpen.Groups[1].Value;
-            result = ForLang(lang, $"Opened {url} in an isolated profile (won't affect your main browser). Paste Cookie/Token below after signing in.", $"独立した一時プロファイルで {url} を開きました（通常のブラウザには影響しません）。ログイン後に Cookie/Token を下欄に貼り付けて保存してください。", $"已以獨立臨時設定檔開啟 {url}（不影響日常瀏覽器）。登入後可將 Cookie/Token 貼上至下方儲存。");
-            return true;
+            var mIsoOpen = DynamicRegexes.IsoOpen.Match(s);
+            if (mIsoOpen.Success)
+            {
+                string url = mIsoOpen.Groups[1].Value;
+                result = ForLang(lang, $"Opened {url} in an isolated profile (won't affect your main browser). Paste Cookie/Token below after signing in.", $"独立した一時プロファイルで {url} を開きました（通常のブラウザには影響しません）。ログイン後に Cookie/Token を下欄に貼り付けて保存してください。", $"已以獨立臨時設定檔開啟 {url}（不影響日常瀏覽器）。登入後可將 Cookie/Token 貼上至下方儲存。");
+                return true;
+            }
         }
-        var mDefOpen = Regex.Match(s, @"^未检测到独立 Chromium 内核浏览器，已用系统默认浏览器打开 (https?://\S+)。$");
-        if (mDefOpen.Success)
+        if (s.StartsWith("未检测到独立 Chromium 内核浏览器", StringComparison.Ordinal))
         {
-            string url = mDefOpen.Groups[1].Value;
-            result = ForLang(lang, $"No isolated Chromium browser found; opened {url} in your default browser.", $"独立対応の Chromium ブラウザが見つからないため、既定のブラウザで {url} を開きました。", $"未偵測到獨立 Chromium 核心瀏覽器，已用系統預設瀏覽器開啟 {url}。");
-            return true;
+            var mDefOpen = DynamicRegexes.DefOpen.Match(s);
+            if (mDefOpen.Success)
+            {
+                string url = mDefOpen.Groups[1].Value;
+                result = ForLang(lang, $"No isolated Chromium browser found; opened {url} in your default browser.", $"独立対応の Chromium ブラウザが見つからないため、既定のブラウザで {url} を開きました。", $"未偵測到獨立 Chromium 核心瀏覽器，已用系統預設瀏覽器開啟 {url}。");
+                return true;
+            }
         }
         if (s.StartsWith("打开浏览器失败：", StringComparison.Ordinal))
         {
@@ -909,28 +1234,37 @@ public static class I18n
             result = ForLang(lang, $"Failed to open browser: {err}", $"ブラウザを開けませんでした：{err}", $"開啟瀏覽器失敗：{err}");
             return true;
         }
-        var mOnlyTo = Regex.Match(s, @"^仅发往 (https?://\S+)$");
-        if (mOnlyTo.Success)
+        if (s.StartsWith("仅发往 ", StringComparison.Ordinal))
         {
-            string url = mOnlyTo.Groups[1].Value;
-            result = ForLang(lang, $"Sent only to {url}", $"{url} のみに送信", $"僅發往 {url}");
-            return true;
+            var mOnlyTo = DynamicRegexes.OnlyTo.Match(s);
+            if (mOnlyTo.Success)
+            {
+                string url = mOnlyTo.Groups[1].Value;
+                result = ForLang(lang, $"Sent only to {url}", $"{url} のみに送信", $"僅發往 {url}");
+                return true;
+            }
         }
-        var mSavedTo = Regex.Match(s, @"^✓ 已加密保存，仅发往 (https?://\S+)$");
-        if (mSavedTo.Success)
+        if (s.StartsWith("✓ 已加密保存，仅发往 ", StringComparison.Ordinal))
         {
-            string url = mSavedTo.Groups[1].Value;
-            result = ForLang(lang, $"✓ Encrypted & saved — sent only to {url}", $"✓ 暗号化保存しました（{url} のみに送信）", $"✓ 已加密儲存，僅發往 {url}");
-            return true;
+            var mSavedTo = DynamicRegexes.SavedTo.Match(s);
+            if (mSavedTo.Success)
+            {
+                string url = mSavedTo.Groups[1].Value;
+                result = ForLang(lang, $"✓ Encrypted & saved — sent only to {url}", $"✓ 暗号化保存しました（{url} のみに送信）", $"✓ 已加密儲存，僅發往 {url}");
+                return true;
+            }
         }
 
         // 8. macOS 屏幕控制、自动亮度跟随与快捷键报错模板
-        var mFollowOk = Regex.Match(s, @"^正在跟随内建屏：(\d+)% · 已调 (\d+) 块$");
-        if (mFollowOk.Success)
+        if (s.StartsWith("正在跟随内建屏：", StringComparison.Ordinal))
         {
-            string src = mFollowOk.Groups[1].Value, cnt = mFollowOk.Groups[2].Value;
-            result = ForLang(lang, $"Following built-in: {src}% · Adjusted {cnt}", $"内蔵画面に追従中：{src}% · {cnt} 台調整済み", $"正在跟隨內建螢幕：{src}% · 已調 {cnt} 台");
-            return true;
+            var mFollowOk = DynamicRegexes.FollowOk.Match(s);
+            if (mFollowOk.Success)
+            {
+                string src = mFollowOk.Groups[1].Value, cnt = mFollowOk.Groups[2].Value;
+                result = ForLang(lang, $"Following built-in: {src}% · Adjusted {cnt}", $"内蔵画面に追従中：{src}% · {cnt} 台調整済み", $"正在跟隨內建螢幕：{src}% · 已調 {cnt} 台");
+                return true;
+            }
         }
         if (s.StartsWith("无法读取内建屏，已暂停跟随：", StringComparison.Ordinal))
         {
@@ -948,19 +1282,26 @@ public static class I18n
             result = ForLang(lang, $"Auto brightness paused: {joined}", $"自動輝度が一部の画面で一時停止：{joined}", $"自動亮度有螢幕暫停：{joined}");
             return true;
         }
-        var mDispFail = Regex.Match(s, @"^(.+?)：(亮度读不到|亮度读取失败|写入未确认，已暂停|写入失败)$");
-        if (mDispFail.Success)
+        if (s.Contains('：')
+            && (s.EndsWith("亮度读不到", StringComparison.Ordinal)
+                || s.EndsWith("亮度读取失败", StringComparison.Ordinal)
+                || s.EndsWith("写入未确认，已暂停", StringComparison.Ordinal)
+                || s.EndsWith("写入失败", StringComparison.Ordinal)))
         {
-            string name = mDispFail.Groups[1].Value, reason = mDispFail.Groups[2].Value;
-            string rLoc = reason switch
+            var mDispFail = DynamicRegexes.DispFail.Match(s);
+            if (mDispFail.Success)
             {
-                "亮度读不到" => ForLang(lang, "brightness unreadable", "輝度を読み取れません", "亮度無法讀取"),
-                "亮度读取失败" => ForLang(lang, "brightness read failed", "輝度の取得に失敗", "亮度讀取失敗"),
-                "写入未确认，已暂停" => ForLang(lang, "write unconfirmed, paused", "書込未確認のため一時停止", "寫入未確認，已暫停"),
-                _ => ForLang(lang, "write failed", "書き込み失敗", "寫入失敗"),
-            };
-            result = ForLang(lang, $"{name}: {rLoc}", $"{name}：{rLoc}", $"{name}：{rLoc}");
-            return true;
+                string name = mDispFail.Groups[1].Value, reason = mDispFail.Groups[2].Value;
+                string rLoc = reason switch
+                {
+                    "亮度读不到" => ForLang(lang, "brightness unreadable", "輝度を読み取れません", "亮度無法讀取"),
+                    "亮度读取失败" => ForLang(lang, "brightness read failed", "輝度の取得に失敗", "亮度讀取失敗"),
+                    "写入未确认，已暂停" => ForLang(lang, "write unconfirmed, paused", "書込未確認のため一時停止", "寫入未確認，已暫停"),
+                    _ => ForLang(lang, "write failed", "書き込み失敗", "寫入失敗"),
+                };
+                result = ForLang(lang, $"{name}: {rLoc}", $"{name}：{rLoc}", $"{name}：{rLoc}");
+                return true;
+            }
         }
         if (s.StartsWith("亮度：", StringComparison.Ordinal) || s.StartsWith("对比度：", StringComparison.Ordinal))
         {
@@ -988,82 +1329,115 @@ public static class I18n
             result = sb.ToString();
             return true;
         }
-        var mBuiltinRead = Regex.Match(s, @"^无法读取内置屏幕亮度[（(](-?\d+)[）)]。$");
-        if (mBuiltinRead.Success)
+        if (s.StartsWith("无法读取内置屏幕亮度", StringComparison.Ordinal))
         {
-            string st = mBuiltinRead.Groups[1].Value;
-            result = ForLang(lang, $"Cannot read built-in display brightness ({st}).", $"内蔵ディスプレイの輝度を取得できません（{st}）。", $"無法讀取內建螢幕亮度（{st}）。");
-            return true;
+            var mBuiltinRead = DynamicRegexes.BuiltinRead.Match(s);
+            if (mBuiltinRead.Success)
+            {
+                string st = mBuiltinRead.Groups[1].Value;
+                result = ForLang(lang, $"Cannot read built-in display brightness ({st}).", $"内蔵ディスプレイの輝度を取得できません（{st}）。", $"無法讀取內建螢幕亮度（{st}）。");
+                return true;
+            }
         }
-        var mBuiltinSet = Regex.Match(s, @"^系统拒绝设置内置屏幕亮度[（(](-?\d+)[）)]。$");
-        if (mBuiltinSet.Success)
+        if (s.StartsWith("系统拒绝设置内置屏幕亮度", StringComparison.Ordinal))
         {
-            string st = mBuiltinSet.Groups[1].Value;
-            result = ForLang(lang, $"System rejected built-in brightness update ({st}).", $"システムが内蔵輝度の設定を拒否しました（{st}）。", $"系統拒絕設定內建螢幕亮度（{st}）。");
-            return true;
+            var mBuiltinSet = DynamicRegexes.BuiltinSet.Match(s);
+            if (mBuiltinSet.Success)
+            {
+                string st = mBuiltinSet.Groups[1].Value;
+                result = ForLang(lang, $"System rejected built-in brightness update ({st}).", $"システムが内蔵輝度の設定を拒否しました（{st}）。", $"系統拒絕設定內建螢幕亮度（{st}）。");
+                return true;
+            }
         }
-        var mHkFail = Regex.Match(s, @"^快捷键注册失败：(-?\d+)[（(]-9878 表示已被其他应用占用[）)]$");
-        if (mHkFail.Success)
+        if (s.StartsWith("快捷键注册失败：", StringComparison.Ordinal))
         {
-            string code = mHkFail.Groups[1].Value;
-            result = ForLang(lang, $"Hotkey registration failed: {code} (-9878 means already used by another app)", $"ショートカット登録失敗：{code}（-9878 は他アプリと競合）", $"快速鍵註冊失敗：{code}（-9878 表示已被其他應用佔用）");
-            return true;
+            var mHkFail = DynamicRegexes.HkFail.Match(s);
+            if (mHkFail.Success)
+            {
+                string code = mHkFail.Groups[1].Value;
+                result = ForLang(lang, $"Hotkey registration failed: {code} (-9878 means already used by another app)", $"ショートカット登録失敗：{code}（-9878 は他アプリと競合）", $"快速鍵註冊失敗：{code}（-9878 表示已被其他應用佔用）");
+                return true;
+            }
         }
-        var mCtPreset = Regex.Match(s, @"^已切到显示器的色温档位[（(]预设 (\d+)[）)]$");
-        if (mCtPreset.Success)
+        if (s.StartsWith("已切到显示器的色温档位", StringComparison.Ordinal))
         {
-            string n = mCtPreset.Groups[1].Value;
-            result = ForLang(lang, $"Switched to monitor color temp mode (Preset {n})", $"モニターの色温度モードに切替（プリセット {n}）", $"已切至顯示器的色溫檔位（預設 {n}）");
-            return true;
+            var mCtPreset = DynamicRegexes.CtPreset.Match(s);
+            if (mCtPreset.Success)
+            {
+                string n = mCtPreset.Groups[1].Value;
+                result = ForLang(lang, $"Switched to monitor color temp mode (Preset {n})", $"モニターの色温度モードに切替（プリセット {n}）", $"已切至顯示器的色溫檔位（預設 {n}）");
+                return true;
+            }
         }
-        var mCtUnsup = Regex.Match(s, @"^该显示器不支持色温档位 (\d+)$");
-        if (mCtUnsup.Success)
+        if (s.StartsWith("该显示器不支持色温档位 ", StringComparison.Ordinal))
         {
-            string n = mCtUnsup.Groups[1].Value;
-            result = ForLang(lang, $"Display does not support color temp mode {n}", $"このディスプレイは色温度モード {n} に非対応です", $"該顯示器不支援色溫檔位 {n}");
-            return true;
+            var mCtUnsup = DynamicRegexes.CtUnsup.Match(s);
+            if (mCtUnsup.Success)
+            {
+                string n = mCtUnsup.Groups[1].Value;
+                result = ForLang(lang, $"Display does not support color temp mode {n}", $"このディスプレイは色温度モード {n} に非対応です", $"該顯示器不支援色溫檔位 {n}");
+                return true;
+            }
         }
-        var mOutRange = Regex.Match(s, @"^(\d+)%[（(]范围外[）)]$");
-        if (mOutRange.Success)
+        if (startsDigit && s.Contains("范围外", StringComparison.Ordinal))
         {
-            string p = mOutRange.Groups[1].Value;
-            result = ForLang(lang, $"{p}% (Out of range)", $"{p}%（範囲外）", $"{p}%（範圍外）");
-            return true;
+            var mOutRange = DynamicRegexes.OutRange.Match(s);
+            if (mOutRange.Success)
+            {
+                string p = mOutRange.Groups[1].Value;
+                result = ForLang(lang, $"{p}% (Out of range)", $"{p}%（範囲外）", $"{p}%（範圍外）");
+                return true;
+            }
         }
-        var mCurRange = Regex.Match(s, @"^当前范围 (\d+)–(\d+)%，范围外会写到边界$");
-        if (mCurRange.Success)
+        if (s.StartsWith("当前范围 ", StringComparison.Ordinal))
         {
-            string a = mCurRange.Groups[1].Value, b = mCurRange.Groups[2].Value;
-            result = ForLang(lang, $"Range {a}–{b}% (out-of-range values clamp to edge)", $"現在の範囲 {a}–{b}%（範囲外は境界値に丸められます）", $"目前範圍 {a}–{b}%，範圍外會寫入邊界");
-            return true;
+            var mCurRange = DynamicRegexes.CurRange.Match(s);
+            if (mCurRange.Success)
+            {
+                string a = mCurRange.Groups[1].Value, b = mCurRange.Groups[2].Value;
+                result = ForLang(lang, $"Range {a}–{b}% (out-of-range values clamp to edge)", $"現在の範囲 {a}–{b}%（範囲外は境界値に丸められます）", $"目前範圍 {a}–{b}%，範圍外會寫入邊界");
+                return true;
+            }
         }
-        var mCurBri = Regex.Match(s, @"^当前亮度 (.+)$");
-        if (mCurBri.Success)
+        if (s.StartsWith("当前亮度 ", StringComparison.Ordinal))
         {
-            string v = TranslateCore(mCurBri.Groups[1].Value, lang, allowZhTwFallback: false);
-            result = ForLang(lang, $"Brightness {v}", $"現在の輝度 {v}", $"目前亮度 {v}");
-            return true;
+            var mCurBri = DynamicRegexes.CurBri.Match(s);
+            if (mCurBri.Success)
+            {
+                string v = TranslateCore(mCurBri.Groups[1].Value, lang, allowZhTwFallback: false);
+                result = ForLang(lang, $"Brightness {v}", $"現在の輝度 {v}", $"目前亮度 {v}");
+                return true;
+            }
         }
-        var mCurPreset = Regex.Match(s, @"^当前 (\d+)-(\d+)% · 预设 (\d+)%$");
-        if (mCurPreset.Success)
+        if (s.StartsWith("当前 ", StringComparison.Ordinal) && s.Contains(" · 预设 ", StringComparison.Ordinal))
         {
-            string a = mCurPreset.Groups[1].Value, b = mCurPreset.Groups[2].Value, p = mCurPreset.Groups[3].Value;
-            result = ForLang(lang, $"Range {a}-{b}% · Preset {p}%", $"範囲 {a}-{b}% · プリセット {p}%", $"目前 {a}-{b}% · 預設 {p}%");
-            return true;
+            var mCurPreset = DynamicRegexes.CurPreset.Match(s);
+            if (mCurPreset.Success)
+            {
+                string a = mCurPreset.Groups[1].Value, b = mCurPreset.Groups[2].Value, p = mCurPreset.Groups[3].Value;
+                result = ForLang(lang, $"Range {a}-{b}% · Preset {p}%", $"範囲 {a}-{b}% · プリセット {p}%", $"目前 {a}-{b}% · 預設 {p}%");
+                return true;
+            }
         }
-        var mScreenName = Regex.Match(s, @"^屏幕 ([A-Za-z0-9][^\r\n]*)$");
-        if (mScreenName.Success)
+        if (s.StartsWith("屏幕 ", StringComparison.Ordinal))
         {
-            string nm = mScreenName.Groups[1].Value;
-            result = ForLang(lang, $"Display {nm}", $"画面 {nm}", $"螢幕 {nm}");
-            return true;
+            var mScreenName = DynamicRegexes.ScreenName.Match(s);
+            if (mScreenName.Success)
+            {
+                string nm = mScreenName.Groups[1].Value;
+                result = ForLang(lang, $"Display {nm}", $"画面 {nm}", $"螢幕 {nm}");
+                return true;
+            }
         }
-        var mUnconf = Regex.Match(s, @"^(\d+)/(\d+) 项写入未确认[（(](\d+) 项已跳过[）)]$");
-        if (mUnconf.Success)
+        if (startsDigit && s.Contains("项写入未确认", StringComparison.Ordinal))
         {
-            string f = mUnconf.Groups[1].Value, t = mUnconf.Groups[2].Value, sk = mUnconf.Groups[3].Value;
-            result = ForLang(lang, $"{f}/{t} writes unconfirmed ({sk} skipped)", $"{f}/{t} 項目の書込未確認（{sk} 項目スキップ）", $"{f}/{t} 項寫入未確認（{sk} 項已略過）");
-            return true;
+            var mUnconf = DynamicRegexes.Unconf.Match(s);
+            if (mUnconf.Success)
+            {
+                string f = mUnconf.Groups[1].Value, t = mUnconf.Groups[2].Value, sk = mUnconf.Groups[3].Value;
+                result = ForLang(lang, $"{f}/{t} writes unconfirmed ({sk} skipped)", $"{f}/{t} 項目の書込未確認（{sk} 項目スキップ）", $"{f}/{t} 項寫入未確認（{sk} 項已略過）");
+                return true;
+            }
         }
         if (s.StartsWith("写入失败：", StringComparison.Ordinal))
         {
@@ -1085,56 +1459,77 @@ public static class I18n
         }
 
         // 9. 月历、节假日倒计时、番茄钟与 AirPods 多部件电量动态模板（严格 ^...$ 锚点）
-        var mDaysLeft = Regex.Match(s, @"^还有\s*(\d+)\s*天$");
-        if (mDaysLeft.Success)
+        if (s.StartsWith("还有", StringComparison.Ordinal) && s[^1] == '天')
         {
-            string n = mDaysLeft.Groups[1].Value;
-            string en = n == "1" ? "1 day left" : $"{n} days left";
-            result = ForLang(lang, en, $"あと {n} 日", $"還有 {n} 天");
-            return true;
+            var mDaysLeft = DynamicRegexes.DaysLeft.Match(s);
+            if (mDaysLeft.Success)
+            {
+                string n = mDaysLeft.Groups[1].Value;
+                string en = n == "1" ? "1 day left" : $"{n} days left";
+                result = ForLang(lang, en, $"あと {n} 日", $"還有 {n} 天");
+                return true;
+            }
         }
-        var mHolidayCd = Regex.Match(s, @"^距离\s*([\u4E00-\u9FFF]{1,6})\s*还有\s*(\d+)\s*天$");
-        if (mHolidayCd.Success)
+        if (s.StartsWith("距离", StringComparison.Ordinal))
         {
-            string name = TranslateCore(mHolidayCd.Groups[1].Value, lang, allowZhTwFallback: false);
-            string n = mHolidayCd.Groups[2].Value;
-            string en = n == "1" ? $"{name} in 1 day" : $"{name} in {n} days";
-            result = ForLang(lang, en, $"{name}まであと {n} 日", $"距離 {name} 還有 {n} 天");
-            return true;
+            if (s[^1] == '天')
+            {
+                var mHolidayCd = DynamicRegexes.HolidayCd.Match(s);
+                if (mHolidayCd.Success)
+                {
+                    string name = TranslateCore(mHolidayCd.Groups[1].Value, lang, allowZhTwFallback: false);
+                    string n = mHolidayCd.Groups[2].Value;
+                    string en = n == "1" ? $"{name} in 1 day" : $"{name} in {n} days";
+                    result = ForLang(lang, en, $"{name}まであと {n} 日", $"距離 {name} 還有 {n} 天");
+                    return true;
+                }
+            }
+            if (s.EndsWith("就是今天", StringComparison.Ordinal))
+            {
+                var mHolidayToday = DynamicRegexes.HolidayToday.Match(s);
+                if (mHolidayToday.Success)
+                {
+                    string name = TranslateCore(mHolidayToday.Groups[1].Value, lang, allowZhTwFallback: false);
+                    result = ForLang(lang, $"{name} is today", $"今日は{name}", $"距離 {name} 就是今天");
+                    return true;
+                }
+            }
         }
-        var mHolidayToday = Regex.Match(s, @"^距离\s*([\u4E00-\u9FFF]{1,6})\s*就是今天$");
-        if (mHolidayToday.Success)
+        if (startsDigit && s.Length is >= 7 and <= 8 && s[^1] == '月')
         {
-            string name = TranslateCore(mHolidayToday.Groups[1].Value, lang, allowZhTwFallback: false);
-            result = ForLang(lang, $"{name} is today", $"今日は{name}", $"距離 {name} 就是今天");
-            return true;
+            var mYearMonth = DynamicRegexes.YearMonth.Match(s);
+            if (mYearMonth.Success
+                && int.TryParse(mYearMonth.Groups[2].Value, out int ymMon) && ymMon is >= 1 and <= 12)
+            {
+                string yr = mYearMonth.Groups[1].Value;
+                result = ForLang(lang, $"{EnMonths[ymMon - 1]} {yr}", $"{yr}年{ymMon}月", $"{yr}年{ymMon}月");
+                return true;
+            }
         }
-        var mYearMonth = Regex.Match(s, @"^(\d{4})年(\d{1,2})月$");
-        if (mYearMonth.Success
-            && int.TryParse(mYearMonth.Groups[2].Value, out int ymMon) && ymMon is >= 1 and <= 12)
+        if (startsDigit && s.EndsWith("分钟", StringComparison.Ordinal))
         {
-            string yr = mYearMonth.Groups[1].Value;
-            result = ForLang(lang, $"{EnMonths[ymMon - 1]} {yr}", $"{yr}年{ymMon}月", $"{yr}年{ymMon}月");
-            return true;
+            var mMinPreset = DynamicRegexes.MinPreset.Match(s);
+            if (mMinPreset.Success)
+            {
+                string n = mMinPreset.Groups[1].Value;
+                result = ForLang(lang, $"{n} min", $"{n} 分", $"{n} 分鐘");
+                return true;
+            }
         }
-        var mMinPreset = Regex.Match(s, @"^(\d+)\s*分钟$");
-        if (mMinPreset.Success)
+        if ((c0 == 'L' || c0 == '左') && s.Contains('·'))
         {
-            string n = mMinPreset.Groups[1].Value;
-            result = ForLang(lang, $"{n} min", $"{n} 分", $"{n} 分鐘");
-            return true;
-        }
-        var mAirPods = Regex.Match(s, @"^(?:L|左)\s*(\d+%⚡?)\s*·\s*(?:R|右)\s*(\d+%⚡?)(?:\s*·\s*盒\s*(\d+%⚡?))?$");
-        if (mAirPods.Success)
-        {
-            string l = mAirPods.Groups[1].Value;
-            string r = mAirPods.Groups[2].Value;
-            string c = mAirPods.Groups[3].Success ? mAirPods.Groups[3].Value : "";
-            string en = c.Length > 0 ? $"L {l} · R {r} · Case {c}" : $"L {l} · R {r}";
-            string ja = c.Length > 0 ? $"左 {l} · 右 {r} · ケース {c}" : $"左 {l} · 右 {r}";
-            string tw = c.Length > 0 ? $"左 {l} · 右 {r} · 盒 {c}" : $"左 {l} · 右 {r}";
-            result = ForLang(lang, en, ja, tw);
-            return true;
+            var mAirPods = DynamicRegexes.AirPods.Match(s);
+            if (mAirPods.Success)
+            {
+                string l = mAirPods.Groups[1].Value;
+                string r = mAirPods.Groups[2].Value;
+                string c = mAirPods.Groups[3].Success ? mAirPods.Groups[3].Value : "";
+                string en = c.Length > 0 ? $"L {l} · R {r} · Case {c}" : $"L {l} · R {r}";
+                string ja = c.Length > 0 ? $"左 {l} · 右 {r} · ケース {c}" : $"左 {l} · 右 {r}";
+                string tw = c.Length > 0 ? $"左 {l} · 右 {r} · 盒 {c}" : $"左 {l} · 右 {r}";
+                result = ForLang(lang, en, ja, tw);
+                return true;
+            }
         }
 
         return false;

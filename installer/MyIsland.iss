@@ -9,7 +9,7 @@
 ; ─────────────────────────────────────────────────────────────────
 
 #define MyAppName "BrimPod"
-#define MyAppVersion "1.6.6"
+#define MyAppVersion "1.6.7"
 #define MyAppPublisher "BrimPod"
 #define MyAppExeName "BrimPod.exe"
 
@@ -82,10 +82,10 @@ Name: "adminautostart"; Description: "{cm:AdminAutoStart}"; Check: IsAdminInstal
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
 
 [Run]
-Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /setowner ""*S-1-5-32-544"" /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
-Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"" /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
-Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /setowner ""*S-1-5-32-544"" /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
-Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /reset /T /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /setowner ""*S-1-5-32-544"" /L /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""*S-1-5-32-545:(OI)(CI)RX"" /L /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /setowner ""*S-1-5-32-544"" /T /L /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
+Filename: "{sys}\icacls.exe"; Parameters: """{app}\*"" /reset /T /L /C /Q"; Flags: runhidden waituntilterminated; Check: ShouldHardenAppDir
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-admin-autostart"; Flags: runhidden runascurrentuser waituntilterminated; Tasks: adminautostart
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runascurrentuser; Check: IsAdminInstallMode and WizardIsTaskSelected('adminautostart')
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNowUser}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: (not IsAdminInstallMode) or (not WizardIsTaskSelected('adminautostart'))
@@ -142,44 +142,57 @@ end;
 
 function ShouldHardenAppDir(): Boolean;
 var
-  AppDir, Leaf, Pf, Pf32: String;
+  AppDir, Pf, Pf32: String;
 begin
   Result := False;
   if not IsAdminInstallMode then Exit;
+  if not IsSafeRealDirectory(ExpandConstant('{app}')) then Exit;
   AppDir := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
   Pf := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf}')));
   Pf32 := LowerCase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf32}')));
-  Leaf := LowerCase(ExtractFileName(AppDir));
-  { Only harden dedicated BrimPod/MyIsland folders or subfolders of Program Files }
-  if (Leaf = 'brimpod') or (Leaf = 'myisland') then
-  begin
-    Result := True;
-    Exit;
-  end;
+  { Only harden real directories strictly under Program Files }
   if ((Pf <> '') and (Pos(Pf + '\', AppDir) = 1)) or ((Pf32 <> '') and (Pos(Pf32 + '\', AppDir) = 1)) then
     Result := True;
 end;
 
 procedure CleanupLegacyDir(const OldDir: String; const AllowExecUninstaller: Boolean);
 var
-  OldUnins: String;
+  SafeDir, EscapedDir, OldUnins, PsCmd: String;
   ResultCode: Integer;
 begin
-  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), RemoveBackslashUnlessRoot(OldDir)) <> 0 then
+  SafeDir := RemoveBackslashUnlessRoot(OldDir);
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), SafeDir) <> 0 then
   begin
-    if not IsSafeRealDirectory(OldDir) then Exit;
     if AllowExecUninstaller then
     begin
-      OldUnins := OldDir + '\unins000.exe';
+      if not IsSafeRealDirectory(SafeDir) then Exit;
+      OldUnins := SafeDir + '\unins000.exe';
       if FileExists(OldUnins) then
-        Exec(OldUnins, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', OldDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        Exec(OldUnins, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', SafeDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end
     else
     begin
-      { Never run binaries or elevated DelTree on user-writable %LOCALAPPDATA%: drop back to the original user token }
-      if Pos('"', OldDir) = 0 then
-        ExecAsOriginalUser(ExpandConstant('{sys}\cmd.exe'), '/d /c rmdir /s /q "' + OldDir + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B1E6C4A-52D8-4E7F-9A63-C5E09FB4D210}_is1');
+      { Never run binaries, cmd.exe, or elevated DelTree on user-writable %LOCALAPPDATA%, and never touch admin HKCU on Over-the-Shoulder UAC }
+      if IsSafeRealDirectory(SafeDir) and (Pos('"', SafeDir) = 0) and (Pos(#10, SafeDir) = 0) and (Pos(#13, SafeDir) = 0) then
+      begin
+        EscapedDir := SafeDir;
+        StringChangeEx(EscapedDir, '''', '''''', True);
+        PsCmd := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+          'function Remove-SafeTree([string]$d) { ' +
+          '$it = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue; ' +
+          'if (-not $it -or -not $it.PSIsContainer -or (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { return }; ' +
+          'Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue | ForEach-Object { ' +
+          'if (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }; ' +
+          'if ($_.PSIsContainer) { Remove-SafeTree $_.FullName } else { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } ' +
+          '}; ' +
+          '$it2 = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue; ' +
+          'if ($it2 -and $it2.PSIsContainer -and (($it2.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and ((Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0)) { ' +
+          'Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue ' +
+          '} ' +
+          '}; Remove-SafeTree ''' + EscapedDir + '''"';
+        ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      end;
+      ExecAsOriginalUser(ExpandConstant('{sys}\reg.exe'), 'delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B1E6C4A-52D8-4E7F-9A63-C5E09FB4D210}_is1" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;
   end;
 end;

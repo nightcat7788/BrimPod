@@ -34,6 +34,7 @@ public partial class App : Application
     // 唤起信号早于岛体窗口建成时先记在这里，窗口一出现就补上（否则这次唤起会丢）
     private bool _relaunchPending;
     private string? _pendingUpdateScript;
+    private string? _pendingUpdateScriptSha256;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -306,7 +307,7 @@ public partial class App : Application
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
                 {
-                    Arguments = $"--restart-pid {Environment.ProcessId} {RenderRecoveredFlag}",
+                    Arguments = $"{RestartFlag} {Environment.ProcessId} {RenderRecoveredFlag}",
                     UseShellExecute = false,
                 });
             }
@@ -386,9 +387,9 @@ public partial class App : Application
         var cycleItem = new System.Windows.Controls.MenuItem { Header = "自动轮换（小形象 ⇄ 信息胶囊）" };
         cycleItem.Click += (_, _) =>
         {
-            bool effective = _settings.PetAutoCycle && !_settings.PetHoverOnly;
+            bool effective = _settings.AutoCycleViews && !_settings.PetHoverOnly;
             bool next = !effective;
-            _settings.PetAutoCycle = next;
+            _settings.AutoCycleViews = next;
             if (next) _settings.PetHoverOnly = false;
             _settings.RequestSave();
             _island?.SetPetAutoCycle(next);
@@ -486,7 +487,7 @@ public partial class App : Application
             string cur = _island?.CurrentCompactView ?? _settings.CompactView;
             foreach (var (id, item) in viewEntries)
                 item.IsChecked = cur == id;
-            cycleItem.IsChecked = _settings.PetAutoCycle && !_settings.PetHoverOnly;
+            cycleItem.IsChecked = _settings.AutoCycleViews && !_settings.PetHoverOnly;
             notchItem.IsChecked = _settings.DecorNotch;
             lettersItem.IsChecked = _settings.DecorLetters;
             heroItem.IsChecked = _settings.ComboNumericHero;
@@ -561,7 +562,15 @@ public partial class App : Application
             NotificationError = () => _island?.NotificationError,
             ScheduleUpdate = (scriptPath, restartNow) =>
             {
-                _pendingUpdateScript = scriptPath;
+                string? staged = Services.StartupService.StageUpdateScriptForAdmin(scriptPath, out string? stageErr);
+                string? sha = staged is null ? null : Services.StartupService.ComputeFileSha256(staged);
+                if (string.IsNullOrEmpty(staged) || string.IsNullOrEmpty(sha))
+                {
+                    WriteLog($"[{DateTime.Now}] [更新拒绝] 更新脚本校验或加固失败：{stageErr ?? "SHA-256 不可用"}\n");
+                    return;
+                }
+                _pendingUpdateScript = staged;
+                _pendingUpdateScriptSha256 = sha;
                 if (restartNow)
                 {
                     Shutdown();
@@ -742,7 +751,8 @@ public partial class App : Application
         {
             for (int i = 0; i < args.Length; i++)
             {
-                if (!args[i].Equals(RestartFlag, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!args[i].Equals(RestartFlag, StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--restart-pid", StringComparison.OrdinalIgnoreCase)) continue;
                 if (i + 1 < args.Length && int.TryParse(args[i + 1], out int pid) && pid > 0) return pid;
                 return 0;
             }
@@ -950,17 +960,31 @@ public partial class App : Application
         _tray?.Dispose();
         _settings?.Save();
         _settings?.Dispose();
-        if (!string.IsNullOrEmpty(_pendingUpdateScript) && File.Exists(_pendingUpdateScript))
+        if (!string.IsNullOrEmpty(_pendingUpdateScript) && !string.IsNullOrEmpty(_pendingUpdateScriptSha256) && File.Exists(_pendingUpdateScript))
         {
             try
             {
-                string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                using var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(powershell)
+                bool reparse = (File.GetAttributes(_pendingUpdateScript) & FileAttributes.ReparsePoint) != 0;
+                string? dir = Path.GetDirectoryName(_pendingUpdateScript);
+                bool aclOk = !IsElevated()
+                    || (!string.IsNullOrEmpty(dir)
+                        && Services.StartupService.HasAdminOnlyWriteAcl(dir)
+                        && Services.StartupService.HasAdminOnlyWriteFileAcl(_pendingUpdateScript));
+                string? actualSha = reparse ? null : Services.StartupService.ComputeFileSha256(_pendingUpdateScript);
+                if (!reparse && aclOk && string.Equals(actualSha, _pendingUpdateScriptSha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _pendingUpdateScript },
-                });
+                    string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                    using var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(powershell)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _pendingUpdateScript },
+                    });
+                }
+                else
+                {
+                    WriteLog($"[{DateTime.Now}] [更新中止] 退出前更新脚本安全复核未通过（reparse={reparse}, aclOk={aclOk}）。\n");
+                }
             }
             catch (Exception ex) { LogException(ex); }
         }

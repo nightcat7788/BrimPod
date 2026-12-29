@@ -14,7 +14,7 @@ namespace Island.Avalonia;
 /// </summary>
 public sealed class ClipDetailWindow : Window
 {
-    public ClipDetailWindow(ClipItem item, Palette? palette = null)
+    public ClipDetailWindow(SharedClipItem item, Palette? palette = null)
     {
         var pal = palette ?? Palette.Dark;
         Title = I18n.T("剪贴板详情");
@@ -48,16 +48,16 @@ public sealed class ClipDetailWindow : Window
         }
         Meta(I18n.T("类型"), I18n.T(KindLabel(item.Kind)));
         Meta(I18n.T("复制时间"), item.At.ToString("yyyy-MM-dd HH:mm:ss"));
-        if (item.Kind == ClipKind.Text || item.Kind == ClipKind.Code)
+        if (item.Kind == SharedClipKind.Text || item.Kind == SharedClipKind.Code)
         {
             Meta(I18n.T("行数"), item.Lines.ToString());
             Meta(I18n.T("字符数"), item.Text.Length.ToString());
         }
-        else if (item.Kind == ClipKind.Image && item.Image is { } img)
+        else if (item.Kind == SharedClipKind.Image && item.Image is { } img)
         {
             Meta(I18n.T("大小"), $"{img.Length / 1024} KB");
         }
-        else if (item.Kind == ClipKind.Link)
+        else if (item.Kind == SharedClipKind.Link)
         {
             Meta(I18n.T("链接"), item.Text);
         }
@@ -66,7 +66,7 @@ public sealed class ClipDetailWindow : Window
         // ---- 正文：等宽字体、保留原始换行与缩进 ----
         var body = new TextBox
         {
-            Text = item.Kind == ClipKind.Image && item.Image is { } png2
+            Text = item.Kind == SharedClipKind.Image && item.Image is { } png2
                 ? $"{I18n.T("图片")} · {png2.Length / 1024} KB"
                 : item.Text,
             IsReadOnly = true,
@@ -102,12 +102,12 @@ public sealed class ClipDetailWindow : Window
         };
     }
 
-    private static string KindLabel(ClipKind k) => k switch
+    private static string KindLabel(SharedClipKind k) => k switch
     {
-        ClipKind.Link => "链接",
-        ClipKind.Code => "代码",
-        ClipKind.Color => "颜色",
-        ClipKind.Image => "图片",
+        SharedClipKind.Link => "链接",
+        SharedClipKind.Code => "代码",
+        SharedClipKind.Color => "颜色",
+        SharedClipKind.Image => "图片",
         _ => "文字",
     };
 }

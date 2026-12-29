@@ -1,11 +1,12 @@
 using Avalonia;
 using Avalonia.Media;
 using Island.App.Animation;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
 /// <summary>
-/// 发光双眼小形象（Avalonia 版，与 Windows 版 PetFace 同源）：
+/// 发光双眼小形象（Avalonia 版，与 Windows 版 PetFace 共用 <see cref="PetFaceCoreState"/> 与 <see cref="PetFacePalette"/>）：
 /// 弹簧驱动视线/眼睑/挤压回弹/表情；8 种款式；
 /// 情境：高温流汗、磁盘打满晕眩、深夜困倦 Zzz；点击连环反应。
 /// </summary>
@@ -23,6 +24,9 @@ public sealed class PetFaceAv
     private static readonly StreamGeometry _unitDrop = CreateUnitDrop();
     private static readonly StreamGeometry _unitBowWing = CreateUnitBowWing();
     private static readonly StreamGeometry _unitNote = CreateUnitNote();
+    private static readonly StreamGeometry _unitCatEar = CreateUnitTriangle();
+    private static readonly StreamGeometry _unitSquintChevron = CreateUnitChevron();
+    private static readonly StreamGeometry[] _unitGhostBodies = CreateUnitGhostBodies(16);
     private static global::Avalonia.Media.Immutable.ImmutableRadialGradientBrush GlowBrush(Color glow)
     {
         // alpha 按 8 级量化避免渐变透明度动画撑爆缓存
@@ -44,37 +48,10 @@ public sealed class PetFaceAv
         return _glowBrushes[k] = b;
     }
 
-    private static readonly string[] Moods = { "happy", "wink", "love", "star", "shy", "pout", "squint", "laugh" };
     private static readonly int[] TwoSides = { -1, 1 };
     private static readonly int[] OneSide = { 0 };
 
-    private readonly Spring _ex = new(0, 140, 0.8, 0.01);
-    private readonly Spring _ey = new(0, 140, 0.8, 0.01);
-    private readonly Spring _lh = new(0, 160, 0.75, 0.003);
-    private readonly Spring _rh = new(0, 160, 0.75, 0.003);
-    private readonly Spring _tired = new(0, 60, 1.0, 0.003);
-    private readonly Spring _wide = new(0, 220, 0.45, 0.003);
-    private readonly Spring _morph = new(0, 200, 0.7, 0.003);
-    private readonly Spring _blush = new(0, 120, 0.9, 0.003);
-    private readonly Spring _squash = new(0, 260, 0.45, 0.003);
-    // 所有弹簧一次性建数组，Step 时不再每帧 new[]
-    private readonly Spring[] _springs;
-    public PetFaceAv() { _springs = new[] { _ex, _ey, _lh, _rh, _tired, _wide, _morph, _blush, _squash }; }
-
-    private string _mood = "default";
-    private string _lastMood = "";
-    private bool _near;
-    private double _lastAttention = Now;
-    private double _surpriseUntil = 0;
-    private string _reactMood = "surprise";
-    private double _blinkAt = Now + 2.5;
-    private bool _doubleBlink;
-    private double _nextIdleGlance = Now + 2.2;
-    private double _idleGlanceUntil;
-    private double _idleLookX, _idleLookY;
-    private double _nextIdleWink = Now + Random.Shared.NextDouble() * 10 + 5;
-    private double _idleWinkUntil;
-    private double _t = Now;
+    private readonly PetFaceCoreState _core = new();
 
     public double Spread { get; set; }
     public string Style { get; set; } = "classic";
@@ -83,362 +60,56 @@ public sealed class PetFaceAv
     /// <summary>宿主主题强调色（用于 accent 配色与光晕融合）。</summary>
     public Color AccentColor { get; set; } = Color.FromRgb(0x0A, 0x84, 0xFF);
 
-    /// <summary>可选的小形象配色主题（与 Windows 版 SettingsWindow 100% 对齐）。</summary>
-    public static readonly (string Id, string Label)[] ColorThemes =
-    {
-        ("vivid", "多彩默认（款式专属）"),
-        ("accent", "跟随主题色"),
-        ("sakura", "樱花粉"),
-        ("ice", "冰晶蓝"),
-        ("mint", "薄荷绿"),
-        ("amber", "琥珀金"),
-        ("violet", "霓虹紫"),
-        ("coral", "珊瑚橙"),
-        ("white", "极简纯白"),
-    };
+    /// <summary>可选的小形象配色主题（指向共享 <see cref="PetUiCatalog.ColorThemes"/>）。</summary>
+    public static readonly (string Id, string Label)[] ColorThemes = PetUiCatalog.ColorThemes;
 
-    /// <summary>
-    /// 可选的小形象款式（id / 中文名）。菜单、设置项与文档共用这一份，
-    /// 避免三处各写一遍走偏。
-    /// </summary>
-    public static readonly (string Id, string Label)[] Styles =
-    {
-        ("classic", "经典双眼"),
-        ("mono", "独眼"),
-        ("cat", "猫咪"),
-        ("robot", "机器人"),
-        ("pixel", "像素"),
-        ("alien", "外星人"),
-        ("ghost", "幽灵"),
-        ("frog", "青蛙"),
-    };
+    /// <summary>可选的小形象款式（指向共享 <see cref="PetUiCatalog.Styles"/>）。</summary>
+    public static readonly (string Id, string Label)[] Styles = PetUiCatalog.Styles;
 
     // 情境（宿主每秒注入）
     public double? CpuTemp { get; set; }
     public double DiskActive { get; set; }
     /// <summary>宠物伙伴引擎驱动的当前心情（非空且非 default 时优先展示；null 时回退到既有悬停/情境逻辑）。</summary>
-    public string? CompanionMood { get; set; }
+    public string? CompanionMood { get => _core.CompanionMood; set => _core.CompanionMood = value; }
     /// <summary>当前生效的纯矢量小配饰 ID（none / sprout / bow / headphones / sunglasses / crown / halo）。</summary>
     public string EffectiveAccessory { get; set; } = "none";
     /// <summary>悬停轻抚呼噜强度 [0..1]。</summary>
-    public double PurrIntensity { get; set; }
+    public double PurrIntensity { get => _core.PurrIntensity; set => _core.PurrIntensity = value; }
     /// <summary>倒计时完成庆祝强度 [0..1]。</summary>
-    public double CelebrateIntensity { get; set; }
+    public double CelebrateIntensity { get => _core.CelebrateIntensity; set => _core.CelebrateIntensity = value; }
     /// <summary>剪贴板/输入法好奇探头强度 [0..1]。</summary>
-    public double PeekIntensity { get; set; }
+    public double PeekIntensity { get => _core.PeekIntensity; set => _core.PeekIntensity = value; }
     /// <summary>眼睑遮罩色 = 本体表面色（宿主每帧注入，跟随主题）。</summary>
     public Color SurfaceColor { get; set; } = Color.FromRgb(16, 18, 24);
     /// <summary>纯透明桌面悬浮模式：禁用不透明表面色眼睑遮罩块，改用真实裁剪/发光弯月笑眼并叠加柔和深色背光晕。</summary>
     public bool TransparentBackdrop { get; set; }
 
-    private static double Now => Environment.TickCount64 / 1000.0;
-
-    private Point _lastLook = new(double.NaN, double.NaN);
-
     /// <summary>
     /// 当前是否处于高频交互/眨眼/扫视/弹簧运动中；完全静止慢呼吸时宿主可降至 10fps 省电。
-    /// 视线跟随只在指针真的在移动时才算活跃，避免鼠标静止在屏幕中央时常驻 30fps。
     /// </summary>
     public bool IsActiveAnimation(Point look, bool near)
-    {
-        double now = Now;
-        bool lookMoved = Math.Abs(look.X - _lastLook.X) > 0.5 || Math.Abs(look.Y - _lastLook.Y) > 0.5;
-        _lastLook = look;
-        bool tracking = lookMoved && Math.Abs(look.X) <= 420;
-        if (near || tracking || now < _surpriseUntil || now < _idleGlanceUntil || now < _idleWinkUntil)
-            return true;
-        if (PurrIntensity > 0.01 || CelebrateIntensity > 0.01 || PeekIntensity > 0.01)
-            return true;
-        string mood = CurrentMood(now, near);
-        if (mood is "purr" or "music" or "celebrate" or "charging" or "peek" or "hot" or "dizzy"
-            or "laugh" or "love" or "star" or "surprise")
-            return true;
-        if (string.IsNullOrEmpty(CompanionMood) && (CpuTemp is >= 85 || DiskActive >= 95))
-            return true;
-        double dur = 0.16 + 0.18 * Easing.Clamp(_tired.Value, 0, 1);
-        if (now >= _blinkAt - 0.06 && now < _blinkAt + dur + 0.06)
-            return true;
-        foreach (var sp in _springs)
-            if (!sp.AtRest) return true;
-        return false;
-    }
+        => _core.IsActiveAnimation(look.X, look.Y, near, CpuTemp, DiskActive, isWinTightTracking: false);
 
-    public void React(string kind = "surprise")
-    {
-        double now = Now;
-        _lastAttention = now;
-        switch (kind)
-        {
-            case "surprise":
-                _reactMood = now < _surpriseUntil
-                    ? _reactMood switch { "surprise" => "laugh", "laugh" => "love", "love" => "star", _ => "surprise" }
-                    : "surprise";
-                _surpriseUntil = now + 1.4;
-                _wide.Kick(9);
-                _squash.Kick(-7.5);
-                break;
-            case "purr":
-                _squash.Kick(-4.8);
-                break;
-            case "feed":
-                _wide.Kick(5.5);
-                _squash.Kick(-6.5);
-                break;
-            case "play":
-                _wide.Kick(8.0);
-                _squash.Kick(-7.0);
-                break;
-            case "peek":
-                _wide.Kick(4.2);
-                _squash.Kick(-3.0);
-                break;
-        }
-    }
+    public void React(string kind = "surprise") => _core.React(kind);
 
-    private void PickMood()
-    {
-        int idx = Random.Shared.Next(Moods.Length - 1);
-        string pick = Moods[idx];
-        if (pick == _lastMood) pick = Moods[^1];
-        _mood = pick;
-        _lastMood = pick;
-    }
-
-    private string CurrentMood(double now, bool near)
-    {
-        if (!string.IsNullOrEmpty(CompanionMood))
-        {
-            if (CompanionMood != "default") return CompanionMood;
-            if (now < _surpriseUntil) return _reactMood;
-            if (near) return _mood;
-            if (now < _idleWinkUntil) return "wink";
-            return "default";
-        }
-        if (now < _surpriseUntil) return _reactMood;
-        if (near) return _mood;
-        if (CpuTemp is >= 85) return "hot";
-        if (DiskActive >= 95) return "dizzy";
-        if ((DateTime.Now.Hour >= 23 || DateTime.Now.Hour < 6) && now - _lastAttention > 30) return "sleepy";
-        if (now < _idleWinkUntil) return "wink";
-        return "default";
-    }
-
-    private double Step(Point look, bool near)
-    {
-        double now = Now;
-        double dt = Math.Clamp(now - _t, 0.001, 0.05);
-        _t = now;
-        if (near && !_near)
-        {
-            PickMood();
-            _squash.Kick(-4.2);
-        }
-        else if (!near && _near) _mood = "default";
-        _near = near;
-        if (near) _lastAttention = now;
-
-        // 安静时偶尔做一次短促扫视，然后自然回到正前方，避免一直机械地左右摆动。
-        if (!near && now >= _nextIdleGlance)
-        {
-            _idleLookX = Random.Shared.NextDouble() * 1.2 - 0.6;
-            _idleLookY = Random.Shared.NextDouble() * 0.56 - 0.28;
-            _idleGlanceUntil = now + 0.22 + Random.Shared.NextDouble() * 0.28;
-            _nextIdleGlance = now + 3.0 + Random.Shared.NextDouble() * 4.0;
-        }
-        if (!near && now >= _nextIdleWink)
-        {
-            _idleWinkUntil = now + 0.42;
-            _nextIdleWink = now + 11.0 + Random.Shared.NextDouble() * 15.0;
-        }
-
-        string m = CurrentMood(now, near);
-
-        double tx, ty;
-        if (!near && Math.Abs(look.X) > 420)
-        {
-            // 扫视期间保持落点，结束后回正；静止时不再往 _ex/_ey 弹簧持续喂正弦波，
-            // 让弹簧真正落定（AtRest=true），使待机小形象顺畅降到 10fps 省电。
-            bool glancing = now < _idleGlanceUntil;
-            tx = glancing ? _idleLookX : 0;
-            ty = glancing ? _idleLookY : 0;
-        }
-        else { tx = Easing.Clamp(look.X / 90, -1, 1); ty = Easing.Clamp(look.Y / 60, -1, 1); }
-        if (m == "shy") { tx = tx * 0.3 + 0.5; ty = 0.75; }
-
-        _ex.To(tx); _ey.To(ty);
-        _lh.To(m switch
-        {
-            "purr" or "happy" or "laugh" => 1.0,
-            "celebrate" => 0.9,
-            "charging" => 0.65,
-            "music" => 0.55,
-            "shy" => 0.55,
-            _ => 0,
-        });
-        _rh.To(m switch
-        {
-            "purr" or "happy" or "laugh" or "wink" => 1.0,
-            "celebrate" => 0.9,
-            "charging" => 0.65,
-            "music" => 0.55,
-            "shy" => 0.55,
-            _ => 0,
-        });
-        _tired.To(m switch
-        {
-            "sleepy" => 0.72,
-            "low_battery" => 0.65,
-            "default" when now - _lastAttention > 60 => 0.55,
-            _ => 0,
-        });
-        _wide.To(m switch
-        {
-            "surprise" => 0.35,
-            "star" => 0.3,
-            "peek" => 0.28,
-            "celebrate" => 0.24,
-            "focus" => 0.08,
-            _ => 0,
-        });
-        _morph.To(m is "love" or "squint" or "pout" ? 1 : 0);
-        _blush.To(m switch
-        {
-            "shy" => 1,
-            "purr" => 0.95,
-            "love" => 0.8,
-            "celebrate" => 0.7,
-            "laugh" => 0.6,
-            "happy" or "wink" => 0.5,
-            "charging" => 0.45,
-            "music" => 0.35,
-            _ => 0,
-        });
-        _squash.To(0);
-        foreach (var sp in _springs) sp.Step(dt);
-
-        double dur = 0.16 + 0.18 * _tired.Value;
-        bool canBlink = m is "default" or "pout" or "shy" or "star" or "focus" or "music" or "peek" or "low_battery";
-        if (now >= _blinkAt + dur)
-        {
-            if (!_doubleBlink && canBlink && Random.Shared.NextDouble() < 0.22)
-            {
-                _doubleBlink = true;
-                _blinkAt = now + 0.14;
-            }
-            else
-            {
-                _doubleBlink = false;
-                double gap = 2.4 + (Math.Sin(now * 12.9898) * 0.5 + 0.5) * 3.2;
-                _blinkAt = now + gap * (_tired.Value > 0.3 ? 1.6 : 1.0);
-            }
-        }
-        if (canBlink && _blinkAt <= now && now < _blinkAt + dur)
-            return Math.Sin((now - _blinkAt) / dur * Math.PI);
-        return 0;
-    }
-
-    /// <summary>按当前配色主题与款式解析一套协调的彩色方案（自动适配深浅底面对比度，与 Windows v1.3.3 对齐）。</summary>
+    /// <summary>按当前配色主题与款式委托共享 <see cref="PetFacePalette.Resolve"/> 解析协调色板。</summary>
     private (Color Eye, Color Glow, Color Accent, Color Secondary, Color Cheek) ResolveColors(double alpha)
     {
-        static Color A(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
-        byte aFull = (byte)(255 * alpha);
-        bool lightBg = !TransparentBackdrop
-            && (0.299 * SurfaceColor.R + 0.587 * SurfaceColor.G + 0.114 * SurfaceColor.B) > 145;
-        byte aGlow = (byte)((lightBg ? 58 : 105) * alpha);
-        var defaultCheek = A(aFull, 255, (byte)(lightBg ? 96 : 114), (byte)(lightBg ? 142 : 158));
-
-        if (lightBg)
-        {
-            if (ColorTheme == "white")
-                return (A(aFull, 38, 48, 72), A(aGlow, 90, 128, 195),
-                        A(aFull, 56, 72, 108), A(aFull, 110, 134, 182), defaultCheek);
-
-            if (ColorTheme == "accent")
-            {
-                var ac = AccentColor;
-                var deep = Color.FromArgb(aFull, (byte)(ac.R * 0.78), (byte)(ac.G * 0.78), (byte)(ac.B * 0.78));
-                return (deep, A(aGlow, ac.R, ac.G, ac.B), A(aFull, ac.R, ac.G, ac.B), deep, defaultCheek);
-            }
-
-            if (ColorTheme != "vivid")
-            {
-                return ColorTheme switch
-                {
-                    "sakura" => (A(aFull, 214, 48, 118), A(aGlow, 245, 98, 158), A(aFull, 232, 74, 140), A(aFull, 196, 36, 104), A(aFull, 242, 86, 138)),
-                    "ice"    => (A(aFull, 12, 128, 204), A(aGlow, 52, 168, 240), A(aFull, 24, 148, 224), A(aFull, 64, 174, 236), defaultCheek),
-                    "mint"   => (A(aFull, 14, 146, 94),  A(aGlow, 42, 192, 132), A(aFull, 24, 168, 108), A(aFull, 56, 192, 136), defaultCheek),
-                    "amber"  => (A(aFull, 196, 108, 12), A(aGlow, 240, 162, 42), A(aFull, 220, 132, 24), A(aFull, 228, 78, 126), defaultCheek),
-                    "violet" => (A(aFull, 118, 62, 222), A(aGlow, 158, 102, 245), A(aFull, 136, 82, 236), A(aFull, 218, 84, 166), defaultCheek),
-                    "coral"  => (A(aFull, 216, 72, 46),  A(aGlow, 245, 116, 84), A(aFull, 232, 92, 62),  A(aFull, 236, 148, 56), defaultCheek),
-                    _        => (A(aFull, 38, 48, 72),   A(aGlow, 80, 140, 220), A(aFull, 52, 126, 218), A(aFull, 228, 86, 136), defaultCheek),
-                };
-            }
-
-            return Style switch
-            {
-                "cat"   => (A(aFull, 62, 44, 34),    A(aGlow, 236, 152, 48), A(aFull, 224, 134, 24), A(aFull, 234, 78, 140), A(aFull, 246, 98, 146)),
-                "robot" => (A(aFull, 10, 140, 196),  A(aGlow, 36, 174, 235), A(aFull, 18, 168, 108), A(aFull, 24, 118, 212), defaultCheek),
-                "alien" => (A(aFull, 20, 158, 84),   A(aGlow, 48, 196, 112), A(aFull, 84, 184, 24),  A(aFull, 22, 156, 208), defaultCheek),
-                "frog"  => (A(aFull, 255, 255, 255), A(aGlow, 52, 184, 86),  A(aFull, 34, 168, 72),  A(aFull, 24, 142, 58),  A(aFull, 244, 98, 132)),
-                "ghost" => (A(aFull, 136, 94, 232),  A(aGlow, 156, 114, 245), A(aFull, 120, 78, 222), A(aFull, 236, 92, 158), A(aFull, 248, 112, 166)),
-                "pixel" => (A(aFull, 10, 142, 198),  A(aGlow, 138, 88, 235), A(aFull, 132, 76, 224), A(aFull, 228, 86, 132), defaultCheek),
-                "mono"  => (A(aFull, 14, 136, 208),  A(aGlow, 54, 164, 238), A(aFull, 28, 148, 222), A(aFull, 92, 184, 238), defaultCheek),
-                _       => (A(aFull, 38, 48, 72),    A(aGlow, 72, 142, 232), A(aFull, 44, 132, 228), A(aFull, 236, 96, 148), defaultCheek),
-            };
-        }
-
-        if (ColorTheme == "white")
-            return (A(aFull, 240, 244, 255), A((byte)(90 * alpha), 120, 180, 255),
-                    A(aFull, 240, 244, 255), A(aFull, 180, 210, 255), defaultCheek);
-
-        if (ColorTheme == "accent")
-        {
-            var ac = AccentColor;
-            var bright = Color.FromArgb(aFull,
-                (byte)Math.Min(255, ac.R + (255 - ac.R) * 0.45),
-                (byte)Math.Min(255, ac.G + (255 - ac.G) * 0.45),
-                (byte)Math.Min(255, ac.B + (255 - ac.B) * 0.45));
-            return (bright, A(aGlow, ac.R, ac.G, ac.B), A(aFull, ac.R, ac.G, ac.B), bright, defaultCheek);
-        }
-
-        if (ColorTheme != "vivid")
-        {
-            return ColorTheme switch
-            {
-                "sakura" => (A(aFull, 255, 222, 236), A(aGlow, 255, 110, 170), A(aFull, 255, 128, 182), A(aFull, 255, 182, 212), A(aFull, 255, 102, 152)),
-                "ice"    => (A(aFull, 165, 232, 255), A(aGlow, 60, 180, 255),  A(aFull, 86, 212, 255),  A(aFull, 195, 242, 255), A(aFull, 255, 130, 175)),
-                "mint"   => (A(aFull, 156, 250, 206), A(aGlow, 52, 224, 148),  A(aFull, 82, 240, 164),  A(aFull, 190, 255, 224), A(aFull, 255, 140, 165)),
-                "amber"  => (A(aFull, 255, 232, 164), A(aGlow, 255, 182, 56),  A(aFull, 255, 194, 78),  A(aFull, 255, 140, 178), A(aFull, 255, 128, 138)),
-                "violet" => (A(aFull, 220, 196, 255), A(aGlow, 172, 114, 255), A(aFull, 188, 138, 255), A(aFull, 255, 150, 212), A(aFull, 255, 120, 185)),
-                "coral"  => (A(aFull, 255, 208, 188), A(aGlow, 255, 126, 92),  A(aFull, 255, 142, 104), A(aFull, 255, 198, 128), A(aFull, 255, 112, 136)),
-                _        => (A(aFull, 240, 244, 255), A(aGlow, 120, 180, 255), A(aFull, 120, 195, 255), A(aFull, 255, 135, 175), defaultCheek),
-            };
-        }
-
-        return Style switch
-        {
-            "cat"   => (A(aFull, 255, 243, 218), A(aGlow, 255, 178, 82),  A(aFull, 255, 188, 92),  A(aFull, 255, 132, 182), A(aFull, 255, 126, 168)),
-            "robot" => (A(aFull, 102, 224, 255), A(aGlow, 48, 188, 255),  A(aFull, 82, 245, 176),  A(aFull, 74, 168, 255),  A(aFull, 255, 130, 168)),
-            "alien" => (A(aFull, 122, 245, 174), A(aGlow, 56, 224, 132),  A(aFull, 154, 255, 112), A(aFull, 110, 230, 255), A(aFull, 255, 138, 166)),
-            "frog"  => (A(aFull, 246, 252, 246), A(aGlow, 72, 218, 108),  A(aFull, 84, 224, 114),  A(aFull, 60, 194, 92),   A(aFull, 255, 132, 158)),
-            "ghost" => (A(aFull, 222, 206, 255), A(aGlow, 168, 126, 255), A(aFull, 198, 164, 255), A(aFull, 255, 146, 196), A(aFull, 255, 132, 182)),
-            "pixel" => (A(aFull, 108, 232, 255), A(aGlow, 156, 112, 255), A(aFull, 188, 142, 255), A(aFull, 255, 142, 168), A(aFull, 255, 124, 168)),
-            "mono"  => (A(aFull, 154, 232, 255), A(aGlow, 68, 176, 255),  A(aFull, 92, 196, 255),  A(aFull, 180, 240, 255), A(aFull, 255, 130, 170)),
-            _       => (A(aFull, 240, 244, 255), A(aGlow, 120, 180, 255), A(aFull, 120, 195, 255), A(aFull, 255, 135, 175), defaultCheek),
-        };
+        var c = PetFacePalette.Resolve(Style, ColorTheme, RenderKit.ToRgba(SurfaceColor), RenderKit.ToRgba(AccentColor), alpha, TransparentBackdrop);
+        return (RenderKit.ToAv(c.Eye), RenderKit.ToAv(c.Glow), RenderKit.ToAv(c.Accent), RenderKit.ToAv(c.Secondary), RenderKit.ToAv(c.Cheek));
     }
 
     public void Draw(DrawingContext dc, double cx, double cy, double s, double alpha, Point look, bool near)
     {
         if (alpha <= 0.01) return;
         s = double.IsFinite(s) ? Math.Max(0.05, s) : 1.0;
-        double blink = Step(look, near);
-        double now = Now;
-        string m = CurrentMood(now, _near);
-        double tired = Easing.Clamp(_tired.Value, 0, 1);
-        double wide = Easing.Clamp(_wide.Value, -0.3, 1);
-        double morph = Easing.Clamp(_morph.Value, 0, 1);
-        double sq = Easing.Clamp(_squash.Value, -0.45, 0.55);
+        double blink = _core.Step(look.X, look.Y, near, CpuTemp, DiskActive);
+        double now = _core.NowSeconds;
+        string m = _core.CurrentMood(now, _core.IsNear, CpuTemp, DiskActive);
+        double tired = Easing.Clamp(_core.Tired.Value, 0, 1);
+        double wide = Easing.Clamp(_core.Wide.Value, -0.3, 1);
+        double morph = Easing.Clamp(_core.Morph.Value, 0, 1);
+        double sq = Easing.Clamp(_core.Squash.Value, -0.45, 0.55);
         double scaleX = 1.0 - sq * 0.14;
         double scaleY = 1.0 + sq * 0.16;
 
@@ -465,15 +136,14 @@ public sealed class PetFaceAv
         };
         double faceX = cx + jitterX;
         double faceY = cy + breathY + bounce;
-        double headParallax = _ex.Value * 2.2 * s;
+        double headParallax = _core.Ex.Value * 2.2 * s;
 
         double baseW = 11 * s * scaleX * (1 + breath * 0.006);
         double baseH = 15 * s * scaleY * (1 + breath * 0.012);
         double gap = 15 * s * scaleX;
         var (eyeColor, glow, petAccent, _, cheekColor) = ResolveColors(alpha);
         var pink = Color.FromArgb((byte)(255 * alpha), 255, 92, 138);
-        bool lightBg = !TransparentBackdrop
-            && (0.299 * SurfaceColor.R + 0.587 * SurfaceColor.G + 0.114 * SurfaceColor.B) > 145;
+        bool lightBg = PetFacePalette.IsLightBackdrop(RenderKit.ToRgba(SurfaceColor), TransparentBackdrop);
         Point leftC = default, rightC = default;
         int cCount = 0;
 
@@ -503,7 +173,7 @@ public sealed class PetFaceAv
         // 幽灵：半圆脑袋 + 流动波浪底边，支持漂浮、眨眼与全套表情/情境/配饰
         if (Style == "ghost")
         {
-            DrawGhost(dc, faceX, faceY, baseW, baseH, s, alpha, eyeColor, petAccent, cheekColor, pink, lightBg, m, blink, _ex.Value, _ey.Value, now);
+            DrawGhost(dc, faceX, faceY, baseW, baseH, s, alpha, eyeColor, petAccent, cheekColor, pink, lightBg, m, blink, _core.Ex.Value, _core.Ey.Value, now);
             return;
         }
 
@@ -522,7 +192,7 @@ public sealed class PetFaceAv
             var tipCore = m == "hot" ? Color.FromArgb((byte)(255 * alpha), 255, 140, 100) : petAccent;
             dc.DrawEllipse(RenderKit.BrushOf(tipGlow), null, new Point(ax, tipY), 3.0 * s, 3.0 * s);
             dc.DrawEllipse(RenderKit.BrushOf(tipCore), null, new Point(ax, tipY), 1.35 * s, 1.35 * s);
-            if (now < _surpriseUntil || m == "hot")
+            if (m is "surprise" or "hot" or "celebrate" || wide > 0.15)
             {
                 double waveT = (now * 2.2) % 1.0;
                 double wr = (2.8 + waveT * 5.2) * s;
@@ -537,7 +207,7 @@ public sealed class PetFaceAv
         if (Style == "alien")
         {
             var apen = RenderKit.PenOf(petAccent, 1.15 * s);
-            double sway = (_ex.Value * 0.9 + Math.Sin(now * 2.4) * 0.45) * s;
+            double sway = (_core.Ex.Value * 0.9 + Math.Sin(now * 2.4) * 0.45) * s;
             double pulse = 0.7 + 0.3 * Math.Sin(now * 3.6);
             foreach (int sd in TwoSides)
             {
@@ -560,7 +230,7 @@ public sealed class PetFaceAv
                 double bx = faceX + headParallax - baseW * 0.95 + i * baseW * 0.48;
                 double bh = (i == 1 || i == 2 || i == 3) ? 4.2 * s : 2.4 * s;
                 dc.DrawRectangle(brow, null, new RoundedRect(
-                    new Rect(bx, faceY - baseH * 0.86 - bh, baseW * 0.44, bh), 0.6 * s));
+                    IslandCanvas.SafeRect(bx, faceY - baseH * 0.86 - bh, baseW * 0.44, bh), 0.6 * s));
             }
         }
 
@@ -570,14 +240,14 @@ public sealed class PetFaceAv
 
         foreach (int side in sides)
         {
-            double rx = faceX + side * (gap / 2 + baseW / 2 + Spread * s / 2) + _ex.Value * 5 * s;
-            double ry = faceY + _ey.Value * 3 * s;
+            double rx = faceX + side * (gap / 2 + baseW / 2 + Spread * s / 2) + _core.Ex.Value * 5 * s;
+            double ry = faceY + _core.Ey.Value * 3 * s;
             if (cCount == 0) leftC = new Point(rx, ry);
             else rightC = new Point(rx, ry);
             cCount++;
 
             // 2.5D 转头景深：看向的一侧眼睛略放大，另一侧略微透视收窄
-            double curious = 1 + 0.20 * Math.Max(0, _ex.Value * side) - 0.07 * Math.Max(0, -_ex.Value * side);
+            double curious = 1 + 0.20 * Math.Max(0, _core.Ex.Value * side) - 0.07 * Math.Max(0, -_core.Ex.Value * side);
             double w = eyeW * (1 + 0.12 * wide) * (1 + 0.25 * blink);
             double h = eyeH * curious * (1 + 0.18 * wide) * (1 - 0.88 * blink);
             var eyeRect = IslandCanvas.SafeRect(rx - w / 2, ry - h / 2, w, Math.Max(1.6 * s, h));
@@ -590,19 +260,16 @@ public sealed class PetFaceAv
                     new Point(eyeRect.X + w / 2, eyeRect.Y + h / 2), w * 0.95, h * 0.75 + 3 * s);
             }
 
-            // 猫咪耳朵（悬停/开心/惊讶时微抖，带视差）
+            // 猫咪耳朵（复用预建单位三角形 + 仿射矩阵，每帧零 StreamGeometry 分配）
             if (Style == "cat")
             {
-                double earShift = -_ex.Value * 1.4 * s;
-                var ear = new StreamGeometry();
-                using (var ctx = ear.Open())
-                {
-                    ctx.BeginFigure(new Point(rx - w * 0.55 + earShift, eyeRect.Top + 2 * s), true);
-                    ctx.LineTo(new Point(rx - w * 0.08 + earShift, eyeRect.Top + 1 * s));
-                    ctx.LineTo(new Point(rx - w * 0.34 + earShift + side * earTwitch, eyeRect.Top - 6 * s - Math.Abs(earTwitch) * 0.5));
-                    ctx.EndFigure(true);
-                }
-                dc.DrawGeometry(RenderKit.BrushOf(eyeColor), null, ear);
+                double earShift = -_core.Ex.Value * 1.4 * s;
+                var p0 = new Point(rx - w * 0.55 + earShift, eyeRect.Top + 2 * s);
+                var p1 = new Point(rx - w * 0.08 + earShift, eyeRect.Top + 1 * s);
+                var p2 = new Point(rx - w * 0.34 + earShift + side * earTwitch, eyeRect.Top - 6 * s - Math.Abs(earTwitch) * 0.5);
+                var earMatrix = new Matrix(p1.X - p0.X, p1.Y - p0.Y, p2.X - p0.X, p2.Y - p0.Y, p0.X, p0.Y);
+                using (dc.PushTransform(earMatrix))
+                    dc.DrawGeometry(RenderKit.BrushOf(eyeColor), null, _unitCatEar);
             }
 
             // 爱心眼（双跳心跳律动）
@@ -614,16 +281,9 @@ public sealed class PetFaceAv
             }
             if (m == "squint" && morph > 0.05)
             {
-                int d = -side; double k = 5.5 * s * morph;
-                var seg = new StreamGeometry();
-                using (var ctx = seg.Open())
-                {
-                    ctx.BeginFigure(new Point(rx - d * k, ry - k), false);
-                    ctx.LineTo(new Point(rx + d * k, ry));
-                    ctx.LineTo(new Point(rx - d * k, ry + k));
-                    ctx.EndFigure(false);
-                }
-                dc.DrawGeometry(null, RenderKit.PenOf(eyeColor, 2.6 * s), seg);
+                int d = -side; double k = Math.Max(0.2, 5.5 * s * morph);
+                using (dc.PushTransform(Matrix.CreateScale(d * k, k) * Matrix.CreateTranslation(rx, ry)))
+                    dc.DrawGeometry(null, RenderKit.PenOf(eyeColor, 2.6 * s / k), _unitSquintChevron);
                 continue;
             }
             // 晕眩：旋转 × 形眼
@@ -640,7 +300,7 @@ public sealed class PetFaceAv
             }
 
             // 纯透明桌面模式：绝不画不透明 SurfaceColor 眼睑补丁，开心/wink 直接画发光弯月弧 ^，困倦直接自顶向下裁剪眼高
-            double happy = side < 0 ? _lh.Value : _rh.Value;
+            double happy = side < 0 ? _core.Lh.Value : _core.Rh.Value;
             if (TransparentBackdrop)
             {
                 if (happy > 0.35)
@@ -686,8 +346,8 @@ public sealed class PetFaceAv
             // 青蛙：跟随视线的瞳孔 + 高光点
             if (Style == "frog" && eyeRect.Height > 3.5 * s)
             {
-                double px = rx + _ex.Value * w * 0.16;
-                double py = ry + _ey.Value * eyeRect.Height * 0.14;
+                double px = rx + _core.Ex.Value * w * 0.16;
+                double py = ry + _core.Ey.Value * eyeRect.Height * 0.14;
                 double pr = Math.Max(1.2 * s, w * 0.18);
                 dc.DrawEllipse(RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), 28, 32, 42)), null,
                     new Point(px, py), pr, pr);
@@ -697,8 +357,8 @@ public sealed class PetFaceAv
             // 独眼/外星人：高光微眸随视线微移，增加灵动感
             else if (Style is "mono" or "alien" && eyeRect.Height > 5 * s)
             {
-                double hx = rx + _ex.Value * w * 0.14 - w * 0.14;
-                double hy = ry + _ey.Value * eyeRect.Height * 0.12 - eyeRect.Height * 0.18;
+                double hx = rx + _core.Ex.Value * w * 0.14 - w * 0.14;
+                double hy = ry + _core.Ey.Value * eyeRect.Height * 0.12 - eyeRect.Height * 0.18;
                 dc.DrawEllipse(RenderKit.BrushOf(Color.FromArgb((byte)(150 * alpha), 160, 215, 255)), null,
                     new Point(hx, hy), Math.Max(1.0 * s, w * 0.11), Math.Max(1.0 * s, w * 0.11));
             }
@@ -745,7 +405,7 @@ public sealed class PetFaceAv
         }
 
         // 腮红
-        double bl = Easing.Clamp(_blush.Value, 0, 1);
+        double bl = Easing.Clamp(_core.Blush.Value, 0, 1);
         if (bl > 0.02 && cCount > 0)
         {
             var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), cheekColor.R, cheekColor.G, cheekColor.B));
@@ -755,7 +415,7 @@ public sealed class PetFaceAv
         }
 
         // 动态嘴型
-        double mx = faceX + _ex.Value * 3.8 * s, my = faceY + baseH * 0.66 + _ey.Value * 3 * s;
+        double mx = faceX + _core.Ex.Value * 3.8 * s, my = faceY + baseH * 0.66 + _core.Ey.Value * 3 * s;
         DrawMouth(dc, mx, my, s, eyeColor, m, now);
 
         // 猫咪胡须
@@ -1128,25 +788,14 @@ public sealed class PetFaceAv
         double top = cy - h * 0.62 + floatY;
         double by = top + h * 0.62;
 
-        // 身体：上半圆 + 3 段动态起伏波浪底边
-        var body = new StreamGeometry();
-        using (var c = body.Open())
-        {
-            c.BeginFigure(new Point(cx - w / 2, by), true);
-            c.ArcTo(new Point(cx + w / 2, by), new Size(w / 2, h * 0.62), 0, false, SweepDirection.Clockwise);
-            double seg = w / 3.0;
-            for (int i = 0; i < 3; i++)
-            {
-                double xEnd = cx + w / 2 - (i + 1) * seg;
-                double waveY = by + Math.Sin(now * 4.5 + i * 1.6) * 1.1 * s;
-                c.ArcTo(new Point(xEnd, i == 2 ? by : waveY), new Size(seg / 2, seg * 0.42), 0, false, SweepDirection.Clockwise);
-            }
-            c.EndFigure(true);
-        }
-        dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), eyeColor.R, eyeColor.G, eyeColor.B)), null, body);
+        // 身体：上半圆 + 3 段相位分桶波浪底边（零每帧 StreamGeometry 分配）
+        double phaseNorm = ((now * 4.5) % (Math.PI * 2.0) + Math.PI * 2.0) % (Math.PI * 2.0) / (Math.PI * 2.0);
+        int bucket = (int)Math.Floor(phaseNorm * _unitGhostBodies.Length) % _unitGhostBodies.Length;
+        using (dc.PushTransform(Matrix.CreateScale(w * 0.5, h) * Matrix.CreateTranslation(cx, by)))
+            dc.DrawGeometry(RenderKit.BrushOf(Color.FromArgb((byte)(235 * alpha), eyeColor.R, eyeColor.G, eyeColor.B)), null, _unitGhostBodies[bucket]);
 
         // 两只小圆眼（支持眨眼压扁 + 爱心/晕眩/困倦/眯眼/星星/呼噜/低电）
-        double wide = Easing.Clamp(_wide.Value, -0.3, 1);
+        double wide = Easing.Clamp(_core.Wide.Value, -0.3, 1);
         double erX = 2.2 * s * (1 + 0.15 * wide) * (1 + 0.2 * blink);
         double erY = Math.Max(0.8 * s, 2.2 * s * (1 + 0.2 * wide) * (1 - 0.85 * blink));
         double exo = ex * 3 * s, eyo = ey * 2.2 * s;
@@ -1201,7 +850,7 @@ public sealed class PetFaceAv
         }
 
         // 腮红
-        double bl = Easing.Clamp(_blush.Value, 0, 1);
+        double bl = Easing.Clamp(_core.Blush.Value, 0, 1);
         if (bl > 0.02)
         {
             var blushBrush = RenderKit.BrushOf(Color.FromArgb((byte)(150 * bl * alpha), cheekColor.R, cheekColor.G, cheekColor.B));
@@ -1377,6 +1026,57 @@ public sealed class PetFaceAv
             c.EndFigure(true);
         }
         return g;
+    }
+
+    private static StreamGeometry CreateUnitTriangle()
+    {
+        var g = new StreamGeometry();
+        using (var c = g.Open())
+        {
+            c.BeginFigure(new Point(0, 0), true);
+            c.LineTo(new Point(1, 0));
+            c.LineTo(new Point(0, 1));
+            c.EndFigure(true);
+        }
+        return g;
+    }
+
+    private static StreamGeometry CreateUnitChevron()
+    {
+        var g = new StreamGeometry();
+        using (var c = g.Open())
+        {
+            c.BeginFigure(new Point(-1, -1), false);
+            c.LineTo(new Point(1, 0));
+            c.LineTo(new Point(-1, 1));
+            c.EndFigure(false);
+        }
+        return g;
+    }
+
+    private static StreamGeometry[] CreateUnitGhostBodies(int buckets)
+    {
+        var arr = new StreamGeometry[buckets];
+        const double seg = 2.0 / 3.0;
+        for (int b = 0; b < buckets; b++)
+        {
+            double phi = b * (Math.PI * 2.0 / buckets);
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(new Point(-1.0, 0.0), true);
+                c.ArcTo(new Point(1.0, 0.0), new Size(1.0, 0.62), 0, false, SweepDirection.Clockwise);
+                for (int i = 0; i < 3; i++)
+                {
+                    double xEnd = 1.0 - (i + 1) * seg;
+                    double waveY = Math.Sin(phi + i * 1.6) * 0.065;
+                    c.ArcTo(new Point(xEnd, i == 2 ? 0.0 : waveY), new Size(seg * 0.5, seg * 0.42), 0, false, SweepDirection.Clockwise);
+                }
+                c.EndFigure(true);
+            }
+            arr[b] = g;
+        }
+        return arr;
     }
 
     private static StreamGeometry CreateUnitSparkle()

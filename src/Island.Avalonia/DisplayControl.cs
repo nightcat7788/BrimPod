@@ -248,7 +248,6 @@ public static class DisplayControl
     {
         if (code == VcpMute) { var mr = ReadMuteState(uuid, id); return mr; }
         if (IsUnsupported(uuid, code)) return new DdcResult(DdcStatus.Unsupported, null, "显示器不支持此项");
-        if (IsUnsupported(uuid, VcpBrightness) && code == VcpBrightness) return new(DdcStatus.Unsupported, null, "显示器不支持此项");
         _ddcGate.Wait();
         try
         {
@@ -401,15 +400,20 @@ public static class DisplayControl
     public static bool SetMute(string uuid, uint id, bool muted)
         => SetPercentEx(uuid, id, VcpMute, muted ? 1 : 2).Ok;
 
+    /// <summary>
+    /// 构造 ddc-helper set 命令参数：枚举/离散型 VCP（静音 VCP 141、色温预设 VCP 20）走原始绝对值模式，
+    /// 其余连续百分比 VCP（亮度/对比度/音量/RGB）走百分比模式 ("p")。
+    /// </summary>
+    internal static string[] FormatDdcSetArgs(uint id, string uuid, int code, int value)
+        => code is VcpMute or VcpColorTempPreset
+            ? new[] { "set", id.ToString(), uuid, code.ToString(), value.ToString() }
+            : new[] { "set", id.ToString(), uuid, code.ToString(), "p", value.ToString() };
+
     private static DdcResult SetPercentUnlocked(string uuid, uint id, int code, int percent)
     {
         string? helper = Locate(HelperName);
         if (helper is null) return new(DdcStatus.Failed, null, "未找到 ddc-helper（随包工具缺失）");
-        // 静音是 1/2 枚举不是百分比 → 用绝对值模式；其它用百分比模式（helper 内部换算）
-        int exitCode;
-        string outp = code == VcpMute
-            ? RunCore(helper, 5500, out _, out exitCode, "set", id.ToString(), uuid, code.ToString(), percent.ToString())
-            : RunCore(helper, 5500, out _, out exitCode, "set", id.ToString(), uuid, code.ToString(), "p", percent.ToString());
+        string outp = RunCore(helper, 5500, out _, out int exitCode, FormatDdcSetArgs(id, uuid, code, percent));
         DdcLevel? Parse()
         {
             try
@@ -493,17 +497,14 @@ public static class DisplayControl
         return 0;
     }
 
-    /// <summary>内建屏 id（在线列表里找；找不到返回 0）。不读 DDC，纯 CG 调用。</summary>
-    public static uint FindBuiltinId()
+    /// <summary>纯进程内（&lt;1ms，不拉起 island-screens）查内建屏 id；非 macOS 或无内建屏返回 0。</summary>
+    internal static uint FindBuiltinIdInProcess()
     {
         if (!OperatingSystem.IsMacOS()) return 0;
-        try
-        {
-            var (b, _) = FindBuiltinFast();
-            return b.id;
-        }
+        try { return FindBuiltinViaSkyLight(); }
         catch { return 0; }
     }
+
     /// <summary>源屏是否可用于自动跟随（对齐参考版 checkSource：内建 + active + 未休眠）。</summary>
     public static bool IsBuiltinUsableAsSource(uint id)
         => id != 0 && CGDisplayIsBuiltin(id) != 0 && CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0;

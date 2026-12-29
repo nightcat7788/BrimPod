@@ -168,70 +168,11 @@ public sealed class IslandCanvas : DpiAwareElement
     };
 
     private static Color ReadableCached(Color c, Palette pal)
-        => _readableCache.GetOrAdd((c, pal), static k => Readable(k.Item1, k.Item2));
-
-    private static Color Readable(Color c, Palette pal, double min = 3.0)
-    {
-        if (pal.IsDark) return c;
-        double bg = RelativeLuminance(pal.Surface);
-        if (ContrastRatio(RelativeLuminance(c), bg) >= min) return c;
-        var hsv = ColorToHsv(c);
-        for (int i = 1; i <= 12; i++)
-        {
-            double v = hsv.v * (1 - i * 0.07);
-            double s = Math.Min(1, hsv.s + i * 0.03);
-            var cand = ColorFromHsv(hsv.h, s, Math.Max(0.08, v));
-            if (ContrastRatio(RelativeLuminance(cand), bg) >= min) return cand;
-        }
-        return ColorFromHsv(hsv.h, Math.Min(1, hsv.s + 0.3), 0.15);
-    }
-
-    private static double RelativeLuminance(Color c)
-    {
-        static double Lin(byte b) { double x = b / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
-        return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
-    }
-
-    private static double ContrastRatio(double l1, double l2)
-    {
-        double a = Math.Max(l1, l2), b = Math.Min(l1, l2);
-        return (a + 0.05) / (b + 0.05);
-    }
-
-    private static (double h, double s, double v) ColorToHsv(Color c)
-    {
-        double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
-        double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), d = max - min;
-        double h = 0;
-        if (d > 0)
-        {
-            if (max == r) h = ((g - b) / d) % 6;
-            else if (max == g) h = (b - r) / d + 2;
-            else h = (r - g) / d + 4;
-            h *= 60; if (h < 0) h += 360;
-        }
-        return (h, max == 0 ? 0 : d / max, max);
-    }
-
-    private static Color ColorFromHsv(double h, double s, double v)
-    {
-        double c = v * s, x = c * (1 - Math.Abs((h / 60) % 2 - 1)), m = v - c;
-        (double r, double g, double b) = h switch
-        {
-            < 60 => (c, x, 0.0), < 120 => (x, c, 0.0), < 180 => (0.0, c, x),
-            < 240 => (0.0, x, c), < 300 => (x, 0.0, c), _ => (c, 0.0, x),
-        };
-        return Color.FromRgb(
-            (byte)Math.Clamp(Math.Round((r + m) * 255), 0, 255),
-            (byte)Math.Clamp(Math.Round((g + m) * 255), 0, 255),
-            (byte)Math.Clamp(Math.Round((b + m) * 255), 0, 255));
-    }
+        => _readableCache.GetOrAdd((c, pal), static k =>
+            RenderKit.ToWpf(ColorMath.Readable(RenderKit.ToRgba(k.Item1), RenderKit.ToRgba(k.Item2.Surface), k.Item2.IsDark)));
 
     private static Color Mute(Color c, Color toward, double towardShare)
-        => Color.FromRgb(
-            (byte)Math.Clamp(Math.Round(c.R + (toward.R - c.R) * towardShare), 0, 255),
-            (byte)Math.Clamp(Math.Round(c.G + (toward.G - c.G) * towardShare), 0, 255),
-            (byte)Math.Clamp(Math.Round(c.B + (toward.B - c.B) * towardShare), 0, 255));
+        => RenderKit.ToWpf(ColorMath.Mute(RenderKit.ToRgba(c), RenderKit.ToRgba(toward), towardShare));
 
     // ---------- 主渲染 ----------
     protected override void OnRender(DrawingContext dc)
@@ -807,18 +748,7 @@ public sealed class IslandCanvas : DpiAwareElement
     }
 
     private static string FormatCompactAiReadout(QuotaColumnSnapshot snap, bool globalShowRemaining)
-    {
-        bool showRem = snap.Config.ShowRemaining ?? globalShowRemaining;
-        var primary = snap.PrimaryWindow;
-        if (primary is not null)
-        {
-            double? dp = primary.ComputeDisplayPercent(snap.Config.TargetAmount, showRem);
-            if (dp is { } pct && !primary.IsBalance) return $"{pct:0}%";
-            if (!string.IsNullOrEmpty(primary.ValueText)) return primary.ValueText;
-        }
-        if (snap.Usage.HasAnyRecord) return QuotaFormat.FormatTokens(snap.Usage.TodayTotalTokens);
-        return "--";
-    }
+        => CompactDisplayHelpers.FormatCompactAiReadout(snap, globalShowRemaining);
 
     private void DrawGaugeCenter(DrawingContext dc, Glyph icon, Res res, double x, double cy, double dial, Color color, double ppd)
     {
@@ -882,16 +812,7 @@ public sealed class IslandCanvas : DpiAwareElement
         public double CapsuleW => ContentW + ClockPadX * 2;
     }
 
-    private static string TimePeriodLabel(int hour) => hour switch
-    {
-        < 5 or >= 23 => "深夜",
-        < 7 => "清晨",
-        < 11 => "上午",
-        < 13 => "中午",
-        < 17 => "下午",
-        < 19 => "傍晚",
-        _ => "晚上",
-    };
+    private static string TimePeriodLabel(int hour) => CompactDisplayHelpers.TimePeriodLabel(hour);
 
     private ClockLayout LayoutClock(Palette pal, double ppd)
     {
@@ -1031,35 +952,20 @@ public sealed class IslandCanvas : DpiAwareElement
         return L.CapsuleW;
     }
 
-    private static string WeekdayShort(DayOfWeek d) => d switch
+    private static string WeekdayShort(DayOfWeek d) => CompactDisplayHelpers.WeekdayShort(d);
+
+    private static Glyph WeatherGlyph(string? condition) => CompactDisplayHelpers.WeatherGlyph(condition) switch
     {
-        DayOfWeek.Monday => "周一", DayOfWeek.Tuesday => "周二", DayOfWeek.Wednesday => "周三",
-        DayOfWeek.Thursday => "周四", DayOfWeek.Friday => "周五",
-        DayOfWeek.Saturday => "周六", DayOfWeek.Sunday => "周日",
-        _ => "",
+        WeatherGlyphKind.Bolt => Glyph.Bolt,
+        WeatherGlyphKind.Rain => Glyph.Rain,
+        WeatherGlyphKind.Snow => Glyph.Snow,
+        WeatherGlyphKind.Fog => Glyph.Fog,
+        WeatherGlyphKind.Cloud => Glyph.Cloud,
+        _ => Glyph.Sun,
     };
 
-    private static Glyph WeatherGlyph(string? condition)
-    {
-        string c = condition ?? "";
-        if (c.Contains('雷')) return Glyph.Bolt;
-        if (c.Contains('雨')) return Glyph.Rain;
-        if (c.Contains('雪')) return Glyph.Snow;
-        if (c.Contains('雾') || c.Contains('霾')) return Glyph.Fog;
-        if (c.Contains('云') || c.Contains('阴')) return Glyph.Cloud;
-        return Glyph.Sun;
-    }
-
     private static Color WeatherColor(string? condition, Palette pal)
-    {
-        string c = condition ?? "";
-        if (c.Contains('雷')) return Color.FromRgb(0xC9, 0xA6, 0xFF);
-        if (c.Contains('雨')) return Color.FromRgb(0x6F, 0xB8, 0xFF);
-        if (c.Contains('雪')) return Color.FromRgb(0xA8, 0xE6, 0xF0);
-        if (c.Contains('雾') || c.Contains('霾')) return pal.TextDim;
-        if (c.Contains('云') || c.Contains('阴')) return Color.FromRgb(0x9F, 0xB4, 0xD0);
-        return Color.FromRgb(0xFF, 0xC4, 0x6B);
-    }
+        => RenderKit.ToWpf(CompactDisplayHelpers.WeatherColor(condition, RenderKit.ToRgba(pal.TextDim)));
 
     // ============ 2. 信息胶囊（combo，1:1 对齐 Mac 实机悬浮药丸胶囊） ============
     //   [ 03:08  (C) 3%  (M) 18%  (G) 15%  │  (C) 29°  (G) 30°  (D) 54%  │  ↓ 6.1K  ↑ 120.5K ]

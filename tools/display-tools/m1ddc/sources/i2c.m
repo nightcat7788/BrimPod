@@ -53,15 +53,6 @@ IOReturn performDDCWriteAtChipAddress(IOAVServiceRef avService, UInt32 chipAddre
     return ret;
 }
 
-IOReturn performDDCRead(IOAVServiceRef avService, DDCPacket *packet) {
-    return performDDCReadAtChipAddress(avService, DDC_CHIP_ADDRESS_DEFAULT, packet);
-}
-
-IOReturn performDDCWrite(IOAVServiceRef avService, DDCPacket *packet) {
-    return performDDCWriteAtChipAddress(avService, DDC_CHIP_ADDRESS_DEFAULT, packet);
-}
-
-
 DDCValue convertI2CtoDDC(char *i2cBytes) {
     const uint8_t *bytes = (const uint8_t *)i2cBytes;
     DDCValue invalid = {-1, -1};

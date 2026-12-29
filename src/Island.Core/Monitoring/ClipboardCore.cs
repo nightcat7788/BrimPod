@@ -1,67 +1,58 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-namespace Island.Avalonia;
+namespace Island.Core.Monitoring;
 
-/// <summary>
-/// 剪贴板纯逻辑（分类 / 保留策略 / 淘汰规则），**零 Avalonia 依赖**，可被 Island.Tests 直接链接。
-///
-/// 【2026-12-08 P2-6】原这些类型与 Avalonia 剪贴板轮询混在 ClipboardHistory.cs 里，
-/// 导致测试工程（WPF，无法引用 Avalonia）链接不进来，macOS 端 13k 行纯逻辑零覆盖。
-/// 现拆出本文件：生产代码行为不变，只把可测部分与 UI 依赖分离。
-/// </summary>
-public enum ClipKind { Text, Link, Code, Color, Image }
+/// <summary>跨平台剪贴板条目内容分类（零 UI 依赖）。</summary>
+public enum SharedClipKind { Text, Link, Code, Color, Image }
 
-/// <summary>一条剪贴板记录。Text 存原文（点一下才能粘回去），Preview 是单行截断。</summary>
-public sealed record ClipItem(DateTime At, string Preview, ClipKind Kind = ClipKind.Text, string Text = "")
+/// <summary>一条跨平台剪贴板历史记录。</summary>
+public sealed record SharedClipItem(DateTime At, string Preview, SharedClipKind Kind = SharedClipKind.Text, string Text = "")
 {
-    /// <summary>图片数据（截图剪贴时才有）。只保留 PNG 字节，展示用缩略。</summary>
+    /// <summary>PNG 图片字节（截图/位图条目才有）。</summary>
     public byte[]? Image { get; init; }
-    /// <summary>常驻标记：右键「标记常驻」后不按保留策略清除（对齐 BrimDeck 的「常用」）。
-    /// 与「常用」分类是两回事 —— 那个是按内容类型自动归类的。</summary>
+    /// <summary>常驻标记：置顶后不随保留期自动清除，享有独立条数与字节硬预算。</summary>
     public bool Pinned { get; init; }
-    /// <summary>原始文本的行数。多行时在预览末尾标「+N 行」（对齐 BrimDeck）。</summary>
+    /// <summary>原始文本行数（多行预览末尾展示 +N 行）。</summary>
     public int Lines { get; init; } = 1;
-    /// <summary>图片文件名（落盘时用）。内存态为 null。</summary>
+    /// <summary>落盘图片文件名（仅持久化映射使用）。</summary>
     public string? ImageFile { get; init; }
 }
 
-/// <summary>
-/// 剪贴板内容分类（纯启发式，无网络调用）。规则顺序：链接 → 颜色 → 代码 → 文本。
-/// 图片暂不识别（Avalonia 剪贴板 API 取位图需额外处理，这轮先只管文本）。
-/// </summary>
-public static class ClipClassifier
+/// <summary>跨平台剪贴板内容启发式分类器（零网络调用）。规则顺序：链接 → 颜色 → 代码 → 文本。</summary>
+public static class SharedClipClassifier
 {
-    // 颜色：#RGB / #RRGGBB / #RRGGBBAA / rgb(r,g,b) / rgba(r,g,b,a)
-    private static readonly Regex ColorHex = new(@"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$", RegexOptions.Compiled);
-    private static readonly Regex ColorRgb = new(@"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*[\d.]+\s*)?\)$", RegexOptions.Compiled);
-
-    // 代码：行首关键字 或 以 ; { } 结尾
+    private static readonly Regex ColorHex = new(
+        @"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex ColorRgb = new(
+        @"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*[\d.]+\s*)?\)$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex CodeKeyword = new(
         @"^\s*(using\s|import\s|from\s+\S+\s+import|package\s|def\s|class\s|function\s|public\s|private\s|protected\s|static\s|const\s|let\s|var\s|fn\s|pub\s|struct\s|enum\s|interface\s|type\s+\w+\s*=|#include|#define|if\s*\(|for\s*\(|while\s*\(|return\s)",
-        RegexOptions.Compiled);
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>判断文本类型。</summary>
-    public static ClipKind Classify(string text)
+    public static SharedClipKind Classify(string text)
     {
+        if (string.IsNullOrWhiteSpace(text)) return SharedClipKind.Text;
         string t = text.Trim();
-        if (t.Length == 0) return ClipKind.Text;
-        if (!t.Contains('\n') && t.Length <= 2048 && IsLink(t)) return ClipKind.Link;
-        if (!t.Contains('\n') && (ColorHex.IsMatch(t) || ColorRgb.IsMatch(t))) return ClipKind.Color;
-        return LooksLikeCode(t) ? ClipKind.Code : ClipKind.Text;
+        if (!t.Contains('\n') && t.Length <= 2048 && IsLink(t)) return SharedClipKind.Link;
+        if (!t.Contains('\n') && (ColorHex.IsMatch(t) || ColorRgb.IsMatch(t))) return SharedClipKind.Color;
+        return LooksLikeCode(t) ? SharedClipKind.Code : SharedClipKind.Text;
     }
 
-    /// <summary>单行、无空白、http(s) 且有 host。</summary>
     public static bool IsLink(string text)
         => !text.Any(char.IsWhiteSpace)
         && Uri.TryCreate(text, UriKind.Absolute, out var uri)
         && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
         && uri.Host.Length > 0;
 
-    /// <summary>多行：命中行过半才算代码；单行：需带括号或等号（避免把 "return 餐厅" 误判）。</summary>
     private static bool LooksLikeCode(string t)
     {
         var lines = t.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -77,14 +68,21 @@ public static class ClipClassifier
     }
 }
 
-/// <summary>剪贴板保留策略（纯逻辑，无 Avalonia 依赖）。</summary>
-public static class ClipRetention
+/// <summary>跨平台剪贴板保留策略与硬上限淘汰算法。</summary>
+public static class SharedClipRetention
 {
-    /// <summary>保留策略的可选值。</summary>
     public static readonly string[] RetentionOptions = { "session", "1d", "7d", "30d" };
 
-    /// <summary>保留期 → 天数；session（不落盘）返回 0。</summary>
-    public static int RetentionDays(string retention) => retention switch
+    public const int DefaultMaxCount = 20;
+    public const long DefaultMaxTotalBytes = 32L * 1024 * 1024;
+    public const int DefaultMaxPinnedCount = 50;
+    public const long DefaultMaxPinnedBytes = 64L * 1024 * 1024;
+    public const long MaxJsonFileBytes = 8L * 1024 * 1024;
+    public const int MaxLoadedRows = 120;
+    public const long MaxSingleImageBytes = 16L * 1024 * 1024;
+    public const int MaxSingleTextChars = 256_000;
+
+    public static int RetentionDays(string? retention) => retention switch
     {
         "1d" => 1,
         "7d" => 7,
@@ -92,56 +90,20 @@ public static class ClipRetention
         _ => 0,
     };
 
-    /// <summary>
-    /// 保留策略的显示标签（设置项用）。走 I18n，4 语言实时切换时不再残留简体中文。
-    /// 【2026-12-08 审查 P2-4】原实现直接返回中文字面量。
-    /// </summary>
-    public static string RetentionLabel(string retention) => retention switch
+    public static string RetentionLabel(string? retention) => retention switch
     {
-        "1d" => Island.Core.Monitoring.I18n.T("保留 1 天"),
-        "7d" => Island.Core.Monitoring.I18n.T("保留 7 天"),
-        "30d" => Island.Core.Monitoring.I18n.T("保留 30 天"),
-        _ => Island.Core.Monitoring.I18n.T("退出时清除（纯内存）"),
+        "1d" => I18n.T("保留 1 天"),
+        "7d" => I18n.T("保留 7 天"),
+        "30d" => I18n.T("保留 30 天"),
+        _ => I18n.T("退出时清除（纯内存）"),
     };
 
-    /// <summary>默认非常驻条数上限（20 条）。</summary>
-    public const int DefaultMaxCount = 20;
+    public static long ItemBytes(SharedClipItem it)
+        => (it.Text?.Length ?? 0) * 2L + (it.Image?.Length ?? 0);
 
-    /// <summary>默认非常驻内存字节预算上限（32 MB）：防止连续高分屏截图在常驻进程中无限囤积原始 PNG 字节。</summary>
-    public const long DefaultMaxTotalBytes = 32L * 1024 * 1024;
-
-    /// <summary>常驻（Pinned）条目独立条数硬上限（50 条）：保留用户置顶条目的同时防止长期无限累积占满内存与磁盘。</summary>
-    public const int DefaultMaxPinnedCount = 50;
-
-    /// <summary>常驻（Pinned）条目独立总字节硬上限（64 MB）：防止大量高分辨率截图全部置顶导致启动与常驻内存失控。</summary>
-    public const long DefaultMaxPinnedBytes = 64L * 1024 * 1024;
-
-    /// <summary>持久化 JSON 元数据文件硬上限（8 MB）：解析前校验，拒绝反序列化损坏或异常膨胀文件。</summary>
-    public const long MaxJsonFileBytes = 8L * 1024 * 1024;
-
-    /// <summary>启动加载最大扫描行数上限（120 行）。</summary>
-    public const int MaxLoadedRows = 120;
-
-    /// <summary>单张持久化/采集 PNG 图片硬上限（16 MB）：读取前校验文件长度。</summary>
-    public const long MaxSingleImageBytes = 16L * 1024 * 1024;
-
-    /// <summary>单条文本最大字符数硬上限（256K 字符，约 512 KB UTF-16）。</summary>
-    public const int MaxSingleTextChars = 256_000;
-
-    /// <summary>
-    /// 条数与内存字节上限淘汰：
-    ///   1. 常驻（Pinned）条目享有独立硬预算（<paramref name="maxPinnedCount"/> / <paramref name="maxPinnedBytes"/>），
-    ///      超出独立预算时从最旧的常驻项开始淘汰（绝不删 index 0 最新项）；
-    ///   2. 非常驻条目按 <paramref name="maxCount"/> 与 <paramref name="maxBytes"/> 滑动淘汰，不挤占常驻预算。
-    /// </summary>
-    /// <param name="items">待裁剪列表（就地修改，需调用方自行加锁）。</param>
-    /// <param name="maxCount">非 Pinned 项的条数上限。</param>
-    /// <param name="maxBytes">非 Pinned 项参考内存字节预算（0 或负数表示不限字节）。</param>
-    /// <param name="maxPinnedCount">Pinned 项独立条数硬上限（0 或负数表示不限）。</param>
-    /// <param name="maxPinnedBytes">Pinned 项独立总字节硬上限（0 或负数表示不限）。</param>
     public static void TrimExcess(
-        List<ClipItem> items,
-        int maxCount,
+        List<SharedClipItem> items,
+        int maxCount = DefaultMaxCount,
         long maxBytes = DefaultMaxTotalBytes,
         int maxPinnedCount = DefaultMaxPinnedCount,
         long maxPinnedBytes = DefaultMaxPinnedBytes)
@@ -160,7 +122,7 @@ public static class ClipRetention
             }
         }
 
-        // 1) 常驻项独立硬上限（仅当超出独立预算时从最旧的常驻项起淘汰，保护 index 0）
+        // 1) 常驻项独立条数与字节硬上限（保护 index 0 最新项）
         if (maxPinnedCount > 0 && pinnedCount > maxPinnedCount)
         {
             for (int idx = items.Count - 1; idx >= 1 && pinnedCount > maxPinnedCount; idx--)
@@ -187,7 +149,7 @@ public static class ClipRetention
             }
         }
 
-        // 2) 非常驻项滑动窗口淘汰（当常驻条目已满或接近上限时，仍为非常驻新复制保留滑动缓冲窗口，且绝不误删 index 0）
+        // 2) 非常驻项滑动窗口淘汰
         int effectiveMaxCount = Math.Max(maxCount, pinnedCount + Math.Max(1, Math.Min(10, maxCount / 2)));
         for (int idx = items.Count - 1; idx >= 1 && items.Count > effectiveMaxCount; idx--)
         {
@@ -208,11 +170,7 @@ public static class ClipRetention
         }
     }
 
-    public static long ItemBytes(ClipItem it)
-        => (it.Text?.Length ?? 0) * 2L + (it.Image?.Length ?? 0);
-
-    /// <summary>按保留期清理过期条目（常驻项跳过）。返回被清掉的条数。</summary>
-    public static int ApplyRetention(List<ClipItem> items, string retention, DateTime now)
+    public static int ApplyRetention(List<SharedClipItem> items, string? retention, DateTime now)
     {
         int days = RetentionDays(retention);
         if (days <= 0) return 0;
@@ -222,14 +180,25 @@ public static class ClipRetention
 }
 
 /// <summary>
-/// 线程安全剪贴板历史内存与持久化引擎（零 Avalonia 依赖，支持测试目录隔离、保存级互斥与硬上限校验）。
+/// 跨平台线程安全剪贴板历史存储引擎（零 WPF / Avalonia 依赖）：
+/// - <see cref="SemaphoreSlim"/> 串行化落盘 + 单调版本号防并发回滚；
+/// - 唯一 <c>.tmp.&lt;pid&gt;.&lt;guid&gt;</c> 原子替换 + 孤儿图片清理 + 退出 <see cref="FlushAndSave"/>；
+/// - 支持 <see cref="DirectoryOverride"/> 与构造参数目录隔离，绝不污染真实用户配置；
+/// - 启动加载校验文件大小、行数、单图大小、单文本长度与 Pinned 独立条数/字节硬上限。
 /// </summary>
-public sealed class ClipHistoryStore : IDisposable
+public sealed class SharedClipHistoryStore : IDisposable
 {
     private static readonly JsonSerializerOptions WriteJsonOpts = new() { WriteIndented = false };
 
+    /// <summary>全局测试隔离钩子：未传构造目录时优先使用此目录。</summary>
+    public static string? DirectoryOverride { get; set; }
+
     private readonly string _storeDir;
-    private readonly List<ClipItem> _items = new();
+    private readonly int _maxCount;
+    private readonly long _maxBytes;
+    private readonly int _maxPinnedCount;
+    private readonly long _maxPinnedBytes;
+    private readonly List<SharedClipItem> _items = new();
     private readonly object _gate = new();
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private long _mutationVersion;
@@ -238,11 +207,20 @@ public sealed class ClipHistoryStore : IDisposable
     private string _lastSavedRetention = "";
     private bool _disposed;
 
-    public ClipHistoryStore(string? storeDirOverride = null)
+    public SharedClipHistoryStore(
+        string? storeDirOverride = null,
+        int maxCount = SharedClipRetention.DefaultMaxCount,
+        long maxBytes = SharedClipRetention.DefaultMaxTotalBytes,
+        int maxPinnedCount = SharedClipRetention.DefaultMaxPinnedCount,
+        long maxPinnedBytes = SharedClipRetention.DefaultMaxPinnedBytes)
     {
         _storeDir = !string.IsNullOrWhiteSpace(storeDirOverride)
             ? storeDirOverride
-            : DefaultStoreDir;
+            : (!string.IsNullOrWhiteSpace(DirectoryOverride) ? DirectoryOverride! : DefaultStoreDir);
+        _maxCount = Math.Max(1, maxCount);
+        _maxBytes = maxBytes > 0 ? maxBytes : SharedClipRetention.DefaultMaxTotalBytes;
+        _maxPinnedCount = Math.Max(1, maxPinnedCount);
+        _maxPinnedBytes = maxPinnedBytes > 0 ? maxPinnedBytes : SharedClipRetention.DefaultMaxPinnedBytes;
     }
 
     public static string DefaultStoreDir => Path.Combine(
@@ -254,7 +232,7 @@ public sealed class ClipHistoryStore : IDisposable
 
     public event Action? ItemsChanged;
 
-    public IReadOnlyList<ClipItem> Items
+    public IReadOnlyList<SharedClipItem> Items
     {
         get { lock (_gate) return _items.ToList(); }
     }
@@ -266,21 +244,24 @@ public sealed class ClipHistoryStore : IDisposable
 
     public void SetRetention(string? retention)
     {
-        string norm = ClipRetention.RetentionDays(retention ?? "") > 0 ? retention! : "session";
+        string norm = SharedClipRetention.RetentionDays(retention) > 0 ? retention! : "session";
         lock (_gate) _retention = norm;
     }
 
     private void TrimExcessLocked()
-        => ClipRetention.TrimExcess(_items, ClipRetention.DefaultMaxCount);
+        => SharedClipRetention.TrimExcess(_items, _maxCount, _maxBytes, _maxPinnedCount, _maxPinnedBytes);
 
-    public bool InsertCapturedImage(byte[] png, DateTime? at = null)
+    public bool InsertCapturedImage(byte[] png, DateTime? at = null, string? customPreview = null)
     {
-        if (png is not { Length: > 0 } || png.Length > ClipRetention.MaxSingleImageBytes)
+        if (png is not { Length: > 0 } || png.Length > SharedClipRetention.MaxSingleImageBytes)
             return false;
         DateTime ts = at ?? DateTime.Now;
+        string preview = string.IsNullOrWhiteSpace(customPreview)
+            ? $"图片 {png.Length / 1024} KB"
+            : (customPreview.Length > 120 ? customPreview[..120] : customPreview);
         lock (_gate)
         {
-            _items.Insert(0, new ClipItem(ts, $"图片 {png.Length / 1024} KB", ClipKind.Image, "") { Image = png });
+            _items.Insert(0, new SharedClipItem(ts, preview, SharedClipKind.Image, "") { Image = png });
             TrimExcessLocked();
             _mutationVersion++;
         }
@@ -291,10 +272,10 @@ public sealed class ClipHistoryStore : IDisposable
     public bool InsertCapturedText(string rawText, DateTime? at = null)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return false;
-        string text = rawText.Length > ClipRetention.MaxSingleTextChars
-            ? rawText[..ClipRetention.MaxSingleTextChars]
+        string text = rawText.Length > SharedClipRetention.MaxSingleTextChars
+            ? rawText[..SharedClipRetention.MaxSingleTextChars]
             : rawText;
-        var kind = ClipClassifier.Classify(text);
+        var kind = SharedClipClassifier.Classify(text);
         string normalized = text.Replace("\r", "");
         int lines = 1;
         for (int i = 0; i < normalized.Length; i++)
@@ -305,7 +286,7 @@ public sealed class ClipHistoryStore : IDisposable
         DateTime ts = at ?? DateTime.Now;
         lock (_gate)
         {
-            _items.Insert(0, new ClipItem(ts, firstLine, kind, text) { Lines = lines });
+            _items.Insert(0, new SharedClipItem(ts, firstLine, kind, text) { Lines = lines });
             TrimExcessLocked();
             _mutationVersion++;
         }
@@ -313,12 +294,12 @@ public sealed class ClipHistoryStore : IDisposable
         return true;
     }
 
-    public void Add(ClipItem item)
+    public void Add(SharedClipItem item)
     {
-        if (item.Image is { Length: > 0 } img && img.Length > ClipRetention.MaxSingleImageBytes)
+        if (item.Image is { Length: > 0 } img && img.Length > SharedClipRetention.MaxSingleImageBytes)
             return;
-        string safeText = (item.Text?.Length ?? 0) > ClipRetention.MaxSingleTextChars
-            ? item.Text![..ClipRetention.MaxSingleTextChars]
+        string safeText = (item.Text?.Length ?? 0) > SharedClipRetention.MaxSingleTextChars
+            ? item.Text![..SharedClipRetention.MaxSingleTextChars]
             : (item.Text ?? "");
         string safePreview = (item.Preview?.Length ?? 0) > 120
             ? item.Preview![..120]
@@ -326,9 +307,46 @@ public sealed class ClipHistoryStore : IDisposable
         var clean = item with { Text = safeText, Preview = safePreview };
         lock (_gate)
         {
-            int i = _items.FindIndex(it => it.At < clean.At);
+            int i = _items.FindIndex(it => it.At <= clean.At);
             if (i < 0) i = _items.Count;
             _items.Insert(i, clean);
+            TrimExcessLocked();
+            _mutationVersion++;
+        }
+        ItemsChanged?.Invoke();
+    }
+
+    /// <summary>按调用方快照原序一次性原子替换全部内存条目并仅递增一次版本号（避免逐条逆序插入破坏同时间戳相对顺序）。</summary>
+    public void ReplaceAll(IReadOnlyList<SharedClipItem> items)
+    {
+        if (items is null)
+        {
+            ClearAll();
+            return;
+        }
+        var sanitized = new List<SharedClipItem>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.Image is { Length: > 0 } img && img.Length > SharedClipRetention.MaxSingleImageBytes)
+                continue;
+            string safeText = (item.Text?.Length ?? 0) > SharedClipRetention.MaxSingleTextChars
+                ? item.Text![..SharedClipRetention.MaxSingleTextChars]
+                : (item.Text ?? "");
+            string safePreview = (item.Preview?.Length ?? 0) > 120
+                ? item.Preview![..120]
+                : (item.Preview ?? "");
+            sanitized.Add(item with
+            {
+                Text = safeText,
+                Preview = safePreview,
+                Lines = item.Lines <= 0 ? 1 : item.Lines,
+            });
+        }
+        lock (_gate)
+        {
+            _items.Clear();
+            _items.AddRange(sanitized);
             TrimExcessLocked();
             _mutationVersion++;
         }
@@ -381,8 +399,8 @@ public sealed class ClipHistoryStore : IDisposable
         lock (_gate)
         {
             if (retention is not null)
-                _retention = ClipRetention.RetentionDays(retention) > 0 ? retention : "session";
-            removed = ClipRetention.ApplyRetention(_items, _retention, DateTime.Now);
+                _retention = SharedClipRetention.RetentionDays(retention) > 0 ? retention : "session";
+            removed = SharedClipRetention.ApplyRetention(_items, _retention, DateTime.Now);
             if (removed > 0) _mutationVersion++;
         }
         if (removed > 0) ItemsChanged?.Invoke();
@@ -392,7 +410,6 @@ public sealed class ClipHistoryStore : IDisposable
     public void Save(string? retention = null)
         => SaveCore(retention, Timeout.Infinite);
 
-    /// <summary>退出前同步等待在途后台保存完成并落盘最终快照。</summary>
     public bool FlushAndSave(string? retention = null, int timeoutMs = 3000)
         => SaveCore(retention, timeoutMs);
 
@@ -408,7 +425,7 @@ public sealed class ClipHistoryStore : IDisposable
             entered = _saveGate.Wait(timeoutMs);
             if (!entered) return false;
 
-            List<ClipItem> snap;
+            List<SharedClipItem> snap;
             long snapVer;
             string effRetention;
             bool alreadySaved;
@@ -420,7 +437,7 @@ public sealed class ClipHistoryStore : IDisposable
                 snap = _items.ToList();
             }
 
-            if (ClipRetention.RetentionDays(effRetention) <= 0)
+            if (SharedClipRetention.RetentionDays(effRetention) <= 0)
             {
                 if (Directory.Exists(_storeDir)) TryDeleteDir(_storeDir);
                 lock (_gate)
@@ -443,7 +460,7 @@ public sealed class ClipHistoryStore : IDisposable
             foreach (var it in snap)
             {
                 string? imgFile = null;
-                if (it.Image is { Length: > 0 } png && png.Length <= ClipRetention.MaxSingleImageBytes)
+                if (it.Image is { Length: > 0 } png && png.Length <= SharedClipRetention.MaxSingleImageBytes)
                 {
                     string digest = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant()[..12];
                     imgFile = $"{it.At.Ticks}_{digest}.png";
@@ -500,9 +517,8 @@ public sealed class ClipHistoryStore : IDisposable
         {
             return false;
         }
-        catch (Exception ex)
+        catch
         {
-            Console.Error.WriteLine($"[clipboard] save: {ex.Message}");
             return false;
         }
         finally
@@ -517,7 +533,7 @@ public sealed class ClipHistoryStore : IDisposable
     public void Load(string retention)
     {
         SetRetention(retention);
-        if (ClipRetention.RetentionDays(retention) <= 0)
+        if (SharedClipRetention.RetentionDays(retention) <= 0)
         {
             Save("session");
             return;
@@ -531,48 +547,45 @@ public sealed class ClipHistoryStore : IDisposable
             var jsonFi = new FileInfo(JsonPath);
             if (!jsonFi.Exists || (jsonFi.Attributes & FileAttributes.ReparsePoint) != 0)
                 return;
-            if (jsonFi.Length <= 0 || jsonFi.Length > ClipRetention.MaxJsonFileBytes)
-            {
-                Console.Error.WriteLine($"[clipboard] load skipped: clips.json size {jsonFi.Length} exceeds limit {ClipRetention.MaxJsonFileBytes}");
+            if (jsonFi.Length <= 0 || jsonFi.Length > SharedClipRetention.MaxJsonFileBytes)
                 return;
-            }
 
             var rawRows = JsonSerializer.Deserialize<List<ClipRow>>(File.ReadAllText(jsonFi.FullName));
             if (rawRows is null || rawRows.Count == 0) return;
 
-            // 先限制总扫描行数并按常驻/非常驻独立条数预算挑出最新候选，绝不一次性把超限行或全目录图片读入内存
+            int maxRows = Math.Max(SharedClipRetention.MaxLoadedRows, _maxCount + _maxPinnedCount);
             var boundedRows = rawRows
-                .Take(ClipRetention.MaxLoadedRows)
+                .Take(maxRows)
                 .OrderByDescending(r => r.At)
                 .ToList();
 
-            var candidates = new List<ClipRow>(ClipRetention.DefaultMaxPinnedCount + ClipRetention.DefaultMaxCount);
+            var candidates = new List<ClipRow>(_maxPinnedCount + _maxCount);
             int pinnedTaken = 0;
             int unpinnedTaken = 0;
             foreach (var r in boundedRows)
             {
                 if (r.Pinned)
                 {
-                    if (pinnedTaken >= ClipRetention.DefaultMaxPinnedCount) continue;
+                    if (pinnedTaken >= _maxPinnedCount) continue;
                     pinnedTaken++;
                     candidates.Add(r);
                 }
                 else
                 {
-                    if (unpinnedTaken >= ClipRetention.DefaultMaxCount) continue;
+                    if (unpinnedTaken >= _maxCount) continue;
                     unpinnedTaken++;
                     candidates.Add(r);
                 }
             }
 
-            var loaded = new List<ClipItem>(candidates.Count);
+            var loaded = new List<SharedClipItem>(candidates.Count);
             long pinnedBytesUsed = 0;
             long unpinnedBytesUsed = 0;
             foreach (var r in candidates)
             {
-                if (!Enum.TryParse<ClipKind>(r.Kind, out var kind)) kind = ClipKind.Text;
-                string safeText = (r.Text?.Length ?? 0) > ClipRetention.MaxSingleTextChars
-                    ? r.Text![..ClipRetention.MaxSingleTextChars]
+                if (!Enum.TryParse<SharedClipKind>(r.Kind, out var kind)) kind = SharedClipKind.Text;
+                string safeText = (r.Text?.Length ?? 0) > SharedClipRetention.MaxSingleTextChars
+                    ? r.Text![..SharedClipRetention.MaxSingleTextChars]
                     : (r.Text ?? "");
                 string safePreview = (r.Preview?.Length ?? 0) > 120
                     ? r.Preview![..120]
@@ -592,10 +605,10 @@ public sealed class ClipHistoryStore : IDisposable
                             if (imgFi.Exists
                                 && (imgFi.Attributes & FileAttributes.ReparsePoint) == 0
                                 && imgFi.Length > 0
-                                && imgFi.Length <= ClipRetention.MaxSingleImageBytes)
+                                && imgFi.Length <= SharedClipRetention.MaxSingleImageBytes)
                             {
                                 long nextBytes = (r.Pinned ? pinnedBytesUsed : unpinnedBytesUsed) + textBytes + imgFi.Length;
-                                long limit = r.Pinned ? ClipRetention.DefaultMaxPinnedBytes : ClipRetention.DefaultMaxTotalBytes;
+                                long limit = r.Pinned ? _maxPinnedBytes : _maxBytes;
                                 if (nextBytes <= limit)
                                 {
                                     img = File.ReadAllBytes(imgFi.FullName);
@@ -607,25 +620,24 @@ public sealed class ClipHistoryStore : IDisposable
                     }
                 }
 
-                // 图片型条目若因单图超限/损坏/超总预算未能加载图像字节且无文本，直接跳过不留空壳
-                if (kind == ClipKind.Image && img is null && string.IsNullOrEmpty(safeText))
+                if (kind == SharedClipKind.Image && img is null && string.IsNullOrEmpty(safeText))
                     continue;
 
                 long itemBytes = textBytes + (img?.Length ?? 0);
                 if (r.Pinned)
                 {
-                    if (pinnedBytesUsed + itemBytes > ClipRetention.DefaultMaxPinnedBytes && pinnedBytesUsed > 0)
+                    if (pinnedBytesUsed + itemBytes > _maxPinnedBytes && pinnedBytesUsed > 0)
                         continue;
                     pinnedBytesUsed += itemBytes;
                 }
                 else
                 {
-                    if (unpinnedBytesUsed + itemBytes > ClipRetention.DefaultMaxTotalBytes && unpinnedBytesUsed > 0)
+                    if (unpinnedBytesUsed + itemBytes > _maxBytes && unpinnedBytesUsed > 0)
                         continue;
                     unpinnedBytesUsed += itemBytes;
                 }
 
-                loaded.Add(new ClipItem(r.At, safePreview, kind, safeText)
+                loaded.Add(new SharedClipItem(r.At, safePreview, kind, safeText)
                 {
                     Pinned = r.Pinned,
                     Lines = r.Lines <= 0 ? 1 : r.Lines,
@@ -649,10 +661,7 @@ public sealed class ClipHistoryStore : IDisposable
             }
             ItemsChanged?.Invoke();
         }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[clipboard] load: {ex.Message}");
-        }
+        catch { }
         finally
         {
             if (entered)
@@ -670,11 +679,10 @@ public sealed class ClipHistoryStore : IDisposable
             foreach (string path in Directory.EnumerateFiles(ImgDir, "*.png"))
             {
                 if (keep.Contains(Path.GetFileName(path))) continue;
-                try { File.Delete(path); }
-                catch (Exception ex) { Console.Error.WriteLine($"[clipboard] orphan image: {ex.Message}"); }
+                TryDeleteFile(path);
             }
         }
-        catch (Exception ex) { Console.Error.WriteLine($"[clipboard] orphan scan: {ex.Message}"); }
+        catch { }
     }
 
     private static void SweepStaleTempFiles(string dir)

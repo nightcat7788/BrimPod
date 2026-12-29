@@ -1,68 +1,31 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
-using System.Linq;
+using Island.Core.Monitoring;
 
 namespace Island.Avalonia;
 
-/// <summary>一条暂存文件记录（对齐 Windows 版 FileTrayService）。</summary>
-public sealed record StagedFile(string FullPath, string Name, string SizeText);
-
 /// <summary>
-/// macOS 拖拽文件中转架（对齐 Windows 版 FileTrayService）：
+/// macOS 拖拽文件中转架（委托共享 <see cref="FileTrayStore"/> 管理暂存列表，保留 OS 访达/资源管理器定位）：
 /// 拖入灵动岛即可暂存路径，点击在 Finder 中定位，支持单条移除与一键清空。
 /// </summary>
 public sealed class MacFileTray
 {
-    private readonly object _gate = new();
-    private readonly List<StagedFile> _files = new();
-    private const int MaxFiles = 20;
+    private readonly FileTrayStore _store = new();
 
-    public event Action? Changed;
-
-    public IReadOnlyList<StagedFile> Items
+    public event Action? Changed
     {
-        get { lock (_gate) return _files.ToList(); }
+        add => _store.Changed += value;
+        remove => _store.Changed -= value;
     }
 
-    public void Add(IEnumerable<string> paths)
-    {
-        bool dirty = false;
-        lock (_gate)
-        {
-            foreach (string raw in paths)
-            {
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-                string full;
-                try { full = Path.GetFullPath(raw); }
-                catch { continue; }
-                if (!File.Exists(full) && !Directory.Exists(full)) continue;
-                _files.RemoveAll(f => f.FullPath.Equals(full, StringComparison.OrdinalIgnoreCase));
-                string name = Path.GetFileName(full);
-                if (string.IsNullOrEmpty(name)) name = full;
-                string sz = Directory.Exists(full) ? "文件夹" : FormatFileSize(full);
-                _files.Insert(0, new StagedFile(full, name, sz));
-                dirty = true;
-            }
-            while (_files.Count > MaxFiles) _files.RemoveAt(_files.Count - 1);
-        }
-        if (dirty) Changed?.Invoke();
-    }
+    public IReadOnlyList<StagedFileItem> Items => _store.Items;
 
-    public void Remove(string fullPath)
-    {
-        bool dirty;
-        lock (_gate) dirty = _files.RemoveAll(f => f.FullPath.Equals(fullPath, StringComparison.OrdinalIgnoreCase)) > 0;
-        if (dirty) Changed?.Invoke();
-    }
+    public void Add(IEnumerable<string> paths) => _store.Add(paths, allowDirectories: true);
 
-    public void Clear()
-    {
-        bool dirty;
-        lock (_gate) { dirty = _files.Count > 0; _files.Clear(); }
-        if (dirty) Changed?.Invoke();
-    }
+    public void Remove(string fullPath) => _store.Remove(fullPath);
+
+    public void Clear() => _store.Clear();
 
     public static void Reveal(string fullPath)
     {
@@ -81,11 +44,5 @@ public sealed class MacFileTray
             }
         }
         catch { }
-    }
-
-    private static string FormatFileSize(string path)
-    {
-        try { return Island.Core.Monitoring.MonitorSnapshot.FormatBytes(new FileInfo(path).Length); }
-        catch { return ""; }
     }
 }

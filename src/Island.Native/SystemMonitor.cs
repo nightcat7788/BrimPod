@@ -979,14 +979,17 @@ public sealed class SystemMonitor : IDisposable
         _linkType = detectedLink;
     }
 
-    private static bool IsVirtualOrTunnelAdapter(NetworkInterface nic)
+    internal static bool IsVirtualOrTunnelAdapter(NetworkInterface nic)
+        => IsVirtualOrTunnelAdapter(nic.NetworkInterfaceType, nic.Name, nic.Description);
+
+    internal static bool IsVirtualOrTunnelAdapter(NetworkInterfaceType type, string? name, string? description)
     {
-        if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+        if (type is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
             return true;
         // PropVirtual = 53 / Unknown = 1（常见于 Wintun / Clash / Sing-box / WireGuard / OpenVPN TUN 网卡）
-        if ((int)nic.NetworkInterfaceType is 53 or 1)
+        if ((int)type is 53 or 1)
             return true;
-        string desc = $"{nic.Name} {nic.Description}";
+        string desc = $"{name ?? ""} {description ?? ""}";
         return desc.Contains("Virtual", StringComparison.OrdinalIgnoreCase)
             || desc.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
             || desc.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)

@@ -644,13 +644,22 @@ public sealed class NettopTrafficTracker
         public bool SeenThisRound;
     }
 
+    private const int MaxRetiredNames = 256;
+
     private readonly object _gate = new();
     private readonly Dictionary<int, PidState> _byPid = new(64);
+    private readonly Dictionary<string, (long In, long Out)> _retiredByName = new(StringComparer.OrdinalIgnoreCase);
     private AppTrafficStat[] _current = Array.Empty<AppTrafficStat>();
     private bool _ready;
 
     public AppTrafficStat[] CurrentApps { get { lock (_gate) return _current; } }
     public bool IsReady { get { lock (_gate) return _ready; } }
+
+    /// <summary>测试用：当前活跃 PID 槽位数（验证已退出 PID 立即回收不泄漏）。</summary>
+    internal int ActivePidCountForTest { get { lock (_gate) return _byPid.Count; } }
+
+    /// <summary>测试用：已归档的退出进程名数量（验证上限 256 裁剪）。</summary>
+    internal int RetiredNameCountForTest { get { lock (_gate) return _retiredByName.Count; } }
 
     /// <summary>解析 <c>nettop -P -x -L 1 -J bytes_in,bytes_out</c> 原始 CSV 输出。</summary>
     public static List<RawRow> ParseOutput(string? output)
@@ -736,7 +745,10 @@ public sealed class NettopTrafficTracker
                 }
                 else
                 {
-                    // 首次见到该 PID（或 PID 被新进程复用）：仅建立基线，不把历史累计当成瞬时峰值
+                    // PID 被新进程复用时先归档旧进程会话累计，再以新进程当前计数为基线
+                    if (st is not null && (st.SessionIn > 0 || st.SessionOut > 0))
+                        RetireToNameLocked(st.Name, st.SessionIn, st.SessionOut);
+
                     _byPid[row.Pid] = new PidState
                     {
                         Name = row.Name,
@@ -747,43 +759,50 @@ public sealed class NettopTrafficTracker
                 }
             }
 
-            // 清理已退出且无会话流量的僵尸 PID，避免长时间运行字典无限增长
-            List<int>? stalePids = null;
+            // 凡本轮消失的 PID 立即归档会话流量并移出 _byPid，防止长期运行 PID 泄漏或后续 PID 复用串账
+            List<int>? exitedPids = null;
             foreach (var (pid, st) in _byPid)
             {
-                if (!st.SeenThisRound && st.SessionIn == 0 && st.SessionOut == 0)
+                if (!st.SeenThisRound)
                 {
-                    stalePids ??= new List<int>(8);
-                    stalePids.Add(pid);
+                    if (st.SessionIn > 0 || st.SessionOut > 0)
+                        RetireToNameLocked(st.Name, st.SessionIn, st.SessionOut);
+                    exitedPids ??= new List<int>(8);
+                    exitedPids.Add(pid);
                 }
             }
-            if (stalePids is not null)
+            if (exitedPids is not null)
             {
-                foreach (int pid in stalePids) _byPid.Remove(pid);
+                foreach (int pid in exitedPids) _byPid.Remove(pid);
             }
+            TrimRetiredLocked();
 
-            // 按应用名聚合多进程（如 Google Chrome / Code Helper）
+            // 按应用名聚合多进程（含已归档的退出进程会话累计）
             var byName = new Dictionary<string, (int Pid, double DownSpd, double UpSpd, long SessDown, long SessUp, int Conns)>(
                 StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, tot) in _retiredByName)
+            {
+                if (tot.In + tot.Out <= 0) continue;
+                byName[name] = (0, 0, 0, tot.In, tot.Out, 0);
+            }
             foreach (var (pid, st) in _byPid)
             {
-                if (!st.SeenThisRound && st.SessionIn + st.SessionOut == 0) continue;
                 if (st.DownSpeed <= 0 && st.UpSpeed <= 0 && st.SessionIn + st.SessionOut == 0) continue;
 
                 if (byName.TryGetValue(st.Name, out var acc))
                 {
-                    int primaryPid = st.DownSpeed + st.UpSpeed > acc.DownSpd + acc.UpSpd ? pid : acc.Pid;
+                    int primaryPid = acc.Pid == 0 || st.DownSpeed + st.UpSpeed > acc.DownSpd + acc.UpSpd ? pid : acc.Pid;
                     byName[st.Name] = (
                         primaryPid,
                         acc.DownSpd + st.DownSpeed,
                         acc.UpSpd + st.UpSpeed,
                         acc.SessDown + st.SessionIn,
                         acc.SessUp + st.SessionOut,
-                        acc.Conns + (st.SeenThisRound ? 1 : 0));
+                        acc.Conns + 1);
                 }
                 else
                 {
-                    byName[st.Name] = (pid, st.DownSpeed, st.UpSpeed, st.SessionIn, st.SessionOut, st.SeenThisRound ? 1 : 0);
+                    byName[st.Name] = (pid, st.DownSpeed, st.UpSpeed, st.SessionIn, st.SessionOut, 1);
                 }
             }
 
@@ -805,7 +824,7 @@ public sealed class NettopTrafficTracker
                 {
                     Pid = kv.Value.Pid,
                     Name = kv.Key,
-                    ExePath = exePathResolver?.Invoke(kv.Value.Pid) ?? "",
+                    ExePath = kv.Value.Pid > 0 ? (exePathResolver?.Invoke(kv.Value.Pid) ?? "") : "",
                     DownSpeed = kv.Value.DownSpd,
                     UpSpeed = kv.Value.UpSpd,
                     SessionDown = kv.Value.SessDown,
@@ -824,8 +843,31 @@ public sealed class NettopTrafficTracker
         lock (_gate)
         {
             _byPid.Clear();
+            _retiredByName.Clear();
             _current = Array.Empty<AppTrafficStat>();
         }
+    }
+
+    private void RetireToNameLocked(string name, long sessionIn, long sessionOut)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        if (_retiredByName.TryGetValue(name, out var prev))
+            _retiredByName[name] = (prev.In + sessionIn, prev.Out + sessionOut);
+        else
+            _retiredByName[name] = (sessionIn, sessionOut);
+    }
+
+    private void TrimRetiredLocked()
+    {
+        if (_retiredByName.Count <= MaxRetiredNames) return;
+        var kept = _retiredByName
+            .OrderByDescending(kv => kv.Value.In + kv.Value.Out)
+            .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxRetiredNames)
+            .ToArray();
+        _retiredByName.Clear();
+        foreach (var kv in kept)
+            _retiredByName[kv.Key] = kv.Value;
     }
 
     private static int FindColumn(string[] cols, string name)

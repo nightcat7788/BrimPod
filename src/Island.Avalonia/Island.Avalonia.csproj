@@ -42,41 +42,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
 
-  <!-- 与 Windows 版共享：数据模型 / 配额（纯 .NET 跨平台）/ 弹簧 / 天气 / 设置 -->
+  <!-- 与 Windows 版共享：Core 监控/配额/算法模块 + Shared 弹簧/天气/设置（纯 .NET 8，零 UI 依赖） -->
   <ItemGroup>
-    <Compile Include="..\Island.Core\Monitoring\MonitorModels.cs" Link="Merged\MonitorModels.cs" />
-    <Compile Include="..\Island.Core\Monitoring\NetworkTrafficLedger.cs" Link="Merged\NetworkTrafficLedger.cs" />
-    <Compile Include="..\Island.Core\Monitoring\Reading.cs" Link="Merged\Reading.cs" />
-    <Compile Include="..\Island.Core\Monitoring\SamplerDemand.cs" Link="Merged\SamplerDemand.cs" />
-    <Compile Include="..\Island.Core\Monitoring\ThermalSensorGuard.cs" Link="Merged\ThermalSensorGuard.cs" />
-    <Compile Include="..\Island.Core\Monitoring\HidPeripheralProtocol.cs" Link="Merged\HidPeripheralProtocol.cs" />
-    <Compile Include="..\Island.Core\Monitoring\AirPodsBleParser.cs" Link="Merged\AirPodsBleParser.cs" />
-    <Compile Include="..\Island.Core\Monitoring\CountdownTimerEngine.cs" Link="Merged\CountdownTimerEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\LunarCalendarEngine.cs" Link="Merged\LunarCalendarEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\PetCompanionEngine.cs" Link="Merged\PetCompanionEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\DesktopPetPolicy.cs" Link="Merged\DesktopPetPolicy.cs" />
-    <Compile Include="..\Island.Core\Monitoring\IslandMotion.cs" Link="Merged\IslandMotion.cs" />
-    <Compile Include="..\Island.Core\Monitoring\LyricsEngine.cs" Link="Merged\LyricsEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\JsonPluginEngine.cs" Link="Merged\JsonPluginEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\AiQuotaModels.cs" Link="Merged\AiQuotaModels.cs" />
-    <Compile Include="..\Island.Core\Monitoring\ModelPricingCatalog.cs" Link="Merged\ModelPricingCatalog.cs" />
-    <Compile Include="..\Island.Core\Monitoring\LocalSessionParsers.cs" Link="Merged\LocalSessionParsers.cs" />
-    <Compile Include="..\Island.Core\Monitoring\AiQuotaEngine.cs" Link="Merged\AiQuotaEngine.cs" />
-    <Compile Include="..\Island.Core\Monitoring\UpdateChecker.cs" Link="Merged\UpdateChecker.cs" />
-    <Compile Include="..\Island.Core\Monitoring\WindowPolicy.cs" Link="Merged\WindowPolicy.cs" />
-    <Compile Include="..\Island.Core\Monitoring\Translator.cs" Link="Merged\Translator.cs" />
-    <Compile Include="..\Island.Core\Monitoring\WindowsLanguageDetector.cs" Link="Merged\WindowsLanguageDetector.cs" />
-    <Compile Include="..\Island.Core\Monitoring\I18n.cs" Link="Merged\I18n.cs" />
-    <Compile Include="..\Island.Core\Monitoring\ProcessRunner.cs" Link="Merged\ProcessRunner.cs" />
-    <!-- 温度/电量告警判定（Windows/macOS 共用；macOS 端此前没有告警能力，2026-12-08 补齐） -->
-    <Compile Include="..\Island.Core\Monitoring\AlertEvaluator.cs" Link="Merged\AlertEvaluator.cs" />
-    <Compile Include="..\Island.Core\Monitoring\PeripheralAlertEvaluator.cs" Link="Merged\PeripheralAlertEvaluator.cs" />
-    <Compile Include="..\Island.Core\Monitoring\BatteryHistory.cs" Link="Merged\BatteryHistory.cs" />
-    <Compile Include="..\Island.Core\Monitoring\McpReadOnlyServer.cs" Link="Merged\McpReadOnlyServer.cs" />
-    <Compile Include="..\Island.App\Animation\Spring.cs" Link="Merged\Spring.cs" />
-    <!-- 天气/设置是纯 .NET（Open-Meteo + JSON），跨平台直接复用 -->
-    <Compile Include="..\Island.App\Services\WeatherService.cs" Link="Merged\WeatherService.cs" />
-    <Compile Include="..\Island.App\Services\Settings.cs" Link="Merged\Settings.cs" />
+    <Compile Include="..\Island.Core\Monitoring\*.cs" Link="Merged\Core\%(Filename)%(Extension)" />
+    <Compile Include="..\Island.Core\Shared\*.cs" Link="Merged\Shared\%(Filename)%(Extension)" />
     <Compile Include="..\Island.App\Services\SqliteReadOnlyRunner.cs" Link="Merged\SqliteReadOnlyRunner.cs" />
   </ItemGroup>
 

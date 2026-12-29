@@ -70,7 +70,9 @@ public sealed class MediaPage : DpiAwareElement
 
     private static RadialGradientBrush AmbientAura(Color accent, bool isDark)
     {
-        return _ambientCache.GetOrAdd((accent, isDark), static k =>
+        var qAccent = Color.FromRgb((byte)(accent.R & 0xF8), (byte)(accent.G & 0xF8), (byte)(accent.B & 0xF8));
+        if (_ambientCache.Count > 64) _ambientCache.Clear();
+        return _ambientCache.GetOrAdd((qAccent, isDark), static k =>
         {
             var (c, dark) = k;
             byte a0 = (byte)(dark ? 42 : 28);

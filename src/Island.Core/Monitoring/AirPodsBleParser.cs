@@ -83,20 +83,6 @@ public static class AirPodsBleParser
         return TryParseApplePayload(manufacturerData, out reading);
     }
 
-    /// <summary>
-    /// 解析前缀包含 2 字节小端 Company ID（0x4C, 0x00）的原始厂商广播帧（例如 CoreBluetooth 原始字节）。
-    /// </summary>
-    public static bool TryParseManufacturerFrame(ReadOnlySpan<byte> rawManufacturerDataWithCompanyId, out AirPodsReading? reading)
-    {
-        if (rawManufacturerDataWithCompanyId.Length < 2 + MinPayloadBytes)
-        {
-            reading = null;
-            return false;
-        }
-        ushort companyId = (ushort)(rawManufacturerDataWithCompanyId[0] | (rawManufacturerDataWithCompanyId[1] << 8));
-        return TryParse(companyId, rawManufacturerDataWithCompanyId[2..], out reading);
-    }
-
     /// <summary>解析 Apple 0x004C 载荷（首字节应为 0x07，次字节应 &gt;= 0x19）。</summary>
     public static bool TryParseApplePayload(ReadOnlySpan<byte> payload, out AirPodsReading? reading)
     {
@@ -183,9 +169,6 @@ public static class AirPodsBleParser
         0x2620 => ("Beats Solo 4", true),
         _ => ("AirPods", false),
     };
-
-    /// <summary>返回汇总最小可用电量（%）；无可用槽位时返回 null。</summary>
-    public static int? GetMinAvailablePercent(AirPodsReading? reading) => reading?.MinAvailablePercent;
 
     /// <summary>
     /// 格式化多部件副标题（例如 <c>L 90% · R 85% · 盒 70%</c>；充电部件附带 ⚡ 标记）。

@@ -364,9 +364,7 @@ public static class LocalSessionParsers
             if (model == "unknown" && root.TryGetProperty("model", out var mObj) && mObj.ValueKind == JsonValueKind.Object)
                 model = ReadString(mObj, "modelID") ?? ReadString(mObj, "id") ?? "unknown";
             double? cost = ReadDouble(root, "cost");
-            var ts = timeCreatedMs > 1_000_000_000_000L
-                ? DateTimeOffset.FromUnixTimeMilliseconds(timeCreatedMs)
-                : DateTimeOffset.FromUnixTimeSeconds(Math.Max(0, timeCreatedMs));
+            if (NormalizeUnixTimestamp(timeCreatedMs) is not { } ts) return null;
 
             return new TokenUsageRecord(ts, model, inp, outp, cr, cw, cost, id);
         }
@@ -710,19 +708,19 @@ public sealed class SessionFileCache
                         var fallbackTs = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
 
                         long completeEnd = FindLastNewlineEnd(fs, fileLen);
+                        string fileKey = ComputeStableFileKey(path);
                         if (canAppendIncrementally
                             && prevEntry is not null
                             && completeEnd > prevEntry.CompleteOffset
                             && fileLen >= prevEntry.Length
                             && headerHash == prevEntry.HeaderHash)
                         {
-                            long span = completeEnd - prevEntry.CompleteOffset;
-                            var slice = new byte[span];
-                            fs.Seek(prevEntry.CompleteOffset, SeekOrigin.Begin);
-                            int read = ReadExact(fs, slice);
-                            using var ms = new MemoryStream(slice, 0, read, writable: false);
-                            using var sr = new StreamReader(ms);
-                            var delta = parser(ReadLines(sr), fallbackTs);
+                            long startOffset = prevEntry.CompleteOffset;
+                            long span = completeEnd - startOffset;
+                            fs.Seek(startOffset, SeekOrigin.Begin);
+                            using var sub = new BoundedReadStream(fs, span);
+                            using var sr = new StreamReader(sub, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 16384, leaveOpen: true);
+                            var delta = DisambiguateSyntheticKeys(parser(ReadLines(sr), fallbackTs), fileKey, startOffset);
                             if (delta.Count == 0)
                             {
                                 cached = prevEntry.Records;
@@ -751,12 +749,10 @@ public sealed class SessionFileCache
                             }
                             else
                             {
-                                var buf = new byte[readLen];
                                 fs.Seek(0, SeekOrigin.Begin);
-                                int read = ReadExact(fs, buf);
-                                using var ms = new MemoryStream(buf, 0, read, writable: false);
-                                using var sr = new StreamReader(ms);
-                                cached = parser(ReadLines(sr), fallbackTs);
+                                using var sub = new BoundedReadStream(fs, readLen);
+                                using var sr = new StreamReader(sub, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
+                                cached = DisambiguateSyntheticKeys(parser(ReadLines(sr), fallbackTs), fileKey, 0);
                             }
                         }
 
@@ -831,6 +827,35 @@ public sealed class SessionFileCache
         return hc.ToHashCode();
     }
 
+    private static List<TokenUsageRecord> DisambiguateSyntheticKeys(
+        List<TokenUsageRecord> records, string fileKey, long startOffset)
+    {
+        for (int i = 0; i < records.Count; i++)
+        {
+            string? k = records[i].DedupKey;
+            if (string.IsNullOrEmpty(k)) continue;
+            if (k.StartsWith("kimi:", StringComparison.Ordinal)
+                || k.StartsWith("agy:", StringComparison.Ordinal)
+                || k.StartsWith("codex:", StringComparison.Ordinal))
+            {
+                records[i] = records[i] with { DedupKey = $"{k}@{fileKey}:{startOffset}" };
+            }
+        }
+        return records;
+    }
+
+    private static string ComputeStableFileKey(string path)
+    {
+        string full = Path.GetFullPath(path);
+        ulong h = 14695981039346656037UL;
+        for (int i = 0; i < full.Length; i++)
+        {
+            h ^= char.ToUpperInvariant(full[i]);
+            h *= 1099511628211UL;
+        }
+        return h.ToString("x16", CultureInfo.InvariantCulture);
+    }
+
     private static IEnumerable<string> ReadLines(StreamReader sr)
     {
         while (sr.ReadLine() is { } line)
@@ -842,5 +867,49 @@ public sealed class SessionFileCache
                 continue;
             yield return line;
         }
+    }
+
+    /// <summary>有界只读流包装器：直接从 FileStream 顺序读取至多 <c>maxBytes</c> 字节，零大数组分配且支持超过 2 GiB 文件。</summary>
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _length;
+        private long _remaining;
+
+        public BoundedReadStream(Stream inner, long maxBytes)
+        {
+            _inner = inner;
+            _length = Math.Max(0L, maxBytes);
+            _remaining = _length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _length;
+        public override long Position { get => _length - _remaining; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0 || count <= 0) return 0;
+            int toRead = (int)Math.Min(count, _remaining);
+            int n = _inner.Read(buffer, offset, toRead);
+            if (n > 0) _remaining -= n;
+            return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (_remaining <= 0 || buffer.IsEmpty) return 0;
+            int toRead = (int)Math.Min(buffer.Length, _remaining);
+            int n = _inner.Read(buffer[..toRead]);
+            if (n > 0) _remaining -= n;
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

@@ -773,19 +773,35 @@ internal static class HidPeripheralBatteryService
         return h.IsInvalid ? null : h;
     }
 
-    private static IntPtr AllocOverlapped(ManualResetEvent ev)
+    private static IntPtr AllocOverlapped(ManualResetEvent ev, out bool addedRef)
     {
-        IntPtr ovPtr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
-        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
-        Marshal.StructureToPtr(ov, ovPtr, fDeleteOld: false);
-        return ovPtr;
+        addedRef = false;
+        ev.SafeWaitHandle.DangerousAddRef(ref addedRef);
+        IntPtr ovPtr = IntPtr.Zero;
+        try
+        {
+            ovPtr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
+            var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+            Marshal.StructureToPtr(ov, ovPtr, fDeleteOld: false);
+            return ovPtr;
+        }
+        catch
+        {
+            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
+            if (addedRef)
+            {
+                ev.SafeWaitHandle.DangerousRelease();
+                addedRef = false;
+            }
+            throw;
+        }
     }
 
     /// <summary>
     /// 提取同一物理 USB/蓝牙接收器的实例分组键（剥离 &amp;col01 / &amp;mi_02 等子集合后缀，保留端口实例 ID），
     /// 既能在同一接收器枚举多个 HID 集合时去重，又不会把第二只同型号接收器/手柄误吞掉。
     /// </summary>
-    private static string ExtractPhysicalInstanceKey(string path, ushort vid, ushort pid)
+    internal static string ExtractPhysicalInstanceKey(string path, ushort vid, ushort pid)
     {
         string low = path.ToLowerInvariant();
         int hash1 = low.IndexOf('#');
@@ -807,9 +823,11 @@ internal static class HidPeripheralBatteryService
         if (data.Length == 0) return false;
         IntPtr mem = Marshal.AllocHGlobal(data.Length);
         var ev = new ManualResetEvent(false);
-        IntPtr ovPtr = AllocOverlapped(ev);
+        bool addedRef = false;
+        IntPtr ovPtr = IntPtr.Zero;
         try
         {
+            ovPtr = AllocOverlapped(ev, out addedRef);
             Marshal.Copy(data, 0, mem, data.Length);
             bool ok = WriteFile(handle, mem, (uint)data.Length, out _, ovPtr);
             if (!ok)
@@ -830,10 +848,11 @@ internal static class HidPeripheralBatteryService
         finally
         {
             if (mem != IntPtr.Zero) Marshal.FreeHGlobal(mem);
-            // 仅在内核 IRP 确认已结束或已取消时才释放 OVERLAPPED 与事件句柄，防止句柄复用后晚到完成信号污染其他等待对象
+            // 仅在内核 IRP 确认已结束或已取消时才释放 OVERLAPPED 与事件句柄引用，防止 GC 终结器提前关闭内核仍在使用的事件句柄
             if (ovPtr != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(ovPtr);
+                if (addedRef) ev.SafeWaitHandle.DangerousRelease();
                 ev.Dispose();
             }
         }
@@ -844,9 +863,11 @@ internal static class HidPeripheralBatteryService
         if (length <= 0) return null;
         IntPtr mem = Marshal.AllocHGlobal(length);
         var ev = new ManualResetEvent(false);
-        IntPtr ovPtr = AllocOverlapped(ev);
+        bool addedRef = false;
+        IntPtr ovPtr = IntPtr.Zero;
         try
         {
+            ovPtr = AllocOverlapped(ev, out addedRef);
             bool ok = ReadFile(handle, mem, (uint)length, out uint bytesRead, ovPtr);
             if (!ok)
             {
@@ -873,6 +894,7 @@ internal static class HidPeripheralBatteryService
             if (ovPtr != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(ovPtr);
+                if (addedRef) ev.SafeWaitHandle.DangerousRelease();
                 ev.Dispose();
             }
         }
@@ -1083,9 +1105,11 @@ internal static class HidPeripheralBatteryService
     {
         IntPtr mem = Marshal.AllocHGlobal(buffer.Length);
         var ev = new ManualResetEvent(false);
-        IntPtr ovPtr = AllocOverlapped(ev);
+        bool addedRef = false;
+        IntPtr ovPtr = IntPtr.Zero;
         try
         {
+            ovPtr = AllocOverlapped(ev, out addedRef);
             Marshal.Copy(buffer, 0, mem, buffer.Length);
             bool ok = DeviceIoControl(handle, ioctl, mem, (uint)buffer.Length, mem, (uint)buffer.Length, out _, ovPtr);
             if (!ok)
@@ -1109,6 +1133,7 @@ internal static class HidPeripheralBatteryService
             if (ovPtr != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(ovPtr);
+                if (addedRef) ev.SafeWaitHandle.DangerousRelease();
                 ev.Dispose();
             }
         }

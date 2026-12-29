@@ -102,8 +102,6 @@ public static class Easing
         if (x > hi) return hi;
         return x;
     }
-    public static double Lerp(double a, double b, double t) => a + (b - a) * t;
-    public static double Smooth(double t) { t = Clamp(t, 0, 1); return t * t * (3 - 2 * t); }
     public static double EaseOut(double t) { t = Clamp(t, 0, 1); return 1 - Math.Pow(1 - t, 3); }
 }
 

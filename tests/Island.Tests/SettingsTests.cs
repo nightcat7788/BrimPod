@@ -67,7 +67,7 @@ internal static class SettingsTests
         check("默认 combo 显示项不与表盘组重复摆 CPU/GPU/内存数字",
             !combo.Contains("cpu") && !combo.Contains("gpu") && !combo.Contains("mem"));
         check("默认设置的开关与阈值是出厂值",
-            s.AlwaysOnTop && s.HideFullscreen && s.PetAutoCycle && s.AutoCycleViews && s.IndicatorOnMaximize
+            s.AlwaysOnTop && s.HideFullscreen && s.AutoCycleViews && s.IndicatorOnMaximize
             && !s.AlwaysVisible && !s.ClickThrough && s.TempAlertEnabled && s.SoftwareRender
             && s.TempAlertThreshold == 90 && s.BatteryAlertEnabled && s.BatteryAlertThreshold == 20
             && s.BatteryAlertTiered && s.BatteryHistoryEnabled
@@ -329,12 +329,12 @@ internal static class SettingsTests
         check("缺少的字段回落到默认值",
             loaded.Theme == "Pixel" && loaded.Edge == "top" && loaded.CompactView == "combo"
             && loaded.MonitorIntervalMs == 1000 && loaded.TempAlertThreshold == 90
-            && loaded.PetAutoCycle && loaded.AutoCycleViews && !loaded.ClickThrough);
+            && loaded.AutoCycleViews && !loaded.ClickThrough);
         // 旧键 PetAutoCycle 兼容迁移到统一的 AutoCycleViews
         File.WriteAllText(Settings.FilePath, "{ \"PetAutoCycle\": false, \"CapsuleDefaultV3\": true }");
         var legacyCycle = Settings.Load();
         check("旧字段 PetAutoCycle 兼容映射到统一的 AutoCycleViews",
-            !legacyCycle.AutoCycleViews && !legacyCycle.PetAutoCycle);
+            !legacyCycle.AutoCycleViews);
         // 双端默认悬浮圆角信息胶囊（DecorNotch=false）且字母环开启（DecorLetters=true）
         check("装饰默认值：悬浮胶囊且字母环开",
             !loaded.DecorNotch && loaded.DecorLetters);

@@ -645,10 +645,10 @@ public sealed class DesktopPetWindow : Window
         // 3. 大小 / 偶尔散步 / 始终置顶
         var sizeMenu = new MenuItem { Header = I18n.T("大小") };
         var sizeItems = new List<object>();
-        foreach (string sz in Settings.DesktopPetSizeValues)
+        foreach (var (szId, szLabel) in PetUiCatalog.DesktopPetSizes)
         {
-            string captured = sz;
-            sizeItems.Add(CheckItem(DesktopPetPolicy.GetSizeLabel(captured), _size == captured,
+            string captured = szId;
+            sizeItems.Add(CheckItem(szLabel, _size == captured,
                 () => _host.SetSize(captured), radio: true));
         }
         sizeMenu.ItemsSource = sizeItems;

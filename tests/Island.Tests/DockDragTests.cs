@@ -17,30 +17,6 @@ internal static class DockDragTests
             && DockDragPolicy.SuppressHoverOpen(false, true, false)
             && DockDragPolicy.SuppressHoverOpen(false, false, true));
 
-        check("Dock 吸附：上边缘保持水平中心",
-            DockDragPolicy.SnapToNearestEdge(500, 10, 0, 0, 1000, 800) is { Edge: "top", PosAlongEdge: 0.5 });
-        check("Dock 吸附：右边缘保持垂直中心",
-            DockDragPolicy.SnapToNearestEdge(990, 400, 0, 0, 1000, 800) is { Edge: "right", PosAlongEdge: 0.5 });
-        check("Dock 吸附：下边缘保持水平中心",
-            DockDragPolicy.SnapToNearestEdge(500, 790, 0, 0, 1000, 800) is { Edge: "bottom", PosAlongEdge: 0.5 });
-
-        var left = DockDragPolicy.SnapToNearestEdge(10, 200, 0, 0, 1000, 800);
-        check("Dock 吸附：左边缘保存沿边归一化位置",
-            left.Edge == "left" && Math.Abs(left.PosAlongEdge - 0.25) < 1e-9);
-        check("Dock 吸附：越界位置先钳制，比例保留安全边界",
-            DockDragPolicy.SnapToNearestEdge(-100, -100, 0, 0, 1000, 800).PosAlongEdge == 0.02);
-        check("Dock 吸附：非法工作区返回顶部中心而不是 NaN",
-            DockDragPolicy.SnapToNearestEdge(double.NaN, 0, 0, 0, 0, 0) is { Edge: "top", PosAlongEdge: 0.5 });
-
-        check("Dock 吸附：按本体半宽留边，拖到屏幕角上整条胶囊仍在屏幕内",
-            DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "top", PosAlongEdge: 0.211 }
-            && DockDragPolicy.SnapToNearestEdge(1080, -80, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "top", PosAlongEdge: 0.789 });
-        check("Dock 吸附：左右停靠按本体半高留边，选边仍按实际松手位置",
-            DockDragPolicy.SnapToNearestEdge(995, 10, 0, 0, 1000, 800, marginX: 211, marginY: 27) is { Edge: "right", PosAlongEdge: 0.03375 });
-        check("Dock 吸附：留边超过工作区一半时退回中线，非法留边按 0 处理",
-            DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, marginX: 600, marginY: 600).PosAlongEdge == 0.5
-            && DockDragPolicy.SnapToNearestEdge(-80, -80, 0, 0, 1000, 800, double.NaN, double.PositiveInfinity) is { Edge: "top", PosAlongEdge: 0.02 });
-
         // 模拟 macOS 连续两帧拖动（起拖窗位 500、抓取相对窗位 100）：
         // 第 1 帧屏幕指针 620（相对 500 为 120）→ 窗位 520；
         // 第 2 帧屏幕指针 621（相对新窗位 520 为 101）→ 窗位 521（不能弹回 501）。

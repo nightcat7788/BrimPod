@@ -321,6 +321,7 @@ internal static class RenderKit
             if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) return null;
             long stamp = System.IO.File.GetLastWriteTimeUtc(path).Ticks;
             string key = path + "|" + stamp + "|" + (dark ? "d" : "l");
+            if (_wallpaperAccents.Count > 16) _wallpaperAccents.Clear();
             return _wallpaperAccents.GetOrAdd(key, _ => DecodeWallpaperAccent(path, dark));
         }
         catch { return null; }
@@ -437,18 +438,14 @@ internal static class RenderKit
         }
     }
 
+    internal static Color ToWpf(Island.Core.Monitoring.RgbaColor c) => Color.FromArgb(c.A, c.R, c.G, c.B);
+    internal static Island.Core.Monitoring.RgbaColor ToRgba(Color c) => new(c.A, c.R, c.G, c.B);
+
     private static Color MixColor(Color a, Color b, double t)
-    {
-        t = Math.Clamp(t, 0.0, 1.0);
-        return Color.FromArgb(
-            (byte)Math.Clamp(Math.Round(a.A + (b.A - a.A) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.R + (b.R - a.R) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.G + (b.G - a.G) * t), 0, 255),
-            (byte)Math.Clamp(Math.Round(a.B + (b.B - a.B) * t), 0, 255));
-    }
+        => ToWpf(Island.Core.Monitoring.ColorMath.MixColor(ToRgba(a), ToRgba(b), t));
 
     private static Color WithAlpha(Color c, double alpha)
-        => Color.FromArgb((byte)Math.Clamp(Math.Round(alpha), 0, 255), c.R, c.G, c.B);
+        => ToWpf(Island.Core.Monitoring.ColorMath.WithAlpha(ToRgba(c), alpha));
 
     /// <summary>
     /// 145° 斜向五段双峰液态玻璃折光画刷（参考 Qyin Liquid Glass 2.0 layered 光学路径, MIT）：

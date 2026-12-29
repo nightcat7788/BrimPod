@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <!-- InpOutSmnService 里有指针字段（物理内存映射），编译它需要 unsafe -->
+    <!-- 测试工程覆盖 Native P/Invoke 与托管逻辑，需启用 unsafe -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- macOS 上交叉编译 Windows 目标（与主工程一致） -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -24,11 +24,10 @@
 
   <!-- 与主工程"源码合并进单一 exe"思路一致：把被测源文件链接进来（不生成额外 DLL） -->
   <ItemGroup>
-    <Compile Include="..\..\src\Island.App\Services\Settings.cs" Link="Merged\App\Settings.cs" />
+    <!-- 跨平台共享基础模块（Settings / WeatherService / Spring 等，零 UI/NuGet 依赖） -->
+    <Compile Include="..\..\src\Island.Core\Shared\*.cs" Link="Merged\Shared\%(Filename)%(Extension)" />
     <!-- WPF 渲染模式开关（只是按设置给一个静态属性赋值，依赖 Settings + WPF） -->
     <Compile Include="..\..\src\Island.App\Services\RenderModeSetting.cs" Link="Merged\App\RenderModeSetting.cs" />
-    <!-- 天气代次/取消：注入 HTTP 替身，测试绝不访问网络 -->
-    <Compile Include="..\..\src\Island.App\Services\WeatherService.cs" Link="Merged\App\WeatherService.cs" />
     <!-- 热键 UI 调度：注入调度器，不启动 Avalonia 或热键探针 -->
     <Compile Include="..\..\src\Island.Avalonia\HotKeyClient.cs" Link="Merged\Avalonia\HotKeyClient.cs" />
     <!-- 剪贴板去重：只测纯判断，不读取系统剪贴板 -->
@@ -42,10 +41,10 @@
     <Compile Include="..\..\src\Island.App\Services\PawnIoDetector.cs" Link="Merged\App\PawnIoDetector.cs" />
     <!-- 开机自启计划任务 XML 生成、解析与目录 ACL 安全校验 -->
     <Compile Include="..\..\src\Island.App\Services\StartupService.cs" Link="Merged\App\StartupService.cs" />
+    <!-- 线程池驱动定时合并与代次作废（零 NuGet） -->
+    <Compile Include="..\..\src\Island.App\Services\PromptTimer.cs" Link="Merged\App\PromptTimer.cs" />
     <!-- Windows DPAPI 凭据加密往返与损坏密文兜底实测 -->
     <Compile Include="..\..\src\Island.App\Services\AiQuotaHostServices.cs" Link="Merged\App\AiQuotaHostServices.cs" />
-    <!-- 动画数值安全（2026-11-23 首帧 Rect 宽高为 NaN 崩窗的回归）：弹簧 + 缓动 -->
-    <Compile Include="..\..\src\Island.App\Animation\Spring.cs" Link="Merged\App\Spring.cs" />
     <!-- 渲染矩形夹紧 RenderKit.SafeRect（依赖 Spring + Theme，测试工程已启用 WPF） -->
     <Compile Include="..\..\src\Island.App\Controls\RenderKit.cs" Link="Merged\App\RenderKit.cs" />
     <!-- 注意：Island.Native 依赖 System.Management NuGet 包，
@@ -58,9 +57,6 @@
     <Compile Include="..\..\src\Island.Native\NativeProcessSnapshot.cs" Link="Merged\NativeProcessSnapshot.cs" />
     <!-- 应用级网络流量采样器（纯 P/Invoke iphlpapi，无 NuGet 依赖） -->
     <Compile Include="..\..\src\Island.Native\ProcessTrafficSampler.cs" Link="Merged\ProcessTrafficSampler.cs" />
-    <!-- macOS 端纯逻辑（零 Avalonia 依赖，2026-12-08 P2-6 新增）：
-         ClipLogic 从 ClipboardHistory.cs 拆出，避免测试工程（WPF）链接 Avalonia。 -->
-    <Compile Include="..\..\src\Island.Avalonia\ClipLogic.cs" Link="Merged\Avalonia\ClipLogic.cs" />
     <!-- PanicWatch 纯解析函数（TryParseFileNameUtc / ExtractSignature，零依赖） -->
     <Compile Include="..\..\src\Island.Avalonia\PanicWatch.cs" Link="Merged\Avalonia\PanicWatch.cs" />
     <!-- MacSecretStore 纯命令行批处理转义与跨平台零明文回退单测（零 Avalonia 依赖） -->

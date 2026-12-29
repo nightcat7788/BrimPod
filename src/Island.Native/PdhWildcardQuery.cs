@@ -318,25 +318,6 @@ internal sealed class PdhWildcardQuery : IDisposable
         finally { Marshal.FreeHGlobal(buf); }
     }
 
-    /// <summary>
-    /// 从实例名文本里取 (适配器, 引擎) 分组键（走运行期同一套解析规则，不碰 PDH）。
-    /// 供兜底路径（逐实例 PerformanceCounter）按同一口径分组用；解析不出时返回空串。
-    /// </summary>
-    internal static string GroupKeyOf(string instanceName)
-    {
-        if (string.IsNullOrEmpty(instanceName)) return "";
-        IntPtr buf = Marshal.StringToHGlobalUni(instanceName);
-        try
-        {
-            if (!TryGetAdapterKey(buf, out int adStart, out int adLen)) return "";
-            if (!TryGetEngineKey(buf, out int engStart, out int engLen)) return "";
-            string adapter = Marshal.PtrToStringUni(buf + adStart * 2, adLen) ?? "";
-            string engine = Marshal.PtrToStringUni(buf + engStart * 2, engLen) ?? "";
-            return adapter + "@" + engine;
-        }
-        finally { Marshal.FreeHGlobal(buf); }
-    }
-
     /// <summary>零分配读取以非负整数命名的实例（如逻辑核 0..N-1），跳过 "_Total" 等非数字项。</summary>
     public bool ReadIndexed(double[] target, double cap)
     {

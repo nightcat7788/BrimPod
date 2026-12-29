@@ -5,13 +5,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Island.Core.Monitoring;
 
 namespace Island.App.Services;
 
@@ -47,16 +46,17 @@ public static class ClipboardService
     private const int WM_CLIPBOARDUPDATE = 0x031D;
 
     private const int Max = 50;
-    private const int MaxPinnedCount = 50;
-    private const int MaxSingleTextChars = 256 * 1024;
-    private const int MaxSingleImagePngBytes = 2 * 1024 * 1024;
+    private const int MaxPinnedCount = SharedClipRetention.DefaultMaxPinnedCount;
+    private const int MaxSingleTextChars = SharedClipRetention.MaxSingleTextChars;
     private const long MaxTotalBytes = 4 * 1024 * 1024;
     private const long MaxPinnedBytes = 16L * 1024 * 1024;
-    private const long MaxHistoryFileBytes = 24L * 1024 * 1024;
-    private const int MaxLoadedRows = 120;
+    private const long SuppressGraceMs = 250;
     private static string _retention = "session";
     private static bool _initialLoadPending;
-    private static long _saveVersion;
+    private static int _suppressDepth;
+    private static long _suppressUntilTick;
+    private static SharedClipHistoryStore? _store;
+    private static string? _storeDirCache;
 
     private static readonly string[] BuiltinExcluded =
     {
@@ -75,10 +75,55 @@ public static class ClipboardService
     private static Thread? _reader;
     private static bool _detached;
 
-    private static string HistoryFilePath => Path.Combine(
+    private static string StoreDirPath => Path.Combine(
         Settings.DirectoryOverride ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIsland"),
-        "clipboard-history.json");
+        "clipboard");
+
+    private static SharedClipHistoryStore GetStore()
+    {
+        string dir = StoreDirPath;
+        lock (_saveGate)
+        {
+            if (_store is null || !string.Equals(_storeDirCache, dir, StringComparison.OrdinalIgnoreCase))
+            {
+                _store?.Dispose();
+                _store = new SharedClipHistoryStore(dir, Max, MaxTotalBytes, MaxPinnedCount, MaxPinnedBytes);
+                _storeDirCache = dir;
+            }
+            return _store;
+        }
+    }
+
+    /// <summary>
+    /// 线程安全地临时抑制剪贴板历史记录（支持嵌套，释放后保留 250ms 宽限期以吸收异步 WM_CLIPBOARDUPDATE）。
+    /// </summary>
+    public static IDisposable SuppressRecording()
+    {
+        Interlocked.Increment(ref _suppressDepth);
+        return new SuppressScope();
+    }
+
+    internal static bool IsRecordingSuppressed
+        => Volatile.Read(ref _suppressDepth) > 0
+           || Environment.TickCount64 < Volatile.Read(ref _suppressUntilTick);
+
+    private sealed class SuppressScope : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            long until = Environment.TickCount64 + SuppressGraceMs;
+            while (true)
+            {
+                long prev = Volatile.Read(ref _suppressUntilTick);
+                if (prev >= until) break;
+                if (Interlocked.CompareExchange(ref _suppressUntilTick, until, prev) == prev) break;
+            }
+            Interlocked.Decrement(ref _suppressDepth);
+        }
+    }
 
     public static void Attach(IntPtr hwnd, string retention = "session")
     {
@@ -138,7 +183,7 @@ public static class ClipboardService
 
     public static void Detach()
     {
-        SaveIfNeeded();
+        SaveIfNeeded(flush: true);
         if (_source is not null && _hook is not null) _source.RemoveHook(_hook);
         if (_hwnd != IntPtr.Zero) RemoveClipboardFormatListener(_hwnd);
         _source = null;
@@ -152,13 +197,7 @@ public static class ClipboardService
         }
     }
 
-    public static int RetentionDays(string? policy) => policy switch
-    {
-        "1d" => 1,
-        "7d" => 7,
-        "30d" => 30,
-        _ => 0,
-    };
+    public static int RetentionDays(string? policy) => SharedClipRetention.RetentionDays(policy);
 
     public static void SetRetention(string? policy, bool loadIfPersisted = false)
     {
@@ -179,13 +218,16 @@ public static class ClipboardService
     {
         if (msg == WM_CLIPBOARDUPDATE)
         {
-            try
+            if (!IsRecordingSuppressed)
             {
-                uint seq = GetClipboardSequenceNumber();
-                EnsureReader();
-                _queue?.Add(() => Record(seq));
+                try
+                {
+                    uint seq = GetClipboardSequenceNumber();
+                    EnsureReader();
+                    _queue?.Add(() => Record(seq));
+                }
+                catch { }
             }
-            catch { }
             handled = false;
         }
         return IntPtr.Zero;
@@ -240,7 +282,7 @@ public static class ClipboardService
         return false;
     }
 
-    /// <summary>纯函数识别文本类型（供单测与生产共用）：link / color / code / common。</summary>
+    /// <summary>纯函数识别文本类型（委托给 <see cref="SharedClipClassifier"/>，供单测与生产共用）：link / color / code / common。</summary>
     internal static (string Category, int Lines, string? HexColor) ClassifyText(string full)
     {
         if (string.IsNullOrWhiteSpace(full)) return ("common", 1, null);
@@ -249,46 +291,31 @@ public static class ClipboardService
         for (int i = 0; i < full.Length; i++)
             if (full[i] == '\n') lines++;
 
-        if (lines == 1 && ColorHexRegex.IsMatch(trimmed))
-            return ("color", 1, NormalizeHexColor(trimmed));
-
-        if (lines == 1 && (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                        || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            && !trimmed.Any(char.IsWhiteSpace))
-            return ("link", 1, null);
-
-        if (LooksLikeCode(trimmed, lines))
-            return ("code", lines, null);
-
-        return ("common", lines, null);
+        var kind = SharedClipClassifier.Classify(full);
+        return kind switch
+        {
+            SharedClipKind.Link => ("link", lines, null),
+            SharedClipKind.Color => ("color", lines, TryNormalizeHexColor(trimmed)),
+            SharedClipKind.Code => ("code", lines, null),
+            _ => ("common", lines, null),
+        };
     }
 
-    private static readonly Regex ColorHexRegex = new(@"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");
-
-    private static string NormalizeHexColor(string hex)
+    private static string? TryNormalizeHexColor(string s)
     {
-        // CSS #RRGGBBAA 统一截取前 7 位 #RRGGBB 用于实心预览块
-        return hex.Length == 9 ? hex[..7].ToUpperInvariant() : hex.ToUpperInvariant();
-    }
-
-    private static bool LooksLikeCode(string s, int lines)
-    {
-        int score = 0;
-        if (lines >= 2 && (s.Contains("  ") || s.Contains('\t'))) score++;
-        if (s.Contains('{') && s.Contains('}')) score += 2;
-        if (s.Contains("=>") || s.Contains("->") || s.Contains("::")) score += 2;
-        if (s.Contains("public ") || s.Contains("private ") || s.Contains("function ")
-            || s.Contains("const ") || s.Contains("import ") || s.Contains("using ")
-            || s.Contains("def ") || s.Contains("SELECT ", StringComparison.OrdinalIgnoreCase))
-            score += 2;
-        if (lines >= 2 && (s.Contains(';') || s.Contains("()"))) score++;
-        return score >= 2;
+        if (!s.StartsWith('#')) return null;
+        if (s.Length == 4)
+            return $"#{s[1]}{s[1]}{s[2]}{s[2]}{s[3]}{s[3]}".ToUpperInvariant();
+        if (s.Length == 7) return s.ToUpperInvariant();
+        if (s.Length == 9) return s[..7].ToUpperInvariant();
+        return null;
     }
 
     private static void Record(uint seq)
     {
         try
         {
+            if (IsRecordingSuppressed) return;
             if (GetClipboardSequenceNumber() != seq) return;
 
             string? owner = GetClipboardOwnerProcessName();
@@ -518,74 +545,45 @@ public static class ClipboardService
         if (list.Count == 1 && !list[0].Pinned && now - list[0].At > maxAge)
             list.RemoveAt(0);
 
-        int pinnedCount = 0;
-        long pinnedBytes = 0;
-        foreach (var it in list)
+        if (list.Count == 0) return;
+
+        // 委托共享核心 SharedClipRetention.TrimExcess 执行常驻独立预算与滑动窗口淘汰
+        var shared = new List<SharedClipItem>(list.Count);
+        for (int i = 0; i < list.Count; i++)
         {
-            if (it.Pinned)
+            var it = list[i];
+            shared.Add(new SharedClipItem(it.At, i.ToString(), MapToSharedKind(it), it.Full)
             {
-                pinnedCount++;
-                pinnedBytes += ItemBytes(it);
-            }
+                Image = it.ImagePng,
+                Pinned = it.Pinned,
+                Lines = it.Lines,
+            });
         }
 
-        // 1) 常驻条目独立硬预算（超出时从最旧的常驻项淘汰，保护 index 0）
-        if (maxPinnedCount > 0 && pinnedCount > maxPinnedCount)
-        {
-            for (int i = list.Count - 1; i >= 1 && pinnedCount > maxPinnedCount; i--)
-            {
-                if (!list[i].Pinned) continue;
-                pinnedCount--;
-                pinnedBytes -= ItemBytes(list[i]);
-                list.RemoveAt(i);
-            }
-        }
-        if (maxPinnedBytes > 0 && pinnedBytes > maxPinnedBytes)
-        {
-            for (int i = list.Count - 1; i >= 1 && pinnedBytes > maxPinnedBytes && pinnedCount > 1; i--)
-            {
-                if (!list[i].Pinned) continue;
-                pinnedCount--;
-                pinnedBytes -= ItemBytes(list[i]);
-                list.RemoveAt(i);
-            }
-        }
+        SharedClipRetention.TrimExcess(shared, maxCount, maxBytes, maxPinnedCount, maxPinnedBytes);
+        if (shared.Count == list.Count) return;
 
-        // 2) 非常驻条目滑动窗口预算（绝不删刚复制的 index 0）
-        int effectiveMaxCount = Math.Max(maxCount, pinnedCount + Math.Max(1, Math.Min(10, maxCount / 2)));
-        while (list.Count > effectiveMaxCount)
+        var kept = new List<ClipboardItem>(shared.Count);
+        for (int i = 0; i < shared.Count; i++)
         {
-            int victim = FindLastUnpinned(list, minIndex: 1);
-            if (victim < 0) break;
-            list.RemoveAt(victim);
+            if (int.TryParse(shared[i].Preview, out int idx) && idx >= 0 && idx < list.Count)
+                kept.Add(list[idx]);
         }
-
-        long effectiveMaxBytes = Math.Max(maxBytes, pinnedBytes + Math.Max(1, maxBytes / 2));
-        long total = EstimateBytes(list);
-        while (total > effectiveMaxBytes && list.Count > 1)
-        {
-            int victim = FindLastUnpinned(list, minIndex: 1);
-            if (victim < 0) break;
-            total -= ItemBytes(list[victim]);
-            list.RemoveAt(victim);
-        }
+        list.Clear();
+        list.AddRange(kept);
     }
 
-    private static int FindLastUnpinned(List<ClipboardItem> list, int minIndex = 0)
+    private static SharedClipKind MapToSharedKind(ClipboardItem item)
     {
-        for (int i = list.Count - 1; i >= minIndex; i--)
-            if (!list[i].Pinned) return i;
-        return -1;
-    }
-
-    private static long ItemBytes(ClipboardItem it)
-        => it.Full.Length * 2L + (it.ImagePng?.Length ?? 0);
-
-    private static long EstimateBytes(List<ClipboardItem> list)
-    {
-        long total = 0;
-        foreach (var it in list) total += ItemBytes(it);
-        return total;
+        if (string.Equals(item.Kind, "image", StringComparison.OrdinalIgnoreCase) || item.Category == "image")
+            return SharedClipKind.Image;
+        return item.Category switch
+        {
+            "link" => SharedClipKind.Link,
+            "code" => SharedClipKind.Code,
+            "color" => SharedClipKind.Color,
+            _ => SharedClipKind.Text,
+        };
     }
 
     private static void TrimLocked()
@@ -595,115 +593,84 @@ public static class ClipboardService
         TrimList(_items, Max, maxAge, MaxTotalBytes);
     }
 
-    private sealed class PersistedDto
-    {
-        public DateTime At { get; set; }
-        public string Kind { get; set; } = "text";
-        public string Preview { get; set; } = "";
-        public string Full { get; set; } = "";
-        public string Category { get; set; } = "common";
-        public int Lines { get; set; } = 1;
-        public bool Pinned { get; set; }
-        public string? HexColor { get; set; }
-        public byte[]? ImagePng { get; set; }
-    }
-
     private static void LoadLocked()
     {
         try
         {
-            string path = HistoryFilePath;
-            var fi = new FileInfo(path);
-            if (!fi.Exists || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
-                return;
-            if (fi.Length <= 0 || fi.Length > MaxHistoryFileBytes)
-                return;
-            string json = File.ReadAllText(fi.FullName);
-            var dtos = JsonSerializer.Deserialize<List<PersistedDto>>(json);
-            if (dtos is null || dtos.Count == 0) return;
+            var store = GetStore();
+            store.ClearAll();
+            store.Load(_retention);
+            var loaded = store.Items;
+            if (loaded.Count == 0) return;
+
             _items.Clear();
             uint seqSeed = 1;
-            int loadedCount = 0;
-            foreach (var d in dtos)
+            foreach (var s in loaded)
             {
-                if (loadedCount >= MaxLoadedRows) break;
-                string safeFull = (d.Full?.Length ?? 0) > MaxSingleTextChars
-                    ? d.Full![..MaxSingleTextChars]
-                    : (d.Full ?? "");
-                string safePreview = (d.Preview?.Length ?? 0) > 120
-                    ? d.Preview![..120]
-                    : (d.Preview ?? "");
-                byte[]? safePng = d.ImagePng is { Length: > 0 } png && png.Length <= MaxSingleImagePngBytes
-                    ? png
-                    : null;
-                if (string.Equals(d.Kind, "image", StringComparison.OrdinalIgnoreCase) && safePng is null && string.IsNullOrEmpty(safeFull))
-                    continue;
-                _items.Add(new ClipboardItem(d.At, d.Kind ?? "text", safePreview, safeFull)
+                bool isImage = s.Kind == SharedClipKind.Image;
+                string kind = isImage ? "image" : "text";
+                string category;
+                string? hexColor = null;
+                int lines = Math.Max(1, s.Lines);
+                if (isImage)
+                {
+                    category = "image";
+                }
+                else
+                {
+                    var (cat, ln, hex) = ClassifyText(s.Text);
+                    category = cat;
+                    lines = Math.Max(lines, ln);
+                    hexColor = hex;
+                }
+                _items.Add(new ClipboardItem(s.At, kind, s.Preview, s.Text)
                 {
                     Sequence = seqSeed++,
-                    Category = d.Category ?? "common",
-                    Lines = Math.Max(1, d.Lines),
-                    Pinned = d.Pinned,
-                    HexColor = d.HexColor,
-                    ImagePng = safePng,
+                    Category = category,
+                    Lines = lines,
+                    Pinned = s.Pinned,
+                    HexColor = hexColor,
+                    ImagePng = s.Image,
                 });
-                loadedCount++;
             }
         }
         catch { }
     }
 
-    private static void SaveIfNeeded()
+    private static void SaveIfNeeded() => SaveIfNeeded(flush: false);
+
+    private static void SaveIfNeeded(bool flush)
     {
         try
         {
-            string path = HistoryFilePath;
-            int days;
-            long version;
-            List<PersistedDto>? dtos = null;
+            string retention;
+            List<SharedClipItem>? snapshot = null;
             lock (_gate)
             {
                 if (_initialLoadPending) return;
-                version = ++_saveVersion;
-                days = RetentionDays(_retention);
-                if (days > 0)
+                retention = _retention;
+                if (RetentionDays(retention) > 0)
                 {
-                    dtos = _items.Select(x => new PersistedDto
+                    snapshot = new List<SharedClipItem>(_items.Count);
+                    foreach (var x in _items)
                     {
-                        At = x.At,
-                        Kind = x.Kind,
-                        Preview = x.Preview,
-                        Full = x.Full,
-                        Category = x.Category,
-                        Lines = x.Lines,
-                        Pinned = x.Pinned,
-                        HexColor = x.HexColor,
-                        ImagePng = x.ImagePng,
-                    }).ToList();
+                        snapshot.Add(new SharedClipItem(x.At, x.Preview, MapToSharedKind(x), x.Full)
+                        {
+                            Image = x.ImagePng,
+                            Pinned = x.Pinned,
+                            Lines = x.Lines,
+                        });
+                    }
                 }
             }
 
             lock (_saveGate)
             {
-                if (version < Interlocked.Read(ref _saveVersion)) return;
-                if (days <= 0)
-                {
-                    if (File.Exists(path)) File.Delete(path);
-                    return;
-                }
-
-                string dir = Path.GetDirectoryName(path)!;
-                Directory.CreateDirectory(dir);
-                string tmp = $"{path}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
-                try
-                {
-                    File.WriteAllText(tmp, JsonSerializer.Serialize(dtos));
-                    File.Move(tmp, path, overwrite: true);
-                }
-                finally
-                {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                }
+                var store = GetStore();
+                if (snapshot is not null) store.ReplaceAll(snapshot);
+                else store.ClearAll();
+                if (flush) store.FlushAndSave(retention);
+                else store.Save(retention);
             }
         }
         catch { }

@@ -63,6 +63,9 @@ public sealed class AiQuotaEngine : IDisposable
 
     private bool _active;
     private int _refreshing;
+    private long _configGeneration;
+    private int _pendingManualRefresh;
+    private volatile bool _disposed;
     private DateTimeOffset _lastRefreshUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastAgyCliUtc = DateTimeOffset.MinValue;
     private int _pricingSyncing;
@@ -198,6 +201,7 @@ public sealed class AiQuotaEngine : IDisposable
 
         lock (_gate)
         {
+            _configGeneration++;
             _columns = columns.Select(c => c.Clone()).ToList();
             var validIds = new HashSet<string>(_columns.Select(c => c.Id), StringComparer.Ordinal);
             foreach (string staleId in _snapshots.Keys.Where(k => !validIds.Contains(k)).ToArray())
@@ -213,12 +217,33 @@ public sealed class AiQuotaEngine : IDisposable
         EmitUpdated();
     }
 
-    /// <summary>删除列的同时清除该列对应的本地加密凭据。</summary>
-    public void DeleteColumnSecrets(string columnId)
+    /// <summary>删除列的同时清除该列对应的本地加密凭据（若已无其他列引用同一 QuotaSource，则一并清除浏览器 Token）。</summary>
+    public void DeleteColumnSecrets(string columnId, string? quotaSource = null)
     {
         if (string.IsNullOrWhiteSpace(columnId)) return;
+        string? effectiveSource = quotaSource;
+        bool deleteSourceBrowserToken = false;
+        lock (_gate)
+        {
+            if (string.IsNullOrWhiteSpace(effectiveSource))
+            {
+                var existing = _columns.FirstOrDefault(c => string.Equals(c.Id, columnId, StringComparison.Ordinal));
+                effectiveSource = existing?.QuotaSource;
+            }
+            if (!string.IsNullOrWhiteSpace(effectiveSource)
+                && !string.Equals(effectiveSource, AiToolCatalog.None, StringComparison.OrdinalIgnoreCase))
+            {
+                bool referencedElsewhere = _columns.Any(c =>
+                    !string.Equals(c.Id, columnId, StringComparison.Ordinal)
+                    && string.Equals(c.QuotaSource, effectiveSource, StringComparison.OrdinalIgnoreCase));
+                deleteSourceBrowserToken = !referencedElsewhere;
+            }
+        }
+
         _secrets.Delete(ApiKeySecretKey(columnId));
         _secrets.Delete(BrowserTokenSecretKey(columnId));
+        if (deleteSourceBrowserToken && !string.IsNullOrWhiteSpace(effectiveSource))
+            _secrets.Delete(BrowserTokenSecretKey(effectiveSource));
     }
 
     public static string ApiKeySecretKey(string columnId) => $"ai.apikey.{columnId}";
@@ -249,13 +274,22 @@ public sealed class AiQuotaEngine : IDisposable
 
     private async Task RefreshCoreAsync(bool manual, CancellationToken ct)
     {
+        if (_disposed) return;
         if (Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0)
+        {
+            if (manual) Interlocked.Exchange(ref _pendingManualRefresh, 1);
             return;
+        }
 
         try
         {
             List<QuotaColumnConfig> cols;
-            lock (_gate) cols = _columns.Where(c => c.Enabled).Select(c => c.Clone()).ToList();
+            long startGen;
+            lock (_gate)
+            {
+                startGen = _configGeneration;
+                cols = _columns.Where(c => c.Enabled).Select(c => c.Clone()).ToList();
+            }
             if (cols.Count == 0) return;
 
             var nowUtc = DateTimeOffset.UtcNow;
@@ -269,8 +303,10 @@ public sealed class AiQuotaEngine : IDisposable
             // 标记加载态
             lock (_gate)
             {
+                var enabledIds = new HashSet<string>(_columns.Where(c => c.Enabled).Select(c => c.Id), StringComparer.Ordinal);
                 foreach (var c in cols)
                 {
+                    if (!enabledIds.Contains(c.Id)) continue;
                     if (_snapshots.TryGetValue(c.Id, out var prev))
                         _snapshots[c.Id] = prev with { IsLoading = true };
                     else
@@ -322,16 +358,36 @@ public sealed class AiQuotaEngine : IDisposable
                 foreach (var (app, t) in statsTasks)
                     if (t.IsCompletedSuccessfully) _lastStats[app] = t.Result;
 
+                bool configChanged = _configGeneration != startGen;
+                var currentById = new Dictionary<string, QuotaColumnConfig>(_columns.Count, StringComparer.Ordinal);
+                foreach (var cur in _columns)
+                    currentById[cur.Id] = cur;
+
                 foreach (var col in cols)
                 {
-                    var stats = (!string.IsNullOrWhiteSpace(col.StatsApp) && _lastStats.TryGetValue(col.StatsApp, out var st))
+                    // 刷新期间被删除或禁用的列直接跳过，绝不复活旧快照
+                    if (!currentById.TryGetValue(col.Id, out var currentCol) || !currentCol.Enabled)
+                        continue;
+
+                    // 刷新期间同一列的 QuotaSource 或 StatsApp 已切换：丢弃旧来源在途结果，仅清除加载态
+                    if (configChanged
+                        && (!string.Equals(currentCol.QuotaSource, col.QuotaSource, StringComparison.OrdinalIgnoreCase)
+                            || !string.Equals(currentCol.StatsApp, col.StatsApp, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (_snapshots.TryGetValue(col.Id, out var existingSnap) && existingSnap.IsLoading)
+                            _snapshots[col.Id] = existingSnap with { Config = currentCol.Clone(), IsLoading = false };
+                        continue;
+                    }
+
+                    var effectiveCol = currentCol.Clone();
+                    var stats = (!string.IsNullOrWhiteSpace(effectiveCol.StatsApp) && _lastStats.TryGetValue(effectiveCol.StatsApp, out var st))
                         ? st
                         : TokenUsageSummary.Empty;
 
-                    if (string.IsNullOrWhiteSpace(col.QuotaSource) || col.QuotaSource == AiToolCatalog.None)
+                    if (string.IsNullOrWhiteSpace(effectiveCol.QuotaSource) || effectiveCol.QuotaSource == AiToolCatalog.None)
                     {
                         _snapshots[col.Id] = new QuotaColumnSnapshot(
-                            col, "", "仅统计本地用量", Array.Empty<QuotaWindow>(), stats,
+                            effectiveCol, "", "仅统计本地用量", Array.Empty<QuotaWindow>(), stats,
                             doneUtc, false, stats.HasAnyRecord ? "已统计" : "暂无本地记录",
                             null, null, false, false);
                         continue;
@@ -346,7 +402,7 @@ public sealed class AiQuotaEngine : IDisposable
                     {
                         _lastGoodQuota[qKey] = res;
                         _snapshots[col.Id] = new QuotaColumnSnapshot(
-                            col, res.PlanName, res.SourceSubtitle, res.Windows, stats,
+                            effectiveCol, res.PlanName, res.SourceSubtitle, res.Windows, stats,
                             res.SourceTimestampUtc ?? doneUtc, false, res.StatusText,
                             null, null, false, false);
                     }
@@ -357,14 +413,14 @@ public sealed class AiQuotaEngine : IDisposable
                         {
                             // 失败降级：保留上次成功数据并标明过期时间与失败原因
                             _snapshots[col.Id] = new QuotaColumnSnapshot(
-                                col, cached.PlanName, cached.SourceSubtitle, cached.Windows, stats,
+                                effectiveCol, cached.PlanName, cached.SourceSubtitle, cached.Windows, stats,
                                 cached.SourceTimestampUtc ?? doneUtc, true,
                                 res.StatusText, res.ErrorMessage, blockedUntil, res.RequiresAuth, false);
                         }
                         else
                         {
                             _snapshots[col.Id] = new QuotaColumnSnapshot(
-                                col, res.PlanName, res.SourceSubtitle, res.Windows, stats,
+                                effectiveCol, res.PlanName, res.SourceSubtitle, res.Windows, stats,
                                 doneUtc, false, res.StatusText, res.ErrorMessage, blockedUntil, res.RequiresAuth, false);
                         }
                     }
@@ -376,6 +432,8 @@ public sealed class AiQuotaEngine : IDisposable
         finally
         {
             Interlocked.Exchange(ref _refreshing, 0);
+            if (!_disposed && Interlocked.Exchange(ref _pendingManualRefresh, 0) != 0)
+                _ = Task.Run(() => RefreshCoreAsync(manual: true, CancellationToken.None));
         }
     }
 
@@ -1698,17 +1756,17 @@ public sealed class AiQuotaEngine : IDisposable
                     string db = ResolveOpenCodeDbPath(home);
                     if (_sqlite is not null && File.Exists(db))
                     {
-                        long minMs = cutoffUtc.ToUnixTimeMilliseconds();
+                        long minSec = cutoffUtc.ToUnixTimeSeconds();
                         foreach (string tbl in new[] { "session_message", "message" })
                         {
                             try
                             {
                                 foreach (var row in _sqlite.Query(db,
-                                    $"SELECT id, time_created, data FROM {tbl} WHERE time_created >= {minMs} AND data LIKE '%tokens%'"))
+                                    $"SELECT id, time_created, data FROM {tbl} WHERE time_created >= {minSec} AND data LIKE '%tokens%'"))
                                 {
                                     var rec = LocalSessionParsers.ParseOpenCodeMessageRow(
                                         ToStr(row, "id") ?? "", ToLong(row, "time_created"), ToStr(row, "data") ?? "");
-                                    if (rec is not null) records.Add(rec);
+                                    if (rec is not null && rec.TimestampUtc >= cutoffUtc) records.Add(rec);
                                 }
                             }
                             catch { }
@@ -1744,10 +1802,7 @@ public sealed class AiQuotaEngine : IDisposable
                                 $"SELECT id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd FROM local_runtime_token_usage WHERE ts >= {minSec}"))
                             {
                                 long ts = ToLong(row, "ts");
-                                var dto = ts > 1_000_000_000_000L
-                                    ? DateTimeOffset.FromUnixTimeMilliseconds(ts)
-                                    : DateTimeOffset.FromUnixTimeSeconds(ts);
-                                if (dto < cutoffUtc) continue;
+                                if (LocalSessionParsers.NormalizeUnixTimestamp(ts) is not { } dto || dto < cutoffUtc) continue;
                                 records.Add(new TokenUsageRecord(
                                     dto,
                                     ToStr(row, "model") ?? "minimax-m2.5",
@@ -1777,10 +1832,7 @@ public sealed class AiQuotaEngine : IDisposable
                                 $"SELECT id, model_id, completed_at, input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens FROM model_usage WHERE completed_at >= {minSec}"))
                             {
                                 long ts = ToLong(row, "completed_at");
-                                var dto = ts > 1_000_000_000_000L
-                                    ? DateTimeOffset.FromUnixTimeMilliseconds(ts)
-                                    : DateTimeOffset.FromUnixTimeSeconds(ts);
-                                if (dto < cutoffUtc) continue;
+                                if (LocalSessionParsers.NormalizeUnixTimestamp(ts) is not { } dto || dto < cutoffUtc) continue;
                                 records.Add(new TokenUsageRecord(
                                     dto,
                                     ToStr(row, "model_id") ?? "glm-5",
@@ -2057,12 +2109,9 @@ public sealed class AiQuotaEngine : IDisposable
             var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (prop, key, title, order) in pairs)
             {
-                if (!seenKeys.Add(key) && !root.TryGetProperty(prop, out _)) continue;
+                if (seenKeys.Contains(key)) continue;
                 if (!root.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Object)
-                {
-                    seenKeys.Remove(key);
                     continue;
-                }
                 double? pct = ReadJsonDouble(el, "usagePercent")
                     ?? ReadJsonDouble(el, "used_percent")
                     ?? ReadJsonDouble(el, "utilization")
@@ -2071,7 +2120,7 @@ public sealed class AiQuotaEngine : IDisposable
                 double? limUsd = ReadJsonDouble(el, "limitDollars");
                 if (pct is null && usedUsd is not null && limUsd is > 0)
                     pct = Math.Clamp(usedUsd.Value / limUsd.Value * 100.0, 0, 100);
-                if (pct is null) { seenKeys.Remove(key); continue; }
+                if (pct is null) continue;
 
                 DateTimeOffset? resetAt = ReadJsonDate(el, "reset_at") ?? ReadJsonDate(el, "resets_at");
                 if (resetAt is null && ReadJsonDouble(el, "resetInSec") is > 0 and double sec)
@@ -2091,6 +2140,7 @@ public sealed class AiQuotaEngine : IDisposable
                     ResetAt = resetAt,
                     SortOrder = order,
                 });
+                seenKeys.Add(key);
             }
         }
         catch { }
@@ -2252,6 +2302,7 @@ public sealed class AiQuotaEngine : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         if (_ownsHttp) Volatile.Read(ref _http)?.Dispose();
         if (_ownsDirectHttp) Volatile.Read(ref _directHttp)?.Dispose();
     }

@@ -56,8 +56,13 @@ public sealed class MacMediaService : IDisposable
     private LyricDocument _lyricDoc = new(Array.Empty<LyricLine>());
     private string _lyricTrackKey = "";
     private CancellationTokenSource? _lyricCts;
+    private const int ActivePollMs = 1500;
+    private const int BackoffPollMs = 4500;
+
     private Timer? _pollTimer;
     private bool _wanted;
+    private bool _activeView = true;
+    private int _currentIntervalMs = ActivePollMs;
     private bool _disposed;
     private int _polling;
     private double _phase;
@@ -66,19 +71,45 @@ public sealed class MacMediaService : IDisposable
 
     public MacMediaSnapshot Current { get { lock (_gate) return _current; } }
 
-    public void SetWanted(bool wanted)
+    /// <summary>
+    /// 控制媒体轮询开关与退避模式：
+    /// 媒体/展开视图且正在播放时保持 1.5s 轮询（流畅进度条与歌词）；
+    /// 暂停态或仅因宠物情境联动需要（<paramref name="activeView"/>=false）时退避至 4.5s，降低 osascript 子进程频率。
+    /// </summary>
+    public void SetWanted(bool wanted, bool activeView = true)
     {
         lock (_gate)
         {
-            if (_disposed || _wanted == wanted) return;
-            _wanted = wanted;
+            if (_disposed) return;
             if (!wanted)
             {
+                if (!_wanted) return;
+                _wanted = false;
+                _activeView = activeView;
                 _pollTimer?.Dispose();
                 _pollTimer = null;
                 return;
             }
-            _pollTimer ??= new Timer(_ => Poll(), null, 0, 1500);
+            bool wasWanted = _wanted;
+            bool becameActiveView = activeView && !_activeView;
+            _wanted = true;
+            _activeView = activeView;
+            int desiredMs = (_activeView && _current.IsPlaying) ? ActivePollMs : BackoffPollMs;
+            if (!wasWanted)
+            {
+                _currentIntervalMs = desiredMs;
+                _pollTimer = new Timer(_ => Poll(), null, 0, desiredMs);
+            }
+            else if (becameActiveView)
+            {
+                _currentIntervalMs = desiredMs;
+                _pollTimer?.Change(0, desiredMs);
+            }
+            else if (_currentIntervalMs != desiredMs)
+            {
+                _currentIntervalMs = desiredMs;
+                _pollTimer?.Change(desiredMs, desiredMs);
+            }
         }
     }
 
@@ -155,6 +186,12 @@ public sealed class MacMediaService : IDisposable
                 if (_disposed) return;
                 changed = _current != snap;
                 _current = snap;
+                int nextMs = (_activeView && snap.IsPlaying) ? ActivePollMs : BackoffPollMs;
+                if (_wanted && _pollTimer is not null && nextMs != _currentIntervalMs)
+                {
+                    _currentIntervalMs = nextMs;
+                    _pollTimer.Change(nextMs, nextMs);
+                }
             }
             if (changed) Updated?.Invoke(snap);
         }

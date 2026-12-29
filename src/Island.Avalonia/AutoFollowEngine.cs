@@ -18,6 +18,11 @@ internal sealed class AutoFollowEngine : IDisposable
     private readonly System.Threading.Timer _timer;
     private readonly object _gate = new();
     private volatile bool _enabled;
+    private double _lastSourcePercent = double.NaN;
+    private long _lastFullSyncTick;
+    private volatile bool _forceFullSync = true;
+    private const double ChangeThresholdPercent = 0.5;
+    private const long PeriodicDriftCheckMs = 60_000L;
 
     /// <summary>某屏当前是否被用户占着（正在拖 / 有待写目标）。只读内存标志，不起子进程。</summary>
     public Func<string, bool> IsBusy { get; set; } = _ => false;
@@ -33,6 +38,7 @@ internal sealed class AutoFollowEngine : IDisposable
     public void Start()
     {
         if (_enabled) return;
+        _forceFullSync = true;
         _enabled = true;
         _timer.Change(0, 2000);
     }
@@ -42,6 +48,7 @@ internal sealed class AutoFollowEngine : IDisposable
     {
         if (!_enabled) return;
         _enabled = false;
+        _forceFullSync = true;
         _timer.Change(Timeout.Infinite, Timeout.Infinite);
         Status = "自动亮度已暂停";
     }
@@ -49,6 +56,7 @@ internal sealed class AutoFollowEngine : IDisposable
     /// <summary>立刻跑一轮（用户刚点了"允许重试"或刚开启跟随时用）。</summary>
     public void PollNow()
     {
+        _forceFullSync = true;
         if (_enabled) _timer.Change(0, 2000);
     }
 
@@ -84,16 +92,43 @@ internal sealed class AutoFollowEngine : IDisposable
                     return;
                 }
 
+                // ---- 快速进程内检测（<1ms）：先读 DisplayServices 内建亮度，未变动且未到 60s 周期漂移校对时跳过子进程 ----
+                long nowTick = Environment.TickCount64;
+                if (OperatingSystem.IsMacOS())
+                {
+                    uint fastBuiltinId = DisplayControl.FindBuiltinIdInProcess();
+                    if (fastBuiltinId != 0)
+                    {
+                        if (!DisplayControl.IsBuiltinUsableAsSource(fastBuiltinId))
+                        {
+                            _lastSourcePercent = double.NaN;
+                            Status = "内建屏已关闭或休眠，自动亮度已暂停；外接屏保持当前亮度。";
+                            return;
+                        }
+                        var fastSrc = DisplayControl.BuiltinBrightness.Read(fastBuiltinId);
+                        if (fastSrc.Ok && fastSrc.Level is { } fastLevel)
+                        {
+                            bool changed = double.IsNaN(_lastSourcePercent)
+                                || Math.Abs(fastLevel.Percent - _lastSourcePercent) >= ChangeThresholdPercent;
+                            bool driftDue = nowTick - _lastFullSyncTick >= PeriodicDriftCheckMs;
+                            if (!_forceFullSync && !changed && !driftDue)
+                                return;
+                        }
+                    }
+                }
+
                 // ---- 源屏校验（对齐 checkSource）----
                 var screens = DisplayControl.ListNames();
                 var builtin = screens.FirstOrDefault(s => s.Builtin);
                 if (builtin is null)
                 {
+                    _lastSourcePercent = double.NaN;
                     Status = "未找到活动的内建屏，自动亮度已暂停；外接屏保持当前亮度。";
                     return;
                 }
                 if (!DisplayControl.IsBuiltinUsableAsSource(builtin.Id))
                 {
+                    _lastSourcePercent = double.NaN;
                     Status = "内建屏已关闭或休眠，自动亮度已暂停；外接屏保持当前亮度。";
                     return;
                 }
@@ -101,6 +136,7 @@ internal sealed class AutoFollowEngine : IDisposable
                 var src = DisplayControl.BuiltinBrightness.Read(builtin.Id);
                 if (!src.Ok || src.Level is not { } srcLevel)
                 {
+                    _lastSourcePercent = double.NaN;
                     Status = "无法读取内建屏，已暂停跟随：" + (src.Message ?? "");
                     return;
                 }
@@ -126,6 +162,11 @@ internal sealed class AutoFollowEngine : IDisposable
                     if (res.Ok) moved++;
                     else failures.Add($"{s.Name}：{(res.Status == DisplayControl.DdcStatus.WriteUnconfirmed ? "写入未确认，已暂停" : res.Message ?? "写入失败")}");
                 }
+
+                _lastSourcePercent = source;
+                _lastFullSyncTick = nowTick;
+                // 若本轮仍发生步进（±5% 渐变未收敛），保留下一轮继续收敛；已收敛则进入零子进程省电态
+                _forceFullSync = moved > 0;
 
                 Status = failures.Count > 0
                     ? "自动亮度有屏暂停：" + string.Join("；", failures)

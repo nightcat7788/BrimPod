@@ -422,7 +422,137 @@ public static class StartupService
         }
     }
 
-    private static bool TryHardenAppDirectoryAcl(string directoryPath, out string? error)
+    public static bool IsRunningAsAdmin()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 解析更新包与更新脚本的暂存目录：
+    /// 管理员模式下强制落入 %ProgramData%\BrimPod\updates 并加固为管理员独占写 ACL（拒绝重解析点）；
+    /// 非管理员模式保持 %LOCALAPPDATA%\MyIsland\updates。
+    /// </summary>
+    internal static string? ResolveUpdateStagingDirectory(out string? error, string? localAppDataOverride = null)
+    {
+        error = null;
+        try
+        {
+            if (!IsRunningAsAdmin())
+            {
+                string baseLocal = !string.IsNullOrWhiteSpace(localAppDataOverride)
+                    ? localAppDataOverride
+                    : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string userDir = Path.Combine(baseLocal, "MyIsland", "updates");
+                Directory.CreateDirectory(userDir);
+                if ((File.GetAttributes(userDir) & FileAttributes.ReparsePoint) != 0)
+                {
+                    error = "更新目录包含重解析点，已拒绝";
+                    return null;
+                }
+                return userDir;
+            }
+
+            string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string rootDir = Path.Combine(progData, "BrimPod");
+            string updDir = Path.Combine(rootDir, "updates");
+
+            if (Directory.Exists(rootDir) && (File.GetAttributes(rootDir) & FileAttributes.ReparsePoint) != 0)
+            {
+                error = "管理员更新根目录是符号链接或联接点，已拒绝";
+                return null;
+            }
+            if (Directory.Exists(updDir) && (File.GetAttributes(updDir) & FileAttributes.ReparsePoint) != 0)
+            {
+                error = "管理员更新子目录是符号链接或联接点，已拒绝";
+                return null;
+            }
+
+            Directory.CreateDirectory(updDir);
+            if (!TryHardenAppDirectoryAcl(rootDir, out error) || !HasAdminOnlyWriteAcl(updDir))
+            {
+                error ??= "无法为管理员更新目录设置独占写权限";
+                return null;
+            }
+            return updDir;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 管理员模式下将更新脚本迁入 %ProgramData%\BrimPod\updates 并收紧文件 ACL；非管理员直接返回原路径。
+    /// </summary>
+    internal static string? StageUpdateScriptForAdmin(string generatedScriptPath, out string? error)
+    {
+        error = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(generatedScriptPath) || !File.Exists(generatedScriptPath))
+            {
+                error = "更新脚本不存在";
+                return null;
+            }
+            if ((File.GetAttributes(generatedScriptPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                error = "更新脚本是符号链接，已拒绝";
+                return null;
+            }
+            if (!IsRunningAsAdmin())
+                return generatedScriptPath;
+
+            string? updDir = ResolveUpdateStagingDirectory(out error);
+            if (string.IsNullOrEmpty(updDir)) return null;
+
+            string fullSrc = Path.GetFullPath(generatedScriptPath);
+            string fullDest = Path.GetFullPath(Path.Combine(updDir, Path.GetFileName(generatedScriptPath)));
+            // 管理员模式下严禁接受来自受保护更新目录之外的脚本（堵死 %LOCALAPPDATA% TOCTOU 窗口），
+            // 且对已在 updDir 内的脚本仅执行幂等 ACL 加固与复核（严禁自删）
+            if (!string.Equals(fullSrc, fullDest, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "管理员模式拒绝执行受保护更新目录之外的脚本";
+                return null;
+            }
+
+            if (!TryHardenAppDirectoryAcl(updDir, out error) || !HasAdminOnlyWriteFileAcl(fullDest))
+            {
+                error ??= "无法加固管理员更新脚本 ACL";
+                return null;
+            }
+            return fullDest;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    internal static string? ComputeFileSha256(string path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(fs);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool TryHardenAppDirectoryAcl(string directoryPath, out string? error)
     {
         error = null;
         try

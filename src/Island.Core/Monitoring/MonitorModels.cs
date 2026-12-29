@@ -225,24 +225,28 @@ public sealed record TopProcess
 }
 
 /// <summary>
-/// 进程榜悬停行序冻结器（借鉴 Argus）：
-/// 指针停在进程榜上时保持已有行位置不跳动、同时每行 CPU/内存数值继续实时更新；
-/// 指针移开或切换排序维度后立即恢复按新快照排序。
+/// 通用榜单悬停行序冻结器（借鉴 Argus）：
+/// 指针停在榜单上时保持已有行位置不跳动、同时各行数值继续实时刷新；
+/// 指针移开或切换排序维度后立即按新快照排序。
 /// </summary>
-public sealed class ProcessOrderFreezer
+public class OrderFreezer<T>
 {
-    private readonly List<string> _frozenKeys = new(8);
+    private readonly Func<T, string> _keySelector;
+    private readonly List<string> _frozenKeys;
     private string _lastSortKey = "";
 
-    private static string KeyOf(TopProcess p)
-        => string.IsNullOrEmpty(p.ExePath) ? p.Name : $"{p.Name}\0{p.ExePath}";
+    public OrderFreezer(Func<T, string> keySelector, int initialCapacity = 8)
+    {
+        _keySelector = keySelector ?? throw new ArgumentNullException(nameof(keySelector));
+        _frozenKeys = new List<string>(initialCapacity);
+    }
 
-    public TopProcess[] Apply(TopProcess[]? incoming, bool frozen, string sortKey)
+    public T[] Apply(T[]? incoming, bool frozen, string sortKey)
     {
         if (incoming is null || incoming.Length == 0)
         {
             if (!frozen) Reset();
-            return Array.Empty<TopProcess>();
+            return Array.Empty<T>();
         }
 
         if (!frozen || !string.Equals(_lastSortKey, sortKey, StringComparison.Ordinal) || _frozenKeys.Count == 0)
@@ -250,18 +254,21 @@ public sealed class ProcessOrderFreezer
             _lastSortKey = sortKey;
             _frozenKeys.Clear();
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in incoming)
-                if (keys.Add(KeyOf(p))) _frozenKeys.Add(KeyOf(p));
+            foreach (var item in incoming)
+            {
+                string key = _keySelector(item);
+                if (keys.Add(key)) _frozenKeys.Add(key);
+            }
             return incoming;
         }
 
-        var freshByKey = new Dictionary<string, TopProcess>(incoming.Length, StringComparer.OrdinalIgnoreCase);
-        foreach (var p in incoming)
-            freshByKey[KeyOf(p)] = p;
+        var freshByKey = new Dictionary<string, T>(incoming.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in incoming)
+            freshByKey[_keySelector(item)] = item;
 
-        var result = new List<TopProcess>(incoming.Length);
+        var result = new List<T>(incoming.Length);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // 只保留仍存在于最新快照中的旧行；已退出/掉出榜单的进程不能用旧值补齐。
+        // 只保留仍存在于最新快照中的旧行；已退出/掉出榜单的项不能用旧值补齐。
         foreach (string key in _frozenKeys)
         {
             if (freshByKey.TryGetValue(key, out var updated))
@@ -270,12 +277,13 @@ public sealed class ProcessOrderFreezer
                 seen.Add(key);
             }
         }
-        // 新进入榜单的进程追加到尾部，不能被旧缓存挤掉。
-        foreach (var p in incoming)
-            if (seen.Add(KeyOf(p))) result.Add(p);
+        // 新进入榜单的项追加到尾部，不能被旧缓存挤掉。
+        foreach (var item in incoming)
+            if (seen.Add(_keySelector(item))) result.Add(item);
+
         // 新行也成为下一轮冻结顺序的一部分；消失的旧行则自然淘汰。
         _frozenKeys.Clear();
-        foreach (var p in result) _frozenKeys.Add(KeyOf(p));
+        foreach (var item in result) _frozenKeys.Add(_keySelector(item));
         return result.ToArray();
     }
 
@@ -284,6 +292,12 @@ public sealed class ProcessOrderFreezer
         _frozenKeys.Clear();
         _lastSortKey = "";
     }
+}
+
+/// <summary>进程榜悬停行序冻结器。</summary>
+public sealed class ProcessOrderFreezer : OrderFreezer<TopProcess>
+{
+    public ProcessOrderFreezer() : base(p => string.IsNullOrEmpty(p.ExePath) ? p.Name : $"{p.Name}\0{p.ExePath}", 8) { }
 }
 
 /// <summary>单日网络流量统计点（按日期升序）。</summary>
@@ -345,66 +359,14 @@ public sealed record TrafficStatsSnapshot
     public bool AppTrafficReady { get; init; }
 }
 
-/// <summary>
-/// 应用流量榜悬停行序冻结器（对齐 <see cref="ProcessOrderFreezer"/>）：
-/// 指针停在榜单上时保持已有行位置不跳动、同时实时刷新各行数值；
-/// 指针移开或切换「实时 / 累计」排序维度后立即按新快照排序。
-/// </summary>
-public sealed class AppTrafficOrderFreezer
+/// <summary>应用流量榜悬停行序冻结器。</summary>
+public sealed class AppTrafficOrderFreezer : OrderFreezer<AppTrafficStat>
 {
-    private readonly List<string> _frozenKeys = new(16);
-    private string _lastSortKey = "";
-
-    private static string KeyOf(AppTrafficStat app)
-        => !string.IsNullOrEmpty(app.ExePath)
+    public AppTrafficOrderFreezer() : base(
+        app => !string.IsNullOrEmpty(app.ExePath)
             ? $"{app.Name}\0{app.ExePath}"
             : !string.IsNullOrEmpty(app.Name)
                 ? app.Name
-                : $"pid:{app.Pid}";
-
-    public AppTrafficStat[] Apply(AppTrafficStat[]? incoming, bool frozen, string sortKey)
-    {
-        if (incoming is null || incoming.Length == 0)
-        {
-            if (!frozen) Reset();
-            return Array.Empty<AppTrafficStat>();
-        }
-
-        if (!frozen || !string.Equals(_lastSortKey, sortKey, StringComparison.Ordinal) || _frozenKeys.Count == 0)
-        {
-            _lastSortKey = sortKey;
-            _frozenKeys.Clear();
-            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var app in incoming)
-                if (keys.Add(KeyOf(app))) _frozenKeys.Add(KeyOf(app));
-            return incoming;
-        }
-
-        var freshByKey = new Dictionary<string, AppTrafficStat>(incoming.Length, StringComparer.OrdinalIgnoreCase);
-        foreach (var app in incoming)
-            freshByKey[KeyOf(app)] = app;
-
-        var result = new List<AppTrafficStat>(incoming.Length);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string key in _frozenKeys)
-        {
-            if (freshByKey.TryGetValue(key, out var updated))
-            {
-                result.Add(updated);
-                seen.Add(key);
-            }
-        }
-        foreach (var app in incoming)
-            if (seen.Add(KeyOf(app))) result.Add(app);
-
-        _frozenKeys.Clear();
-        foreach (var app in result) _frozenKeys.Add(KeyOf(app));
-        return result.ToArray();
-    }
-
-    public void Reset()
-    {
-        _frozenKeys.Clear();
-        _lastSortKey = "";
-    }
+                : $"pid:{app.Pid}",
+        16) { }
 }

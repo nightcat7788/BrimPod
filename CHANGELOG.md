@@ -2,6 +2,24 @@
 
 格式：每个版本一节，`## [x.y.z]` 开头。发布流程（`.github/workflows/release.yml`）会把对应版本这一节原样作为 GitHub Release 的说明。
 
+## [1.6.7]
+
+### 全仓安全加固、7×24 稳定性修复、性能优化与跨端架构收敛（Windows & macOS）
+- **安全与权限加固（Windows）**：
+  - **管理员态自更新防 TOCTOU 提权**：提权运行时更新包与 `.ps1` 更新脚本直接落盘至管理员独占 ACL 且无重解析点的 `%ProgramData%\BrimPod\updates`（零触碰用户可写 `%LOCALAPPDATA%`）；脚本执行安装/解压前二次强校验更新包 SHA-256，退出前幂等复核 ACL 与脚本 SHA-256。
+  - **Inno Setup 安装器加固**：`ShouldHardenAppDir()` 严格限定 `{commonpf}`/`{commonpf32}` 非重解析真实目录，4 条 `icacls` 命令统一加 `/L` 防止穿透符号链接/目录联接；旧版目录清理移除 `cmd.exe /c rmdir`，改由 `ExecAsOriginalUser` 执行跳过重解析点的安全清理与原用户 `HKCU` 卸载项清理。
+  - **划词翻译剪贴板防泄密**：`ClipboardService.SuppressRecording()` 嵌套引用计数 + 250ms 恢复宽限期覆盖划词模拟复制与写回，防止密码管理器等排除应用的敏感内容在写回时被录进剪贴板历史。
+- **核心缺陷修复（Windows & macOS）**：
+  - **Windows 渲染崩溃自愈恢复与异构多屏 DPI**：修正 `TryRecoverFromRenderThreadFailure()` 重启参数与 `ParseRestartPid()` 匹配，确保显卡驱动重置后可靠自愈切入软件渲染；移除 `IslandWindow.OnWndProc` 对 `WM_DPICHANGED` 的吞没，改由 `OnDpiChanged` 正确更新 DPI 缩放与重定位。
+  - **macOS 外接屏色温预设（VCP 20）与电池插电检测**：修正 VCP 20 误走百分比模式导致写入错乱的问题（改为绝对值模式），关闭自动色温时不再误重置 RGB 滑块；修正 `ReadBatteryIOKit()` 改查标准 `"Power Source State" == "AC Power"`，消除 MacBook 插电误报低电告警。
+  - **AI 额度凭据清理与并发竞态**：删除 AI 工具列时同步清理不再被引用的 `ai.browser.<source>` 凭据；新增 `_configGeneration` 与 `_pendingManualRefresh` 杜绝在途刷新覆盖编辑或复活已删列；本地 SQLite 统一 `NormalizeUnixTimestamp`、修复 `ParseOpenCodeGoUsageJson` 去重、JSONL 改用 `BoundedReadStream` 流式增量读取消除大对象堆（LOH）峰值。
+  - **配置损坏恢复与双端重置一致**：`Settings.Save()` 写盘成功后清除 `_readFailed`；彻底移除废弃 `PetAutoCycle` 别名，双端「全部重置」统一恢复 `AutoCycleViews = true`；修复 `WeatherService` 永不过期的 IP 定位缓存（2 小时 TTL）与夏令时 `Age` 漂移。
+- **7×24 长期常驻内存、性能与架构精简**：
+  - **PID 泄漏与句柄安全**：Windows `ProcessTrafficSampler` 与 macOS `NettopTrafficTracker` 每轮立即回收退出 PID 并归档至有界 256 项已退出应用表，杜绝数周常驻泄漏与 PID 复用串账；Windows `HidPeripheralBatteryService` 超时异步 I/O 补齐 `DangerousAddRef`/`DangerousRelease` 防止 GC 提前关闭内核句柄。
+  - **高性能渲染与省电**：`I18n.TryTranslateDynamic` 84 条正则全部提升为静态预编译字段 + O(1) 首字符快筛；macOS 亮度跟随优先 `<1ms` 进程内读取、`osascript` 暂停/仅宠物态退避至 4.5s（桌面宠保持听歌联动）、`nettop`/`ioreg`/`island-thermal` 异步解耦；各静态图像/画刷缓存全部有界裁剪，双端宠物几何缓存冻结。
+  - **跨端底座收敛与巨型文件拆解**：将 `Spring.cs`、`Settings.cs`、`WeatherService.cs` 正式迁入 `src/Island.Core/Shared/`，`Island.Avalonia.csproj` 改用通配符链接；新增 `PetFaceCore`、`ThemeAndColorCore`、`ClipboardCore` 统一双端行为并删除冗余 `ClipLogic.cs`、`tools/LogoGen/` 与 18 张闲置中间 PNG；将 5 个 2,600–5,800 行巨型文件按职责拆分为清晰 `partial` 分片。
+  - **全量回归门禁**：`UpdateChecker.DownloadAssetAsync` 增加 256 MB 流式上限与原子替换并补齐回归单测；`Island.Tests` 增至 **627 / 627 PASS**，`Island.Avalonia --self-test` 扩至 **21 / 21 PASS**。
+
 ## [1.6.6]
 
 ### 虚拟宠物互动升级与桌面独立悬浮小宠（Windows & macOS）

@@ -83,9 +83,6 @@ public sealed class Settings : IDisposable
     public bool DesktopPetStroll { get; set; } = false;
     /// <summary>桌面悬浮宠物始终置顶开关（默认开启）。</summary>
     public bool DesktopPetAlwaysOnTop { get; set; } = true;
-    /// <summary>向后兼容别名：与 <see cref="AutoCycleViews"/> 共享同一份收起态自动轮换状态。</summary>
-    [JsonIgnore]
-    public bool PetAutoCycle { get => AutoCycleViews; set => AutoCycleViews = value; }
     public bool IndicatorOnMaximize { get; set; } = true;
     public bool AlwaysVisible { get; set; } = false;
     public string DashItems { get; set; } = "";
@@ -397,7 +394,7 @@ public sealed class Settings : IDisposable
         if (TryReadField(root, nameof(DesktopPetStroll), out bool dpetStroll)) DesktopPetStroll = dpetStroll;
         if (TryReadField(root, nameof(DesktopPetAlwaysOnTop), out bool dpetTop)) DesktopPetAlwaysOnTop = dpetTop;
         if (TryReadField(root, nameof(AutoCycleViews), out bool autoCycle)) AutoCycleViews = autoCycle;
-        else if (TryReadField(root, nameof(PetAutoCycle), out bool petAutoCycle)) AutoCycleViews = petAutoCycle;
+        else if (TryReadField(root, "PetAutoCycle", out bool petAutoCycle)) AutoCycleViews = petAutoCycle;
         if (TryReadField(root, nameof(PetPhaseSeconds), out int petSec)) PetPhaseSeconds = petSec;
         if (TryReadField(root, nameof(InfoPhaseSeconds), out int infoSec)) InfoPhaseSeconds = infoSec;
         if (TryReadField(root, nameof(PetHoverOnly), out bool petHoverOnly)) PetHoverOnly = petHoverOnly;
@@ -516,6 +513,10 @@ public sealed class Settings : IDisposable
                 {
                     File.WriteAllText(tmp, json);
                     File.Move(tmp, filePath, true);
+                    // 原子重建成功后清除历史读盘失败态，避免后续用户改回默认值时仍被误拦写盘
+                    _readFailed = false;
+                    _allowOverwriteAfterReadFailure = false;
+                    _readError = null;
                 }
                 finally
                 {

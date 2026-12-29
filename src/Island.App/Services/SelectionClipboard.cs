@@ -42,6 +42,9 @@ internal static class SelectionClipboard
         if (ct.IsCancellationRequested || GetForegroundWindow() != window
             || ClipboardService.GetClipboardSequenceNumber() != before) return null;
 
+        // 抑制剪贴板历史监听（含恢复后 250ms 异步 WM_CLIPBOARDUPDATE 宽限期），防止模拟 Ctrl+C 与恢复备份污染历史
+        using var _ = ClipboardService.SuppressRecording();
+
         keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
         keybd_event(VK_C, 0, 0, UIntPtr.Zero);
         keybd_event(VK_C, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);

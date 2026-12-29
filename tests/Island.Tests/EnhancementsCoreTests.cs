@@ -34,7 +34,6 @@ public static class EnhancementsCoreTests
             && pro2.MinAvailablePercent == 70
             && pro2.MinEarbudPercent == 80
             && pro2.SummaryPercent == 70
-            && AirPodsBleParser.GetMinAvailablePercent(pro2) == 70
             && AirPodsBleParser.FormatPartsSubtitle(pro2) == "L 90%⚡ · R 80% · 盒 70%⚡");
 
         // 2. 翻转位测试（status 0x55 -> 高半字节 0x5, bit1=0 -> flipped=true：主耳为右耳，副耳为左耳）
@@ -71,22 +70,19 @@ public static class EnhancementsCoreTests
             && singleBud.SummaryPercent == 100
             && AirPodsBleParser.FormatPartsSubtitle(singleBud) == "R 100%");
 
-        // 4. 单机身耳机（AirPods Max）与原始带 0x4C,0x00 前缀帧解析
+        // 4. 单机身耳机（AirPods Max）解析
         byte[] maxPayload = BuildAirPodsPayload(
             modelHi: 0x0A, modelLo: 0x20,
             statusByte: 0x75,
             podsByte: 0xF8,          // primary=80%, secondary=0xF
             caseAndChargeByte: 0x0F  // no charge, case=0xF
         );
-        byte[] maxFrame = new byte[2 + maxPayload.Length];
-        maxFrame[0] = 0x4C;
-        maxFrame[1] = 0x00;
-        Array.Copy(maxPayload, 0, maxFrame, 2, maxPayload.Length);
-        bool okMax = AirPodsBleParser.TryParseManufacturerFrame(maxFrame, out var maxReading);
-        check("AirPodsBleParser: 支持 AirPods Max 单机身格式及带 0x004C 前缀帧解析",
+        bool okMax = AirPodsBleParser.TryParse(AirPodsBleParser.AppleCompanyId, maxPayload, out var maxReading);
+        check("AirPodsBleParser: 支持 AirPods Max 单机身格式解析",
             okMax && maxReading is not null
             && maxReading.ModelName == "AirPods Max"
             && maxReading.IsSingleUnit
+            && maxReading.MinAvailablePercent == 80
             && maxReading.SummaryPercent == 80
             && AirPodsBleParser.FormatPartsSubtitle(maxReading) == "80%");
 

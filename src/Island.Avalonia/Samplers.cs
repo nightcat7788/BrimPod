@@ -41,9 +41,11 @@ internal sealed class NullSampler : ISampler
 /// - 磁盘：statfs(Data 卷)，无子进程
 /// GPU/温度：Apple Silicon 需要 IOReport/SMC（受限），GPU 走 ioreg AGXAccelerator；温度走 IOHID + SMC 探针。
 /// </summary>
-[System.Runtime.Versioning.SupportedOSPlatform("macos")]
 public sealed class MacSampler : ISampler
 {
+    private sealed record GpuSampleCache(double Usage, double? MemGB);
+    private sealed record TempsBox(Temps Value);
+
     private readonly System.Timers.Timer _timer;
     private uint _lastCpuUser, _lastCpuSystem, _lastCpuIdle, _lastCpuNice;
     private bool _cpuInit;
@@ -54,6 +56,7 @@ public sealed class MacSampler : ISampler
     private readonly NettopTrafficTracker _nettopTracker = new();
     private bool _ledgerLoaded;
     private long _nettopCheckedTick;
+    private int _nettopRunning;
     private string _linkType = "";
     private long _lastNetTick;
     private double _smoothDown, _smoothUp;
@@ -65,6 +68,7 @@ public sealed class MacSampler : ISampler
     private readonly SamplerReentrancyGuard _sampleGuard = new();
     private volatile bool _disposed;
 
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
     public MacSampler(int intervalMs)
     {
         _timer = new System.Timers.Timer(Math.Clamp(intervalMs, 250, 10000));
@@ -153,12 +157,12 @@ public sealed class MacSampler : ISampler
         if (d.HasFlag(SamplerDemand.Processes))
         {
             SampleTopProcesses();
-            SampleNettopApps();
+            TriggerNettopAppsAsync();
         }
         bool expandedMonitor = d.HasFlag(SamplerDemand.Processes);
-        var (gpu, gpuMem) = d.HasFlag(SamplerDemand.Gpu) ? SampleGpuIoreg(expandedMonitor ? 2 : 4) : (0, (double?)null);
+        var (gpu, gpuMem) = d.HasFlag(SamplerDemand.Gpu) ? SampleGpuIoregCached(expandedMonitor ? 2 : 4) : (0, (double?)null);
         double freq = d.HasFlag(SamplerDemand.CpuFrequency) ? SampleCpuFreq() : 0;
-        var temps = d.HasFlag(SamplerDemand.Temperatures) ? SampleTemps(expandedMonitor ? 3 : 6) : Temps.NotRequested;
+        var temps = d.HasFlag(SamplerDemand.Temperatures) ? SampleTempsCached(expandedMonitor ? 3 : 6) : Temps.NotRequested;
         string thermalState = d.HasFlag(SamplerDemand.Temperatures) ? SampleThermalState() : _thermalState;
         Reading<double> disk = d.HasFlag(SamplerDemand.Disk) ? SampleDisk() : Reading<double>.NotRequested;
         var trafficStats = _trafficLedger.BuildSnapshot(
@@ -177,7 +181,7 @@ public sealed class MacSampler : ISampler
             DriveUsedGB = _driveUsedGB,
             DriveTotalGB = _driveTotalGB,
             GpuUsage = gpu,
-            GpuName = gpu > 0 || _gpuMemGB is not null ? "Apple GPU" : "",
+            GpuName = gpu > 0 || gpuMem is not null ? "Apple GPU" : "",
             GpuMemoryUsedGB = gpuMem,
             CpuTemp = temps.Cpu.TryGet(out var ct) ? ct : null,
             GpuTemp = temps.Gpu.TryGet(out var gt) ? gt : null,
@@ -217,8 +221,9 @@ public sealed class MacSampler : ISampler
     // macOS 27.2 实测：SMC/IOReport/PMU UserClient 全部关闭，但 IOHID 温度传感器通道可用
     // （macmon/Stats 同款）。采用常驻 --serve 模式：首次扫描缓存 SMC 浮点键，后续每轮仅
     // 经 stdin/stdout 问答（<2ms，~10 次内核调用），彻底消除每 3s fork/exec 与 2000+ SMC 键遍历。
-    private Temps _temps = Temps.NotRequested;
+    private TempsBox _tempsBox = new(Temps.NotRequested);
     private long _tempCheckedTick = long.MinValue / 2;
+    private int _tempRunning;
     private string? _thermalProbePath;
     private string _tempError = "";
     // 收起态每 6s 才采一次温度，保持窗口必须大于采样周期（对齐 Windows 6.5s）
@@ -226,31 +231,35 @@ public sealed class MacSampler : ISampler
     private readonly ThermalHoldFilter _gpuHold = new(TimeSpan.FromSeconds(7.5));
     private readonly ThermalHoldFilter _ssdHold = new(TimeSpan.FromSeconds(7.5));
 
-    /// <summary>
-    /// 读一次温度（<c>CPU=.. GPU=.. SSD=..</c>）。失败返回 null。
-    ///
-    /// 【2026-12-08 改为一次性进程】原实现是「常驻 island-thermal --serve + stdin 问答」：
-    /// 主线程 <c>ReadLineAsync(stdout)</c> 的同时，有个后台任务在另一条管道上
-    /// <c>ReadToEndAsync(stderr)</c>——同一进程两条管道被两个线程并发读。
-    /// 实测这是应用里唯一稳定复现 AccessViolationException 的位置（钉运行时 8.0.34 后，
-    /// 38 次启动的全部崩溃都在这里，其它调用点零崩溃）。在应用外写探针复现不出来，
-    /// 没有继续追根因，而是直接换成与 island-devices / island-screens 相同的
-    /// 「fork → 读完 stdout → 进程退出」模式——该模式在全部实测中从未崩溃。
-    /// 代价：每 3 秒一次 fork/exec（island-thermal 一次性模式约 110ms），
-    /// 相对常驻问答的 <2ms 有回退，但稳定性优先于这点开销。
-    /// </summary>
     private string? QueryThermalDaemon(string probePath)
     {
         var r = Island.Core.Monitoring.ProcessRunner.Run(probePath, "", timeoutMs: 2500);
         return r.TimedOut ? null : r.Output.Trim();
     }
 
-    private Temps SampleTemps(double intervalSec = 3)
+    /// <summary>
+    /// 非阻塞温度缓存读取（&lt;1ms）：到节流间隔后在独立后台任务拉起 island-thermal，
+    /// 绝不阻塞 1s Mach CPU/RAM/Net 主采样节拍。
+    /// </summary>
+    private Temps SampleTempsCached(double intervalSec = 3)
     {
         long nowTick = Environment.TickCount64;
-        if (nowTick - _tempCheckedTick < intervalSec * 1000) return _temps;
-        // 成功、超时和异常都按同一周期节流；失败不能每秒重启一个慢探针。
-        _tempCheckedTick = nowTick;
+        if (nowTick - Volatile.Read(ref _tempCheckedTick) >= (long)(intervalSec * 1000)
+            && Interlocked.CompareExchange(ref _tempRunning, 1, 0) == 0)
+        {
+            Volatile.Write(ref _tempCheckedTick, nowTick);
+            _ = Task.Run(() =>
+            {
+                try { RunThermalProbeOnce(); }
+                finally { Volatile.Write(ref _tempRunning, 0); }
+            });
+        }
+        return Volatile.Read(ref _tempsBox).Value;
+    }
+
+    private void RunThermalProbeOnce()
+    {
+        if (_disposed) return;
         try
         {
             if (_thermalProbePath is null)
@@ -259,8 +268,9 @@ public sealed class MacSampler : ISampler
                 if (_thermalProbePath is null)
                 {
                     _tempError = "温度探针缺失（island-thermal）";
-                    _tempCheckedTick = Environment.TickCount64;
-                    return _temps = UnavailableTemps(_tempError);
+                    Volatile.Write(ref _tempCheckedTick, Environment.TickCount64);
+                    Volatile.Write(ref _tempsBox, new TempsBox(UnavailableTemps(_tempError)));
+                    return;
                 }
             }
             string line = QueryThermalDaemon(_thermalProbePath) ?? "";
@@ -271,20 +281,23 @@ public sealed class MacSampler : ISampler
             double? ssd = _ssdHold.Update(ParseTempField(line, "SSD="), nowUtc);
             if (cpu is not null || gpu is not null || ssd is not null)
             {
-                _temps = new Temps(
+                Volatile.Write(ref _tempsBox, new TempsBox(new Temps(
                     cpu is { } c ? Reading<double>.Of(c) : Reading<double>.Unavailable("传感器无 CPU 读数"),
                     gpu is { } g ? Reading<double>.Of(g) : Reading<double>.Unavailable("传感器无 GPU 读数"),
-                    ssd is { } s ? Reading<double>.Of(s) : Reading<double>.Unavailable("传感器无 SSD 读数"));
-                _tempCheckedTick = Environment.TickCount64;
+                    ssd is { } s ? Reading<double>.Of(s) : Reading<double>.Unavailable("传感器无 SSD 读数"))));
+                Volatile.Write(ref _tempCheckedTick, Environment.TickCount64);
             }
             else
             {
                 _tempError = string.IsNullOrEmpty(line) ? "探针无输出" : "输出无法解析";
-                _temps = UnavailableTemps(_tempError);
+                Volatile.Write(ref _tempsBox, new TempsBox(UnavailableTemps(_tempError)));
             }
         }
-        catch (Exception ex) { _tempError = ex.Message; _temps = UnavailableTemps(ex.Message); }
-        return _temps;
+        catch (Exception ex)
+        {
+            _tempError = ex.Message;
+            Volatile.Write(ref _tempsBox, new TempsBox(UnavailableTemps(ex.Message)));
+        }
     }
 
     private static Temps UnavailableTemps(string why) => new(
@@ -385,17 +398,31 @@ public sealed class MacSampler : ISampler
         return _cpuFreqGHz;
     }
 
-    // ---------- GPU：ioreg AGXAccelerator PerformanceStatistics（无 root 官方通道） ----------
+    // ---------- GPU：ioreg AGXAccelerator PerformanceStatistics（后台异步节流，主循环 <1ms 读缓存） ----------
     private long _gpuCheckedTick = long.MinValue / 2;
-    private double _gpuUsage;
-    private double? _gpuMemGB;
+    private int _gpuRunning;
+    private GpuSampleCache _gpuCache = new(0, null);
 
-    private (double usage, double? memGB) SampleGpuIoreg(double intervalSec = 2)
+    private (double usage, double? memGB) SampleGpuIoregCached(double intervalSec = 2)
     {
         long nowTick = Environment.TickCount64;
-        if (nowTick - _gpuCheckedTick < intervalSec * 1000) return (_gpuUsage, _gpuMemGB);
-        // 无论成功或失败都节流 2 秒，避免非 Apple Silicon 或无读数时每秒拉起 ioreg 子进程
-        _gpuCheckedTick = nowTick;
+        if (nowTick - Volatile.Read(ref _gpuCheckedTick) >= (long)(intervalSec * 1000)
+            && Interlocked.CompareExchange(ref _gpuRunning, 1, 0) == 0)
+        {
+            Volatile.Write(ref _gpuCheckedTick, nowTick);
+            _ = Task.Run(() =>
+            {
+                try { RunGpuIoregOnce(); }
+                finally { Volatile.Write(ref _gpuRunning, 0); }
+            });
+        }
+        var c = Volatile.Read(ref _gpuCache);
+        return (c.Usage, c.MemGB);
+    }
+
+    private void RunGpuIoregOnce()
+    {
+        if (_disposed) return;
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo("ioreg", "-r -c AGXAccelerator -l")
@@ -404,7 +431,7 @@ public sealed class MacSampler : ISampler
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };
             using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return (_gpuUsage, _gpuMemGB);
+            if (p is null) return;
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();   // 排空 stderr，防管道阻塞
             bool exited = p.WaitForExit(2000);
@@ -421,13 +448,15 @@ public sealed class MacSampler : ISampler
             bool any = util is not null || alloc is not null || inUse is not null;
             if (any)
             {
-                if (util is { } u) _gpuUsage = u;
-                if (inUse is { } used) _gpuMemGB = used / 1073741824.0;   // 主值
-                else if (alloc is { } a) _gpuMemGB = a / 1073741824.0;    // 上限兜底
+                var prev = Volatile.Read(ref _gpuCache);
+                double usage = util is { } u ? u : prev.Usage;
+                double? memGb = inUse is { } used ? used / 1073741824.0
+                    : alloc is { } a ? a / 1073741824.0
+                    : prev.MemGB;
+                Volatile.Write(ref _gpuCache, new GpuSampleCache(usage, memGb));
             }
         }
         catch { /* ioreg 不可用（非 Apple Silicon / 权限变化）：保留上次 */ }
-        return (_gpuUsage, _gpuMemGB);
     }
 
     /// <summary>从 ioreg 的 PerformanceStatistics 文本里取 "key"=value（取第一次出现）。</summary>
@@ -465,15 +494,16 @@ public sealed class MacSampler : ISampler
         var tops = new List<(TopProcess Item, int Pid)>(64);
         var byMem = new List<(TopProcess Item, int Pid)>(256);
         var pidMap = new Dictionary<int, System.Diagnostics.Process>(256);
+        var activePids = new HashSet<int>(256);
         int coresN = Math.Max(1, Environment.ProcessorCount);
 
         try
         {
-            if (_inaccessiblePids.Count > 2048) _inaccessiblePids.Clear();
             foreach (var proc in System.Diagnostics.Process.GetProcesses())
             {
                 int pid = proc.Id;
                 pidMap[pid] = proc;
+                activePids.Add(pid);
                 if (_inaccessiblePids.Contains(pid)) continue;
                 try
                 {
@@ -511,6 +541,8 @@ public sealed class MacSampler : ISampler
             }
 
             _procPrev = next;
+            // 每轮按当前活跃 PID 集合裁剪，立即回收已退出进程并防止 PID 复用误拉黑
+            _inaccessiblePids.IntersectWith(activePids);
 
             // 先按指标降序排序再去重（确保同名多进程保留占用最高的那条），最后仅对前 5 名取 ExePath 图标路径
             TopProcess[] DedupWithIcons(IEnumerable<(TopProcess Item, int Pid)> src, Func<TopProcess, double> key)
@@ -579,6 +611,13 @@ public sealed class MacSampler : ISampler
     }
 
     /// <summary>
+    /// 判断电池是否处于外部供电状态（IOKit <c>Power Source State</c> 为 <c>"AC Power"</c> 或正在充电）。
+    /// 抽取为纯函数供自测与单测直接验证。
+    /// </summary>
+    internal static bool IsExternalPowerState(bool charging, string? powerSourceState)
+        => charging || string.Equals(powerSourceState, "AC Power", StringComparison.Ordinal);
+
+    /// <summary>
     /// 读内置电池。返回 (电量%, 是否正在充电, 是否接着外部电源)。
     /// 后两者语义不同：接电源但满电/优化充电暂停时 charging=false、onExternalPower=true。
     /// 低电告警必须看 onExternalPower——否则接着电源的机器也会被当成放电中（2026-12-08 实测踩到）。
@@ -603,9 +642,10 @@ public sealed class MacSampler : ISampler
                 long cur = CfNumber(CfDictGet(desc, "Current Capacity"));
                 long max = CfNumber(CfDictGet(desc, "Max Capacity"));
                 bool charging = CfBool(CfDictGet(desc, "Is Charging"));
-                // 「是否接外部电源」：IOKit 扁平字典的 External Connected / External Charge Capable。
-                // 任一为真即视为接电源（不同机型/系统版本暴露的键略有差异）。
-                bool onExternal = CfBool(CfDictGet(desc, "External Connected"))
+                string? powerSourceState = CfString(CfDictGet(desc, "Power Source State"));
+                // 优先读取标准 IOKit Power Source State ("AC Power")，并保留旧字段兜底
+                bool onExternal = IsExternalPowerState(charging, powerSourceState)
+                               || CfBool(CfDictGet(desc, "External Connected"))
                                || CfBool(CfDictGet(desc, "ExternalChargeCapable"));
                 if (max <= 0) return (null, false, onExternal);
                 return (Math.Clamp(cur * 100.0 / max, 0, 100), charging, onExternal);
@@ -831,42 +871,66 @@ public sealed class MacSampler : ISampler
         return "other";
     }
 
-    private readonly Dictionary<int, string> _macExePathCache = new(64);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Name, DateTime Start, string Path)> _macExePathCache = new();
 
-    /// <summary>按需应用流量榜（仅在展开监控页时 3 秒节流运行 nettop，收起态零子进程开销）。</summary>
-    private void SampleNettopApps()
+    /// <summary>按需应用流量榜（独立后台线程 3 秒节流运行 nettop，绝不阻塞 1s Mach 主循环）。</summary>
+    private void TriggerNettopAppsAsync()
     {
         long nowTick = Environment.TickCount64;
-        if (_nettopCheckedTick != 0 && nowTick - _nettopCheckedTick < 3_000) return;
-        double elapsedSec = _nettopCheckedTick == 0 ? 0 : (nowTick - _nettopCheckedTick) / 1000.0;
-        _nettopCheckedTick = nowTick;
+        long prevTick = Volatile.Read(ref _nettopCheckedTick);
+        if (prevTick != 0 && nowTick - prevTick < 3_000) return;
+        if (Interlocked.CompareExchange(ref _nettopRunning, 1, 0) != 0) return;
+        double elapsedSec = prevTick == 0 ? 0 : (nowTick - prevTick) / 1000.0;
+        Volatile.Write(ref _nettopCheckedTick, nowTick);
 
-        try
+        _ = Task.Run(() =>
         {
-            var r = ProcessRunner.Run("nettop", "-P -x -L 1 -J bytes_in,bytes_out", timeoutMs: 2500);
-            if (!r.TimedOut && !string.IsNullOrWhiteSpace(r.Output))
-                _nettopTracker.Update(r.Output, elapsedSec, ResolveMacExePath);
-        }
-        catch
-        {
-            // nettop 不可用或超时：保留上次快照，不阻断其它监控采样
-        }
+            try
+            {
+                if (_disposed) return;
+                var r = ProcessRunner.Run("nettop", "-P -x -L 1 -J bytes_in,bytes_out", timeoutMs: 2500);
+                if (!_disposed && !r.TimedOut && !string.IsNullOrWhiteSpace(r.Output))
+                    _nettopTracker.Update(r.Output, elapsedSec, ResolveMacExePath);
+            }
+            catch
+            {
+                // nettop 不可用或超时：保留上次快照，不阻断其它监控采样
+            }
+            finally
+            {
+                Volatile.Write(ref _nettopRunning, 0);
+            }
+        });
     }
 
     private string ResolveMacExePath(int pid)
     {
         if (pid <= 0) return "";
-        if (_macExePathCache.TryGetValue(pid, out string? cached)) return cached;
-        if (_macExePathCache.Count > 512) _macExePathCache.Clear();
-        string path = "";
         try
         {
             using var p = System.Diagnostics.Process.GetProcessById(pid);
-            path = p.MainModule?.FileName ?? "";
+            string name = p.ProcessName;
+            DateTime start = DateTime.MinValue;
+            try { start = p.StartTime; } catch { }
+
+            if (_macExePathCache.TryGetValue(pid, out var cached)
+                && string.Equals(cached.Name, name, StringComparison.OrdinalIgnoreCase)
+                && (cached.Start == DateTime.MinValue || start == DateTime.MinValue || cached.Start == start))
+            {
+                return cached.Path;
+            }
+
+            if (_macExePathCache.Count > 512) _macExePathCache.Clear();
+            string path = "";
+            try { path = p.MainModule?.FileName ?? ""; } catch { }
+            _macExePathCache[pid] = (name, start, path);
+            return path;
         }
-        catch { }
-        _macExePathCache[pid] = path;
-        return path;
+        catch
+        {
+            _macExePathCache.TryRemove(pid, out _);
+            return "";
+        }
     }
 
     // ---------- libSystem P/Invoke ----------

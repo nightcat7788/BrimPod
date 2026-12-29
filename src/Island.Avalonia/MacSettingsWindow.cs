@@ -90,34 +90,16 @@ public sealed class MacSettingsWindow : Window
         ("hover", "悬停展开"), ("always", "常驻展开"), ("never", "仅点击展开"),
     };
 
-    private static readonly (string Id, string Label)[] GlassReflections =
-    {
-        ("soft", "自然融合（默认）"), ("subtle", "低调微光"), ("crystal", "晶莹通透"), ("off", "关闭（经典纯色）"),
-    };
+    private static readonly (string Id, string Label)[] GlassReflections = PetUiCatalog.GlassReflections;
 
-    private static readonly (string Id, string Label)[] PetAccessories =
-    {
-        ("auto", "情境自动"),
-        ("none", "无配饰"),
-        ("sprout", "小芽"),
-        ("bow", "蝴蝶结"),
-        ("headphones", "耳机"),
-        ("sunglasses", "墨镜"),
-        ("crown", "皇冠"),
-        ("halo", "光环"),
-    };
+    private static readonly (string Id, string Label)[] PetAccessories = PetCompanionCatalog.Accessories
+        .OrderBy(a => a.Id == "auto" ? 0 : a.Id == "none" ? 1 : 2)
+        .Select(a => (a.Id, a.Label))
+        .ToArray();
 
-    private static readonly (string Id, string Label)[] DesktopPetSizes =
-    {
-        ("small", DesktopPetPolicy.GetSizeLabel("small")),
-        ("medium", DesktopPetPolicy.GetSizeLabel("medium")),
-        ("large", DesktopPetPolicy.GetSizeLabel("large")),
-    };
+    private static readonly (string Id, string Label)[] DesktopPetSizes = PetUiCatalog.DesktopPetSizes;
 
-    private static readonly (string Id, string Label)[] Retentions =
-    {
-        ("session", "退出时清除（纯内存）"), ("1d", "保留 1 天"), ("7d", "保留 7 天"), ("30d", "保留 30 天"),
-    };
+    private static readonly (string Id, string Label)[] Retentions = PetUiCatalog.ClipRetentions;
 
     private static readonly (int Sec, string Label)[] PetDurationPresets =
     {

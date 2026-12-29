@@ -54,10 +54,6 @@ enum BuiltinDisplayEngine {
         externalIDs(activeOnly: true)
     }
 
-    static func onlineExternalIDs() -> [UInt32] {
-        externalIDs(activeOnly: false)
-    }
-
     private static func externalIDs(activeOnly: Bool) -> [UInt32] {
         guard let info = displayInfoFn else { return [] }
         var ids = [UInt32](repeating: 0, count: 128)

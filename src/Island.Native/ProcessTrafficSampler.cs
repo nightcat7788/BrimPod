@@ -35,6 +35,7 @@ public sealed class ProcessTrafficSampler
 
     private const int TcpConnectionEstatsData = 1;
     private const int MaxTableBufferBytes = 16 * 1024 * 1024;
+    private const int MaxRetiredAppNames = 256;
     public const long MinSampleIntervalMs = 2500;
 
     private readonly record struct ConnKey(
@@ -66,10 +67,19 @@ public sealed class ProcessTrafficSampler
         public int LastSeenRound;
     }
 
+    private sealed class RetiredAppTotal
+    {
+        public string Name = "";
+        public string ExePath = "";
+        public long SessionDown;
+        public long SessionUp;
+    }
+
     private readonly object _gate = new();
     private byte[] _tableBuf = new byte[64 * 1024];
     private readonly Dictionary<ConnKey, ConnBaseline> _connBaselines = new(256);
     private readonly Dictionary<int, PidTrafficState> _pidStates = new(128);
+    private readonly Dictionary<string, RetiredAppTotal> _retiredByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, (long DeltaIn, long DeltaOut)> _roundDeltas = new(64);
     private readonly Dictionary<int, int> _roundConns = new(64);
     private readonly List<ConnKey> _staleConnKeys = new(64);
@@ -84,6 +94,30 @@ public sealed class ProcessTrafficSampler
     public bool NeedsAdmin { get { lock (_gate) return _needsAdmin; } }
     public bool IsReady { get { lock (_gate) return _isReady; } }
     public AppTrafficStat[] CurrentApps { get { lock (_gate) return _currentApps; } }
+
+    internal int ActivePidCountForTest { get { lock (_gate) return _pidStates.Count; } }
+    internal int RetiredAppCountForTest { get { lock (_gate) return _retiredByName.Count; } }
+
+    internal AppTrafficStat[] FeedRoundForTest(
+        IReadOnlyDictionary<int, (long DeltaIn, long DeltaOut, int Conns)> roundInput,
+        double elapsedSec,
+        Func<int, (string Name, string ExePath)> resolveProcess)
+    {
+        lock (_gate)
+        {
+            _roundId++;
+            _roundDeltas.Clear();
+            _roundConns.Clear();
+            foreach (var (pid, v) in roundInput)
+            {
+                if (v.Conns > 0) _roundConns[pid] = v.Conns;
+                if (v.DeltaIn > 0 || v.DeltaOut > 0) _roundDeltas[pid] = (v.DeltaIn, v.DeltaOut);
+            }
+            RebuildAppStatsLocked(elapsedSec, resolveProcess);
+            _isReady = true;
+            return _currentApps;
+        }
+    }
 
     /// <summary>
     /// 按需执行一轮应用级流量采样（内部按 <see cref="MinSampleIntervalMs"/> 节流）。
@@ -129,6 +163,7 @@ public sealed class ProcessTrafficSampler
         {
             _connBaselines.Clear();
             _pidStates.Clear();
+            _retiredByName.Clear();
             _roundDeltas.Clear();
             _roundConns.Clear();
             _currentApps = Array.Empty<AppTrafficStat>();
@@ -493,18 +528,68 @@ public sealed class ProcessTrafficSampler
             }
         }
 
-        // 清理已退出且无会话累计的 PID 状态，防止长时间运行字典膨胀
+        // 立即淘汰本轮未见的已退出 PID：将其会话累计折叠进按应用名归档的有界表，
+        // 避免 Windows 复用了旧 PID 时把新进程流量错误归属到已退出应用，并防止 _pidStates 无限膨胀
         _stalePids.Clear();
         foreach (var (pid, st) in _pidStates)
         {
-            if (st.LastSeenRound != _roundId && st.SessionDown == 0 && st.SessionUp == 0)
+            if (st.LastSeenRound != _roundId)
                 _stalePids.Add(pid);
         }
         for (int i = 0; i < _stalePids.Count; i++)
-            _pidStates.Remove(_stalePids[i]);
+        {
+            int pid = _stalePids[i];
+            if (_pidStates.Remove(pid, out var st)
+                && (st.SessionDown > 0 || st.SessionUp > 0)
+                && !string.IsNullOrWhiteSpace(st.Name))
+            {
+                if (!_retiredByName.TryGetValue(st.Name, out var ret))
+                {
+                    _retiredByName[st.Name] = new RetiredAppTotal
+                    {
+                        Name = st.Name,
+                        ExePath = st.ExePath,
+                        SessionDown = st.SessionDown,
+                        SessionUp = st.SessionUp,
+                    };
+                }
+                else
+                {
+                    ret.SessionDown += st.SessionDown;
+                    ret.SessionUp += st.SessionUp;
+                    if (string.IsNullOrEmpty(ret.ExePath) && !string.IsNullOrEmpty(st.ExePath))
+                        ret.ExePath = st.ExePath;
+                }
+            }
+        }
 
-        // 按应用名聚合多进程（如 chrome / msedge / Code）
+        if (_retiredByName.Count > MaxRetiredAppNames)
+        {
+            var victims = _retiredByName
+                .OrderByDescending(kv => kv.Value.SessionDown + kv.Value.SessionUp)
+                .Skip(MaxRetiredAppNames)
+                .Select(kv => kv.Key)
+                .ToList();
+            for (int i = 0; i < victims.Count; i++)
+                _retiredByName.Remove(victims[i]);
+        }
+
+        // 按应用名聚合多进程（如 chrome / msedge / Code）并汇入已退出进程的会话累计
         var byName = new Dictionary<string, AppAgg>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ret in _retiredByName.Values)
+        {
+            if (ret.SessionDown <= 0 && ret.SessionUp <= 0) continue;
+            byName[ret.Name] = new AppAgg
+            {
+                Pid = 0,
+                Name = ret.Name,
+                ExePath = ret.ExePath,
+                SessionDown = ret.SessionDown,
+                SessionUp = ret.SessionUp,
+                PrimaryWeight = -1,
+            };
+        }
+
         foreach (var (pid, st) in _pidStates)
         {
             if (string.IsNullOrWhiteSpace(st.Name)) continue;
@@ -529,7 +614,7 @@ public sealed class ProcessTrafficSampler
             else
             {
                 double weight = st.DownSpeed + st.UpSpeed + st.ActiveConnections;
-                if (weight > agg.PrimaryWeight)
+                if (agg.Pid == 0 || weight > agg.PrimaryWeight)
                 {
                     agg.Pid = pid;
                     agg.PrimaryWeight = weight;

@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using Island.App.Animation;
 using Island.App.Themes;
 using Island.Core.Monitoring;
+using static Island.Native.NativeMethods;
 
 namespace Island.App.Controls;
 
@@ -23,18 +24,6 @@ namespace Island.App.Controls;
 /// </summary>
 public sealed class DesktopPetWindow : Window
 {
-    private static readonly (string Id, string Label)[] StyleChoices =
-    {
-        ("classic", "经典双眼"), ("mono", "独眼"), ("cat", "猫咪"), ("robot", "机器人"),
-        ("pixel", "像素"), ("alien", "外星人"), ("ghost", "小幽灵"), ("frog", "小青蛙"),
-    };
-
-    private static readonly (string Id, string Label)[] ColorChoices =
-    {
-        ("vivid", "多彩默认（款式专属）"), ("accent", "跟随主题色"), ("sakura", "樱花粉"), ("ice", "冰晶蓝"),
-        ("mint", "薄荷绿"), ("amber", "琥珀金"), ("violet", "霓虹紫"), ("coral", "珊瑚橙"), ("white", "极简纯白"),
-    };
-
     private static readonly SolidColorBrush FrozenHitTestBrush = CreateHitTestBrush();
     private static SolidColorBrush CreateHitTestBrush()
     {
@@ -779,11 +768,11 @@ public sealed class DesktopPetWindow : Window
         menu.Items.Add(new Separator());
 
         var sizeMenu = new MenuItem { Header = "大小" };
-        foreach (string sz in new[] { "small", "medium", "large" })
+        foreach (var (sId, sLabel) in PetUiCatalog.DesktopPetSizes)
         {
-            string sId = sz;
-            var mi = MakeItem(DesktopPetPolicy.GetSizeLabel(sId), () => SizeSelected?.Invoke(sId));
-            mi.IsChecked = string.Equals(_sizeId, sId, StringComparison.Ordinal);
+            string id = sId;
+            var mi = MakeItem(sLabel, () => SizeSelected?.Invoke(id));
+            mi.IsChecked = string.Equals(_sizeId, id, StringComparison.Ordinal);
             sizeMenu.Items.Add(mi);
         }
         menu.Items.Add(sizeMenu);
@@ -799,7 +788,7 @@ public sealed class DesktopPetWindow : Window
         menu.Items.Add(new Separator());
 
         var styleMenu = new MenuItem { Header = "小形象款式" };
-        foreach (var (id, label) in StyleChoices)
+        foreach (var (id, label) in PetUiCatalog.Styles)
         {
             string sid = id;
             var mi = MakeItem(label, () => StyleSelected?.Invoke(sid));
@@ -809,7 +798,7 @@ public sealed class DesktopPetWindow : Window
         menu.Items.Add(styleMenu);
 
         var colorMenu = new MenuItem { Header = "小形象配色" };
-        foreach (var (id, label) in ColorChoices)
+        foreach (var (id, label) in PetUiCatalog.ColorThemes)
         {
             string cid = id;
             var mi = MakeItem(label, () => ColorSelected?.Invoke(cid));
@@ -1129,84 +1118,6 @@ public sealed class DesktopPetWindow : Window
         }
     }
 
-    // ---------- Win32 P/Invoke ----------
-
-    private const int GWL_EXSTYLE = -20;
-    private const long WS_EX_TOOLWINDOW = 0x00000080L;
-    private const long WS_EX_LAYERED = 0x00080000L;
-    private const long WS_EX_NOACTIVATE = 0x08000000L;
-    private const uint WDA_NONE = 0x00000000;
-    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-    private const uint SWP_NOZORDER = 0x0004;
-    private const uint SWP_NOACTIVATE = 0x0010;
-    private const uint MONITOR_DEFAULTTONEAREST = 2;
-    private const int MDT_EFFECTIVE_DPI = 0;
-    private const int VK_LBUTTON = 0x01;
-    private const int VK_RBUTTON = 0x02;
-    private const int VK_ESCAPE = 0x1B;
-    private const int SM_SWAPBUTTON = 23;
-    private const int WM_DISPLAYCHANGE = 0x007E;
-
     private static bool IsPrimaryMouseButtonDown()
         => (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT { public int X; public int Y; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT { public int Left, Top, Right, Bottom; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MONITORINFO
-    {
-        public uint cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    private static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
-        => IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
-
-    private static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong)
-        => IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong) : new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
-
-    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
-    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
-
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
-    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
-    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
-    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vKey);
-
-    [DllImport("user32.dll")]
-    private static extern int GetSystemMetrics(int nIndex);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [DllImport("shcore.dll")]
-    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 }

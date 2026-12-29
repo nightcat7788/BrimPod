@@ -257,7 +257,16 @@ public static class NativeMethods
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     public const int VK_ESCAPE = 0x1B;
+    public const int VK_RBUTTON = 0x02;
+    public const int SM_SWAPBUTTON = 23;
+    public const int MDT_EFFECTIVE_DPI = 0;
     public const byte VK_CONTROL = 0x11;
     public const byte VK_C = 0x43;
     public const uint KEYEVENTF_KEYUP = 0x0002;
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 }
