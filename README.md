@@ -33,13 +33,13 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Published Release v1.6.7 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**Latest Published Release v1.6.8 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.8>
 
 | Asset | Platform | Notes |
 |---|---|---|
-| `BrimPod-Setup-1.6.7.exe` | Windows (x64) | Official self-contained single-file installer (~60 MB; installs to `Program Files`, configures UAC-free Admin startup, and cleans up legacy loose DLLs on upgrade) |
-| `BrimPod-1.6.7-portable.zip` | Windows (x64) | Compact self-contained portable archive (~60 MB, 7 files; supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
-| `BrimPod-1.6.7-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.8.exe` | Windows (x64) | Official self-contained single-file installer (~60 MB; installs to `Program Files`, configures UAC-free Admin startup, and cleans up legacy loose DLLs on upgrade) |
+| `BrimPod-1.6.8-portable.zip` | Windows (x64) | Compact self-contained portable archive (~60 MB, 7 files; supports UAC-free Admin startup when placed in a dedicated top-level folder such as `C:\BrimPod`) |
+| `BrimPod-1.6.8-macos-arm64.zip` | macOS (Apple Silicon) | Self-contained native `BrimPod.app` bundle (`macOS 13+`, ~41 MB, no .NET runtime install required), drag into `/Applications` — see [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | SHA-256 checksums for all release artifacts |
 
 > **macOS First Launch Note**: `BrimPod.app` currently uses local ad-hoc code signing. If Gatekeeper reports the app as "damaged" or from an "unidentified developer", strip the quarantine attribute once in Terminal:

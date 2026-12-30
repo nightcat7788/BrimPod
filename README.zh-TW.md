@@ -33,13 +33,13 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 ## 下載
 
-**最新公開版本 v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**最新公開版本 v1.6.8（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.8>
 
 | 產物 | 平台 | 說明 |
 |---|---|---|
-| `BrimPod-Setup-1.6.7.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
-| `BrimPod-1.6.7-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
-| `BrimPod-1.6.7-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
+| `BrimPod-Setup-1.6.8.exe` | Windows (x64) | 官方自包含單檔安裝程式（約 60 MB；預設裝入 `Program Files`、設定免 UAC 管理員開機自啟，升級自動清理舊版散落 DLL） |
+| `BrimPod-1.6.8-portable.zip` | Windows (x64) | 精簡自包含可攜版（約 60 MB，解壓僅 7 個檔案；放置於磁碟機根目錄下的獨立資料夾如 `C:\BrimPod` 同樣支援免 UAC 管理員自啟） |
+| `BrimPod-1.6.8-macos-arm64.zip` | macOS (Apple Silicon) | 原生自包含 `BrimPod.app` 應用（macOS 13+，約 41 MB，免裝 .NET 執行階段），解壓後拖入 `/Applications`，詳見 [README-Mac.md](README-Mac.md) |
 | `SHA256SUMS.txt` | — | 全平台產物 SHA256 校驗清單 |
 
 > **macOS 首次開啟說明**：macOS 版本目前使用本機 ad-hoc 簽章，首次開啟若系統提示「已損毀」或「無法驗證開發者」，請在終端機執行以下指令解除隔離屬性：

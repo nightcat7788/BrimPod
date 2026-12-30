@@ -7,7 +7,7 @@
 
 ## 安装与首次打开
 
-当前公开 macOS 安装包仍为 **1.6.7**。从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.6.7-macos-arm64.zip`（约 41 MB，自包含完整 `.app`，无需额外安装 .NET 运行时），解压后将 `BrimPod.app` 拖入 `/Applications`。
+从 [GitHub Releases](https://github.com/nightcat7788/BrimPod/releases/latest) 下载 `BrimPod-1.6.8-macos-arm64.zip`（约 41 MB，自包含完整 `.app`，无需额外安装 .NET 运行时），解压后将 `BrimPod.app` 拖入 `/Applications`。
 
 由于目前使用本地 ad-hoc 签名（`codesign --sign -`，未公证），首次打开若提示“已损坏”或“无法验证开发者”，在终端执行一次以下命令解除隔离属性即可：
 

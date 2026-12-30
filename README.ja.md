@@ -33,13 +33,13 @@
 
 ## ダウンロード
 
-**最新公開リリース v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**最新公開リリース v1.6.8（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.8>
 
 | ファイル | 対応環境 | 説明 |
 |---|---|---|
-| `BrimPod-Setup-1.6.7.exe` | Windows (x64) | 公式単一ファイルインストーラー（約 60 MB・ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 DLL 自動整理） |
-| `BrimPod-1.6.7-portable.zip` | Windows (x64) | 軽量ポータブル版（約 60 MB・全7ファイル・ドライブ直下の専用フォルダ `C:\BrimPod` 等への配置で UAC なし管理者自動起動に対応） |
-| `BrimPod-1.6.7-macos-arm64.zip` | macOS (Apple Silicon) | 自己完結型ネイティブ `BrimPod.app`（`macOS 13+`・約 41 MB、.NET ランタイム導入不要）、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
+| `BrimPod-Setup-1.6.8.exe` | Windows (x64) | 公式単一ファイルインストーラー（約 60 MB・ランタイム同梱、`Program Files` 導入＋UAC なし管理者自動起動、旧 DLL 自動整理） |
+| `BrimPod-1.6.8-portable.zip` | Windows (x64) | 軽量ポータブル版（約 60 MB・全7ファイル・ドライブ直下の専用フォルダ `C:\BrimPod` 等への配置で UAC なし管理者自動起動に対応） |
+| `BrimPod-1.6.8-macos-arm64.zip` | macOS (Apple Silicon) | 自己完結型ネイティブ `BrimPod.app`（`macOS 13+`・約 41 MB、.NET ランタイム導入不要）、`/Applications` にドラッグして導入（詳細：[README-Mac.md](README-Mac.md)） |
 | `SHA256SUMS.txt` | — | 全配布ファイルの SHA-256 チェックサム一覧 |
 
 > **macOS 初回起動時のご案内**：現在ローカル ad-hoc 署名を使用しています。初回起動時に「壊れているため開けません」等が表示された場合は、ターミナルで隔離属性を解除してください：
