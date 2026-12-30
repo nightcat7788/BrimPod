@@ -286,7 +286,8 @@ internal static class McpAndUxTests
         {
             for (int i = 0; i < 25; i++)
                 sampleState.RecentAlerts.Add(new McpAlertRecord { Kind = "HighTemperature", Value = 90 + i, Threshold = 90 });
-            McpStateStore.Save(sampleState, tmpPath, sequence: 10);
+            long oldGeneration = McpStateStore.GetStateGeneration(tmpPath);
+            McpStateStore.Save(sampleState, tmpPath, sequence: 10, expectedGeneration: oldGeneration);
             var staleState = new McpStateSnapshot
             {
                 Hardware = new McpHardwareStatus { CpuUsagePct = 1.0 },
@@ -300,6 +301,15 @@ internal static class McpAndUxTests
             McpStateStore.DeleteStateFile(tmpPath);
             check("McpStateStore: DeleteStateFile 彻底清理磁盘快照", !File.Exists(tmpPath));
 
+            // 模拟关闭前已排队、删除后才获得写入锁的旧任务：旧代次绝不能重建快照。
+            McpStateStore.Save(staleState, tmpPath, sequence: 11, expectedGeneration: oldGeneration);
+            check("McpStateStore: 关闭后旧代次后台保存被拦截且不会重建状态文件", !File.Exists(tmpPath));
+            long newGeneration = McpStateStore.GetStateGeneration(tmpPath);
+            McpStateStore.Save(staleState, tmpPath, sequence: 11, expectedGeneration: newGeneration);
+            check("McpStateStore: 重新启用后的新代次可以正常保存",
+                File.Exists(tmpPath) && McpStateStore.Load(tmpPath)?.Hardware?.CpuUsagePct == 1.0);
+            McpStateStore.DeleteStateFile(tmpPath);
+
             string unicodeBody = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\",\"params\":{\"note\":\"中文帧\"}}";
             int utf8Len = System.Text.Encoding.UTF8.GetByteCount(unicodeBody);
             string framedStream = $"Content-Length: {utf8Len}\r\n\r\n{unicodeBody}1234567890\n";
@@ -309,6 +319,12 @@ internal static class McpAndUxTests
             check("MCP: TryReadNextMessage 支持含中文 UTF-8 Content-Length 帧与超限单行拦截",
                 ok1 && isCl1 && !over1 && msg1 == unicodeBody
                 && ok2 && !isCl2 && over2);
+
+            using var truncatedSr = new StringReader($"Content-Length: {utf8Len + 10}\r\n\r\n{unicodeBody}");
+            bool okTruncated = McpReadOnlyServer.TryReadNextMessage(
+                truncatedSr, 1024, out string? truncatedMsg, out bool isClTruncated, out bool overTruncated);
+            check("MCP: EOF 早于 Content-Length 时拒绝截断帧而不是处理部分正文",
+                !okTruncated && truncatedMsg is null && isClTruncated && !overTruncated);
 
             using var hugeSr = new StringReader("Content-Length: 2147483647\r\n\r\n{}");
             bool okHuge = McpReadOnlyServer.TryReadNextMessage(hugeSr, 1024, out _, out bool isClHuge, out bool overHuge);

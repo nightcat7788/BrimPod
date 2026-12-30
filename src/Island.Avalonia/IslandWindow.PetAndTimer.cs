@@ -700,12 +700,13 @@ public sealed partial class IslandWindow
         var ai = McpStateStore.FromAiQuotas(_aiQuota.GetSnapshots());
         var alertsCopy = new List<McpAlertRecord>(_mcpAlerts);
         long seq = System.Threading.Interlocked.Increment(ref _mcpSaveSeq);
+        long generation = McpStateStore.GetStateGeneration();
         _ = Task.Run(() => McpStateStore.Save(new McpStateSnapshot
         {
             Hardware = hw,
             AiQuotas = ai,
             RecentAlerts = alertsCopy,
-        }, sequence: seq));
+        }, sequence: seq, expectedGeneration: generation));
     }
 
     private void RecordMcpAlert(McpAlertRecord rec, MonitorSnapshot? snap)

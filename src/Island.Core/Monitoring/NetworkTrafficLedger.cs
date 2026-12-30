@@ -70,6 +70,7 @@ public sealed class NetworkTrafficLedger
     private long _sessionDown;
     private long _sessionUp;
     private DateTime _lastDate;
+    private DateTime _latestClockDate;
     private long _lastSaveTick;
     private bool _loaded;
     private bool _dirty;
@@ -79,6 +80,7 @@ public sealed class NetworkTrafficLedger
         _clock = clock ?? (() => DateTime.Now);
         _tickProvider = tickProvider ?? (() => Environment.TickCount64);
         _lastDate = _clock().Date;
+        _latestClockDate = _lastDate;
     }
 
     public static string DefaultDirectory()
@@ -511,9 +513,12 @@ public sealed class NetworkTrafficLedger
 
     private void PruneOldDaysLocked(DateTime today)
     {
+        // 运行期时钟回拨时保留已见最新日期作为未来上界；否则正常的近期记录会被误删。
+        // 新实例加载文件时该上界仍是当前日期，因此磁盘里异常的未来记录照旧会被清理。
+        if (today > _latestClockDate) _latestClockDate = today;
         if (_days.Count == 0) return;
         DateTime oldest = today.AddDays(-(RetentionDays - 1));
-        DateTime newest = today.AddDays(1);
+        DateTime newest = _latestClockDate.AddDays(1);
         List<string>? toRemove = null;
         foreach (string key in _days.Keys)
         {

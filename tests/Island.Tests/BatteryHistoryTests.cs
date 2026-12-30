@@ -39,6 +39,16 @@ internal static class BatteryHistoryTests
             !store.Record(new BatterySample("mouse", t0.AddMinutes(1), 90, false))
             && store.Summarize("mouse", t0.AddHours(-24), t0.AddHours(1)).LastPercent == 78);
 
+        var clockRollback = new BatteryHistoryStore();
+        clockRollback.Record(new BatterySample("mouse", t0, 80, false));
+        clockRollback.Record(new BatterySample("mouse", t0.AddMinutes(31), 79, false));
+        clockRollback.Record(new BatterySample("keyboard", t0, 55, false));
+        int beforeRollback = clockRollback.Count;
+        check("电量历史：大幅回拨的旧时间戳被拒绝且不清空任何设备有效历史",
+            !clockRollback.Record(new BatterySample("mouse", t0.AddHours(-2), 85, false))
+            && clockRollback.Count == beforeRollback
+            && clockRollback.SnapshotSamples().Count(s => s.TimestampUtc >= t0) == beforeRollback);
+
         string dir = Path.Combine(Path.GetTempPath(), "Island-BatteryHistory-" + Guid.NewGuid().ToString("N"));
         string file = Path.Combine(dir, "battery-history.json");
         try

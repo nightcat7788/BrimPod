@@ -95,6 +95,17 @@ public static class McpStateStore
     }
 
     private static readonly Dictionary<string, long> LastSavedSequenceByPath = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, long> StateGenerationByPath = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>取得当前启用代次。后台保存任务必须携带该代次，关闭/删除后旧代次一律失效。</summary>
+    public static long GetStateGeneration(string? filePath = null)
+    {
+        string key = Path.GetFullPath(string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath);
+        lock (Gate) return GetStateGenerationLocked(key);
+    }
+
+    private static long GetStateGenerationLocked(string key)
+        => StateGenerationByPath.TryGetValue(key, out long generation) ? generation : 0;
 
     public static McpStateSnapshot? Load(string? filePath = null)
     {
@@ -121,14 +132,22 @@ public static class McpStateStore
         return null;
     }
 
-    public static void Save(McpStateSnapshot state, string? filePath = null, long sequence = 0)
+    public static void Save(
+        McpStateSnapshot state,
+        string? filePath = null,
+        long sequence = 0,
+        long? expectedGeneration = null)
     {
         string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+        string key = Path.GetFullPath(path);
         lock (Gate)
         {
+            // DeleteStateFile 会推进代次：已经排队但属于旧启用会话的任务不得重新创建文件。
+            if (expectedGeneration is { } expected && GetStateGenerationLocked(key) != expected)
+                return;
+
             if (sequence > 0)
             {
-                string key = Path.GetFullPath(path);
                 if (LastSavedSequenceByPath.TryGetValue(key, out long prevSeq) && sequence < prevSeq)
                     return;
                 LastSavedSequenceByPath[key] = sequence;
@@ -161,9 +180,11 @@ public static class McpStateStore
     public static void DeleteStateFile(string? filePath = null)
     {
         string path = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+        string key = Path.GetFullPath(path);
         lock (Gate)
         {
-            LastSavedSequenceByPath.Remove(Path.GetFullPath(path));
+            StateGenerationByPath[key] = GetStateGenerationLocked(key) + 1;
+            LastSavedSequenceByPath.Remove(key);
             try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
     }
@@ -383,19 +404,33 @@ public static class McpReadOnlyServer
 
                     var bodySb = new StringBuilder(Math.Min(contentLen, 4096));
                     int utf8Bytes = 0;
+                    bool malformed = false;
                     while (utf8Bytes < contentLen)
                     {
                         int bch = reader.Read();
-                        if (bch < 0) break;
+                        if (bch < 0) { malformed = true; break; }
                         char c = (char)bch;
-                        bodySb.Append(c);
-                        if (char.IsHighSurrogate(c) && utf8Bytes + 4 <= contentLen)
+                        if (char.IsHighSurrogate(c))
                         {
                             int low = reader.Read();
-                            if (low >= 0) { bodySb.Append((char)low); utf8Bytes += 4; continue; }
+                            if (low < 0 || !char.IsLowSurrogate((char)low) || utf8Bytes + 4 > contentLen)
+                            {
+                                malformed = true;
+                                break;
+                            }
+                            bodySb.Append(c).Append((char)low);
+                            utf8Bytes += 4;
+                            continue;
                         }
-                        utf8Bytes += c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3);
+                        if (char.IsLowSurrogate(c)) { malformed = true; break; }
+
+                        int charBytes = c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3);
+                        if (utf8Bytes + charBytes > contentLen) { malformed = true; break; }
+                        bodySb.Append(c);
+                        utf8Bytes += charBytes;
                     }
+                    // EOF、代理项错误或声明长度不足都不能把部分正文交给 JSON-RPC 层。
+                    if (malformed || utf8Bytes != contentLen) return false;
                     message = bodySb.ToString();
                     return bodySb.Length > 0;
                 }

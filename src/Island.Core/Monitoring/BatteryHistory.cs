@@ -51,7 +51,13 @@ public sealed class BatteryHistoryStore
     public bool Record(BatterySample sample)
     {
         if (!IsValid(sample)) return false;
-        Prune(sample.TimestampUtc);
+
+        // 修剪上界绝不能让旧样本带着时钟倒退：否则旧样本会先把所有较新的有效记录
+        // 当成“未来数据”删掉，再通过下面的乱序检查。正常新样本仍会推进保留窗口。
+        DateTimeOffset pruneReference = sample.TimestampUtc;
+        foreach (var existing in _samples)
+            if (existing.TimestampUtc > pruneReference) pruneReference = existing.TimestampUtc;
+        Prune(pruneReference);
 
         for (int i = _samples.Count - 1; i >= 0; i--)
         {
@@ -65,7 +71,7 @@ public sealed class BatteryHistoryStore
         }
 
         _samples.Add(sample);
-        Prune(sample.TimestampUtc);
+        Prune(pruneReference);
         return true;
     }
 

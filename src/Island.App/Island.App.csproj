@@ -118,7 +118,9 @@
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
     <!-- LibreHardwareMonitorLib 传递引用的 Linux POSIX 辅助库在 Windows 上永不调用，显式排除省去 2MB 原生/托管冗余 -->
     <PackageReference Include="Mono.Posix.NETStandard" Version="1.0.0" ExcludeAssets="all" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.34" />
+    <!-- 显式覆盖传递原生库：SQLite 3.53.3，避开 lib.e_sqlite3 2.1.x 的 CVE-2025-6965。 -->
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
   </ItemGroup>
 
   <!-- CPU/GPU 温度统一通过 LibreHardwareMonitorLib 0.9.6 + 微软签名 PawnIO 驱动读取，

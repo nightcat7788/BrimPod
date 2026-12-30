@@ -11,6 +11,7 @@ internal static class NetworkTrafficTests
     public static void Run(Action<string, bool> check)
     {
         TestLegacyMigrationAndPersistence(check);
+        TestClockRollback(check);
         TestRolloverWindowsAdaptersAndReset(check);
         TestAppTrafficOrderFreezer(check);
         TestNettopParserAndTracker(check);
@@ -87,6 +88,26 @@ internal static class NetworkTrafficTests
             NetworkTrafficLedger.DirectoryOverride = prevOverride;
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void TestClockRollback(Action<string, bool> check)
+    {
+        // 不调用 Load，避免本用例触碰真实流量文件；只验证内存修剪和恢复时钟后的汇总。
+        DateTime original = new(2026, 12, 29, 12, 0, 0);
+        DateTime now = original;
+        long tick = 1_000;
+        var ledger = new NetworkTrafficLedger(() => now, () => tick);
+        ledger.Record(1_000, 500, 100, 50);
+
+        now = original.AddDays(-28);
+        tick += 31_000;
+        ledger.Record(1, 1, 1, 1);
+        now = original;
+        var restored = ledger.BuildSnapshot();
+
+        check("流量账本：系统时钟回拨再恢复不会删除原有日期与流量",
+            restored.TodayDown == 1_000 && restored.TodayUp == 500
+            && ledger.RetainedDayCount == 2);
     }
 
     private static void TestRolloverWindowsAdaptersAndReset(Action<string, bool> check)

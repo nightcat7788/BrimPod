@@ -365,7 +365,28 @@ internal static class AuditCoreRegressionTests
                     !ok && err.Contains("上限", StringComparison.Ordinal) && noPartFiles && File.ReadAllText(destPath) == "OLD_CONTENT");
             }
 
-            // 3. SHA-256 校验失败删除临时文件且不破坏已有 destPath
+            // 3. 无 Content-Length / SHA 时仍必须按 Release 资产预期大小拒绝短包
+            using (var shortClient = new HttpClient(new StubHttpHandler((req, _) =>
+            {
+                var content = new ByteArrayContent(new byte[] { 1, 2, 3 });
+                content.Headers.ContentLength = null;
+                var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    RequestMessage = new HttpRequestMessage(HttpMethod.Get, officialUrl),
+                    Content = content,
+                };
+                return Task.FromResult(resp);
+            })))
+            {
+                var asset = new UpdateAsset("BrimPod-Setup-2.0.0.exe", officialUrl, 100);
+                var (ok, err) = await UpdateChecker.DownloadAssetAsync(asset, destPath, httpClient: shortClient);
+                bool noPartFiles = Directory.GetFiles(tempDir, "*.part.*").Length == 0;
+                check("#13A DownloadAssetAsync 无校验和时仍按资产大小拒绝短包并保留旧文件",
+                    !ok && err.Contains("不完整", StringComparison.Ordinal) && noPartFiles
+                    && File.ReadAllText(destPath) == "OLD_CONTENT");
+            }
+
+            // 4. SHA-256 校验失败删除临时文件且不破坏已有 destPath
             byte[] goodBytes = Encoding.UTF8.GetBytes("NEW_VERIFIED_INSTALLER_BYTES_2026");
             string goodSha = Convert.ToHexString(SHA256.HashData(goodBytes)).ToLowerInvariant();
             using (var shaClient = new HttpClient(new StubHttpHandler((req, _) =>
@@ -391,7 +412,7 @@ internal static class AuditCoreRegressionTests
                 check("#13A DownloadAssetAsync SHA-256 失败不破坏旧文件、通过后原子覆盖目标文件",
                     badClean && goodAtomic);
 
-                // 4. ScheduleWindowsUpdate 直接写入指定 stagingDirectory 并注入 SHA-256 强校验（拒绝非法 SHA）
+                // 5. ScheduleWindowsUpdate 直接写入指定 stagingDirectory 并注入 SHA-256 强校验（拒绝非法 SHA）
                 string customStage = Path.Combine(tempDir, "admin-stage");
                 string? stagedScript = UpdateChecker.ScheduleWindowsUpdate(
                     destPath, isInstaller: true, restartAfter: true, currentPid: 12345,

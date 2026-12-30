@@ -39,7 +39,11 @@
     <PackageReference Include="Avalonia" Version="11.2.2" />
     <PackageReference Include="Avalonia.Desktop" Version="11.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.2" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.34" />
+    <!-- 显式覆盖传递原生库：SQLite 3.53.3，避开 lib.e_sqlite3 2.1.x 的 CVE-2025-6965。 -->
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
+    <!-- Avalonia.FreeDesktop 11.2.2 传递引用 0.20.0；0.21.3 修复 CVE-2026-39959。 -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
   </ItemGroup>
 
   <!-- 与 Windows 版共享：Core 监控/配额/算法模块 + Shared 弹簧/天气/设置（纯 .NET 8，零 UI 依赖） -->

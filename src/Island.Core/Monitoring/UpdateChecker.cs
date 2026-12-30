@@ -323,6 +323,14 @@ public static class UpdateChecker
                 }
             }
 
+            if (readTotal <= 0)
+                return (false, "更新包为空，已取消更新");
+            long? responseLength = resp.Content.Headers.ContentLength;
+            if (responseLength is { } declared && readTotal != declared)
+                return (false, $"更新包大小不完整（响应声明 {declared} 字节，实际 {readTotal} 字节）");
+            if (asset.SizeBytes > 0 && readTotal != asset.SizeBytes)
+                return (false, $"更新包大小不完整（预期 {asset.SizeBytes} 字节，实际 {readTotal} 字节）");
+
             double totalSec = Math.Max(0.1, (Environment.TickCount64 - startTick) / 1000.0);
             progress?.Report(new UpdateDownloadProgress(readTotal, total > 0 ? total : readTotal, readTotal / totalSec));
 
