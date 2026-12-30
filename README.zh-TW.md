@@ -4,7 +4,7 @@
 
 **BrimPod**（原名 *MyIsland*）是一款支援 **Windows** 與 **macOS** 的輕量級原生桌面靈動膠囊（Dynamic Capsule）系統監控、AI 開發工具額度追蹤與效率操控台。支援沿螢幕四邊懸浮貼靠，即時呈現硬體指標、AI 編程配額、同步歌詞媒體與無線周邊電量，滑鼠懸停絲滑展開 Bento 全能面板。
 
-**目前版本：1.6.7** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
+**目前原始碼版本：1.6.8** · Windows WPF（`.NET 8`）· macOS Avalonia 11（Apple Silicon 原生）· **內建四語言即時切換**（`繁體中文` / `简体中文` / `English` / `日本語`）
 
 Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構，共享 `src/Island.Core` 資料模型、讀數三態語意（`Reading<T>`）、硬體感測器護欄與崩潰防護（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4G HID 無線周邊協定引擎（`HidPeripheralProtocol`）、解析阻尼彈簧物理（`IslandMotion`）、同步歌詞引擎（`LyricsEngine`）、AI 開發工具額度與本機 Token 統計引擎（`AiQuotaEngine`）、按需版本檢測（`UpdateChecker`）、四語言本地化引擎（`I18n`）及唯讀外掛引擎（`JsonPluginEngine`）。
 
@@ -33,7 +33,7 @@ Windows 與 macOS 各自採用零配置（Zero-Allocation）原生自繪架構�
 
 ## 下載
 
-**最新版本 v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**最新公開版本 v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
 
 | 產物 | 平台 | 說明 |
 |---|---|---|

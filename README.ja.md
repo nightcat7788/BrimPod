@@ -4,7 +4,7 @@
 
 **BrimPod**（旧称 *MyIsland*）は、**Windows** と **macOS** の両方に対応した軽量ネイティブなデスクトップ・ダイナミックカプセル（Dynamic Capsule）システムモニター、AI 開発ツールのクォータ・トークン追跡、および生産性コントロールデッキです。画面の端にスマートに配置され、CPU / GPU / メモリ / ディスク / 温度、AI コーディングツールの使用枠、同期歌詞付きメディア再生、ワイヤレス機器のバッテリー残量、ミニペットをリアルタイム表示し、ホバー操作で滑らかに Bento パネルへ展開します。
 
-**最新バージョン：1.6.7** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
+**現在のソースバージョン：1.6.8** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon ネイティブ) · **4言語リアルタイム切替対応**（`日本語` / `English` / `简体中文` / `繁體中文`）
 
 両プラットフォームともゼロアロケーションのネイティブ描画エンジンを採用し、`src/Island.Core` でセンサー保護機構（`ThermalSensorGuard` / `HardwareProbeGuard`）、2.4GHz HID ワイヤレス周辺機器プロトコル（`HidPeripheralProtocol`）、解析的バネ物理演算（`IslandMotion`）、LRCLIB 同期歌詞エンジン（`LyricsEngine`）、AI クォータ＆ローカルトークン集計（`AiQuotaEngine`）、オンデマンド更新確認（`UpdateChecker`）、4言語ローカライズ基盤（`I18n`）を共有しています。
 
@@ -33,7 +33,7 @@
 
 ## ダウンロード
 
-**最新リリース v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**最新公開リリース v1.6.7（Windows & macOS）**：<https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
 
 | ファイル | 対応環境 | 説明 |
 |---|---|---|

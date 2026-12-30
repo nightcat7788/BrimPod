@@ -4,7 +4,7 @@
 
 **BrimPod** *(formerly MyIsland)* is a lightweight, native Dynamic Island hardware monitor, AI developer quota tracker, and productivity capsule for **Windows** and **macOS**. Docked along your screen edge, it renders live CPU/GPU/RAM/Disk/Temp telemetry, AI coding tool quotas, media playback with synced lyrics, wireless peripheral battery levels, and an interactive mini pet—expanding smoothly on hover into a full Bento control deck.
 
-**Current Version: 1.6.7** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
+**Current Source Version: 1.6.8** · Windows WPF (`.NET 8`) · macOS Avalonia 11 (Apple Silicon Native) · **4 UI Languages** (`English` / `简体中文` / `日本語` / `繁體中文`)
 
 Both platforms feature zero-allocation custom vector rendering while sharing `src/Island.Core` for tri-state sensor models (`Reading<T>`), crash-safe thermal guardrails (`ThermalSensorGuard` / `HardwareProbeGuard`), 2.4GHz HID wireless battery protocols (`HidPeripheralProtocol`), analytic damped spring physics (`IslandMotion`), LRCLIB synced lyrics (`LyricsEngine`), AI tool quota & local session token accounting (`AiQuotaEngine`), on-demand release checking (`UpdateChecker`), 4-language live localization (`I18n`), and read-only JSON card plugins (`JsonPluginEngine`).
 
@@ -33,7 +33,7 @@ Both platforms feature zero-allocation custom vector rendering while sharing `sr
 
 ## Download
 
-**Latest Release v1.6.7 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
+**Latest Published Release v1.6.7 (Windows & macOS)**: <https://github.com/nightcat7788/BrimPod/releases/tag/v1.6.7>
 
 | Asset | Platform | Notes |
 |---|---|---|
@@ -97,7 +97,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 │   ├── Island.Native/     Windows PDH, NVMe IOCTL, powrprof, WinEvent & fullscreen classification
 │   ├── Island.App/        Windows WPF application (.NET 8)
 │   └── Island.Avalonia/   macOS Avalonia 11 application + DDC/CI display engine
-├── tests/Island.Tests/    Zero-dependency unit test suite (500+ assertions)
+├── tests/Island.Tests/    Zero-dependency unit test suite (633 assertions)
 ├── packaging/             Windows portable scripts & macOS BrimPod.app packaging scripts
 ├── installer/             Windows Inno Setup script
 ├── tools/                 macOS native Swift/ObjC probes & performance sampling script
