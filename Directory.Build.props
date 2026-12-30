@@ -15,12 +15,12 @@
     另外，产物文件名（BrimPod-Setup-x.y.z.exe 等）里也带版本号。
   -->
   <PropertyGroup>
-    <!-- 语义化版本：1.6.7 —— 全仓质量体检修复、安全加固、跨端架构收敛与 7×24 稳定性优化 -->
-    <Version>1.6.7</Version>
+    <!-- 语义化版本：1.6.8 —— 全仓质量体检修复、安全加固、跨端架构收敛与 7×24 稳定性优化 -->
+    <Version>1.6.8</Version>
     <!-- 程序集版本：只取主次版本，补丁号变更时不破坏强命名/绑定引用 -->
     <AssemblyVersion>1.6.0.0</AssemblyVersion>
-    <FileVersion>1.6.7.0</FileVersion>
-    <InformationalVersion>1.6.7</InformationalVersion>
+    <FileVersion>1.6.8.0</FileVersion>
+    <InformationalVersion>1.6.8</InformationalVersion>
   </PropertyGroup>
 
   <!--
